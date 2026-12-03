@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createTable, openTable } from 'delta-lake';
+import { createTable, openTable } from 'delta-typescript';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'long', nullable: false, metadata: {} }] };
 const table = await createTable('./table', schema);

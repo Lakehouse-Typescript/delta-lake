@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parquetMetadata } from './parquet-utils.mjs';
-import { createTable, DeltaCommitConflictError, FileStorage, openTable, UnsupportedDeltaFeatureError } from 'delta-lake';
+import { createTable, DeltaCommitConflictError, FileStorage, openTable, UnsupportedDeltaFeatureError } from 'delta-typescript';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
 const schema = (...fields) => ({ type: 'struct', fields });

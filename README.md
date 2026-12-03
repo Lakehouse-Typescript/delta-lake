@@ -1,4 +1,4 @@
-# delta-lake
+# delta-typescript
 
 Read and write Delta Lake tables with TypeScript or JavaScript. A Delta table
 stores rows in Parquet files and tracks changes in its `_delta_log` folder.
@@ -9,14 +9,14 @@ This package runs on Node.js, Bun, and Deno.
 Use Node.js 24 or later, Bun 1.4.5, or Deno 2.9.6. Install the package:
 
 ```sh
-npm install delta-lake
+npm install delta-typescript
 ```
 
 Save this example as `example.mjs` in your app, then run `node example.mjs`.
 The schema lists the table's column names and types.
 
 ```js
-import { createTable } from 'delta-lake';
+import { createTable } from 'delta-typescript';
 
 const schema = {
   type: 'struct',
@@ -48,12 +48,13 @@ TypeScript declarations for type checking.
   read selected data as column vectors.
 - Write columnar data, use Variant and identity columns, and compact files.
 - Connect S3, R2, Google Cloud Storage, Azure Blob Storage, or read-only HTTP
-  storage. The `delta-lake/browser` entry supports browser and edge reads.
+  storage. The `delta-typescript/browser` entry supports browser and edge reads.
 - Work with Delta features such as change data feed, deletion vectors, row
   tracking, type widening, clustering, and V2 checkpoints.
 - Read table history, follow change data, restore an earlier version, and run
   maintenance operations.
-- Inspect a table from the command line with `npx delta-lake inspect ./table`.
+- Inspect a table with
+  `npx --package=delta-typescript delta-lake inspect ./table`.
 
 The [usage guide](docs/guide.md) shows how to create, read, change, and store
 tables.

@@ -1,7 +1,7 @@
 # Usage guide
 
 Use this guide to create, read, and change Delta Lake tables with
-`delta-lake`. Start with the [README](../README.md) for installation and a
+`delta-typescript`. Start with the [README](../README.md) for installation and a
 short example.
 
 ## Create, open, and read a table
@@ -10,7 +10,7 @@ Define a schema (the table's column names and types), create a table, and add
 rows. Each write returns a handle to the new table version.
 
 ```ts
-import { createTable, openTable } from 'delta-lake';
+import { createTable, openTable } from 'delta-typescript';
 
 const schema = {
   type: 'struct',
@@ -41,7 +41,7 @@ shape into `append()`, `read()`, and `scan()`.
 Build a schema from typed fields or infer it from representative rows:
 
 ```ts
-import { createTable, inferSchema, s } from 'delta-lake';
+import { createTable, inferSchema, s } from 'delta-typescript';
 
 const schema = s.struct({ id: s.long(), label: s.string().nullable() });
 const typed = await createTable('./typed-events', schema);
@@ -84,8 +84,8 @@ you use. Each adapter supports atomic create-if-absent commits. For example,
 use the standard AWS credential chain with S3:
 
 ```ts
-import { DeltaTable } from 'delta-lake';
-import { S3Storage } from 'delta-lake/s3';
+import { DeltaTable } from 'delta-typescript';
+import { S3Storage } from 'delta-typescript/s3';
 
 const storage = new S3Storage({ bucket: 'analytics', region: 'eu-central-1' });
 const table = await DeltaTable.open(storage);
@@ -95,8 +95,8 @@ The first S3 commit verifies that the endpoint enforces conditional creates
 with a temporary object under the table's `_delta_log` prefix. The S3
 credential needs permission to remove that object after the check.
 
-Import `R2Storage` from `delta-lake/r2`, `GcsStorage` from
-`delta-lake/gcs`, and `AzureBlobStorage` from `delta-lake/azure`. R2
+Import `R2Storage` from `delta-typescript/r2`, `GcsStorage` from
+`delta-typescript/gcs`, and `AzureBlobStorage` from `delta-typescript/azure`. R2
 accepts an S3-compatible endpoint and credentials, or a Cloudflare Workers R2
 binding through the root `R2BindingStorage` export. `GcsStorage` uses
 Application Default Credentials. `AzureBlobStorage` accepts a container URL
@@ -109,7 +109,7 @@ Public and presigned tables can use range reads through `HttpStorage`. Supply a
 listing function for the table's directory index:
 
 ```ts
-import { BrowserDeltaTable, HttpStorage } from 'delta-lake/browser';
+import { BrowserDeltaTable, HttpStorage } from 'delta-typescript/browser';
 
 const storage = new HttpStorage({
   baseUrl: 'https://data.example.net/sales/',
@@ -134,8 +134,8 @@ credentials to a storage adapter. Long-lived table handles refresh credentials
 before they expire and call the factory with the refreshed credentials:
 
 ```ts
-import { UnityCatalogClient } from 'delta-lake';
-import { S3Storage } from 'delta-lake/s3';
+import { UnityCatalogClient } from 'delta-typescript';
+import { S3Storage } from 'delta-typescript/s3';
 
 const catalog = new UnityCatalogClient({ endpoint, token });
 const table = await catalog.openTable('main.analytics.events', {
@@ -156,8 +156,9 @@ const table = await catalog.openTable('main.analytics.events', {
 });
 ```
 
-Inspect a local table with `npx delta-lake inspect ./table`. The command
-prints its schema, recent history, active files, and a vacuum preview.
+Inspect a local table with
+`npx --package=delta-typescript delta-lake inspect ./table`. The command prints
+its schema, recent history, active files, and a vacuum preview.
 
 ## Change table data
 
@@ -223,7 +224,7 @@ shredding with `variantShredding: true` when creating a table, or with
 reconstructs values from both shredded and unshredded Parquet files.
 
 ```ts
-import { createTable, VARIANT_NULL, variantScalarValue } from 'delta-lake';
+import { createTable, VARIANT_NULL, variantScalarValue } from 'delta-typescript';
 
 const schema = {
   type: 'struct',
@@ -255,7 +256,7 @@ stores the latest `delta.identity.highWaterMark` after each commit. Set
 Table rewrites retain stored identity values.
 
 ```ts
-import { createTable } from 'delta-lake';
+import { createTable } from 'delta-typescript';
 
 const identitySchema = {
   type: 'struct',
