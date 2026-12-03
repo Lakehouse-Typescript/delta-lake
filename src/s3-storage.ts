@@ -4,7 +4,7 @@ import {
 } from '@aws-sdk/client-s3';
 import type { S3ClientConfig } from '@aws-sdk/client-s3';
 import { DeltaError } from './errors.js';
-import { assertExternalFilesAllowed, errorStatus, isConditionalRequestConflict, isMissingObject, isPreconditionFailure, missingObjectError, modifiedAt, normalizePrefix, objectKey, readExternalHttp, rangeHeader, redactedUrl } from './cloud-storage-utils.js';
+import { assertExternalFilesAllowed, contentLength, errorStatus, isConditionalRequestConflict, isMissingObject, isPreconditionFailure, missingObjectError, modifiedAt, normalizePrefix, objectKey, readExternalHttp, rangeHeader, redactedUrl } from './cloud-storage-utils.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 
 export interface S3StorageOptions {
@@ -240,7 +240,7 @@ export class S3Storage implements DeltaStorage {
       if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
       throw error;
     }
-    const size = Number(response.headers.get('content-length'));
+    const size = contentLength(response.headers.get('content-length'));
     if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `External HTTP response omitted content length: ${redactedUrl(url)}`);}
     const time = modifiedAt(response.headers.get('last-modified') ?? undefined);
     return { size, ...(time === undefined ? {} : { modifiedAt: time }) };

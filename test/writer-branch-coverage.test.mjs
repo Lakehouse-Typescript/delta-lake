@@ -54,6 +54,19 @@ function storage(options = {}) {
   };
 }
 
+function conditionalWriteProbe(command, state) {
+  const key = command.input?.Key ?? '';
+  if (!key.includes('.delta-lake-ts-condition-check-')) {return;}
+  if (command instanceof DeleteObjectCommand) {return { result: {} };}
+  if (!(command instanceof PutObjectCommand)) {return;}
+  state.writes++;
+  if (state.writes === 1) {return { result: {} };}
+  const error = new Error('conditional writes are enforced');
+  error.name = 'PreconditionFailed';
+  error.$metadata = { httpStatusCode: 412 };
+  return { error };
+}
+
 test('validates schema helpers and maps nested fields while preserving existing metadata', () => {
   const layout = schema(
     field('id', 'integer', false, { custom: 'keep' }),
@@ -223,11 +236,17 @@ test('retries an S3 conditional conflict and reports a concurrent Delta commit',
   };
   const conflictingCommit = new TextEncoder().encode('{"commitInfo":{"txnId":"other-writer"}}\n');
   let puts = 0;
+  const probe = { writes: 0 };
   const client = {
     async send(command) {
+      const result = conditionalWriteProbe(command, probe);
+      if (result) {
+        if (result.error) {throw result.error;}
+        return result.result;
+      }
       if (command instanceof ListObjectsV2Command) {return { Contents: [], IsTruncated: false };}
       if (command instanceof PutObjectCommand) {
-        puts++;
+        if (command.input.Key.endsWith('.json')) {puts++;}
         const error = new Error('conditional request conflict');
         error.name = 'ConditionalRequestConflict';
         error.$metadata = { httpStatusCode: 409 };
@@ -249,8 +268,14 @@ test('retries an S3 conditional conflict and reports a concurrent Delta commit',
 test('preserves staged files when an S3 conditional conflict has unknown outcome', async () => {
   let logPuts = 0;
   const deleted = [];
+  const probe = { writes: 0 };
   const client = {
     async send(command) {
+      const result = conditionalWriteProbe(command, probe);
+      if (result) {
+        if (result.error) {throw result.error;}
+        return result.result;
+      }
       if (command instanceof ListObjectsV2Command) {return { Contents: [], IsTruncated: false };}
       if (command instanceof PutObjectCommand && command.input.Key.endsWith('.json')) {
         logPuts++;
@@ -281,8 +306,14 @@ test('keeps data files when an S3 409 resolves to this writer commit', async () 
   let logPuts = 0;
   const deleted = [];
   let ownCommit;
+  const probe = { writes: 0 };
   const client = {
     async send(command) {
+      const result = conditionalWriteProbe(command, probe);
+      if (result) {
+        if (result.error) {throw result.error;}
+        return result.result;
+      }
       if (command instanceof ListObjectsV2Command) {return { Contents: [], IsTruncated: false };}
       if (command instanceof PutObjectCommand && command.input.Key.endsWith('.json')) {
         logPuts++;

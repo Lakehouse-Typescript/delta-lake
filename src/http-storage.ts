@@ -1,5 +1,5 @@
 import { DeltaError } from './errors.js';
-import { assertExternalFilesAllowed, redactedUrl } from './cloud-storage-utils.js';
+import { assertExternalFilesAllowed, contentLength, redactedUrl } from './cloud-storage-utils.js';
 import { fetchWithSafeRedirects } from './http-redirect.js';
 import type { ByteRange, DeltaStorage, StorageEntry } from './storage.js';
 
@@ -123,7 +123,7 @@ export class HttpStorage implements DeltaStorage {
     const response = await fetchWithSafeRedirects(this.#fetch, url, { method: 'HEAD', headers },
       { crossOrigin: 'strip-headers' });
     if (!response.ok) {throw storageError(response, url);}
-    const size = Number(response.headers.get('content-length'));
+    const size = contentLength(response.headers.get('content-length'));
     if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `HTTP storage response omitted a valid content length: ${redactedUrl(url)}`);}
     const modifiedAt = Date.parse(response.headers.get('last-modified') ?? '');
     return { size, ...(Number.isFinite(modifiedAt) ? { modifiedAt } : {}) };

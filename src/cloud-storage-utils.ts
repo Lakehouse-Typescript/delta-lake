@@ -121,6 +121,10 @@ export function modifiedAt(value: unknown): number | undefined {
   }
 }
 
+export function contentLength(value: string | null): number {
+  return value === null ? Number.NaN : Number(value);
+}
+
 export function rangeHeader(range?: ByteRange): string | undefined {
   if (!range) {return;}
   if (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.end < range.start) {

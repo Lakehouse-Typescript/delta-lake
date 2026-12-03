@@ -3,7 +3,7 @@ import type { AnonymousCredential, BlobItem, StorageSharedKeyCredential } from '
 import type { TokenCredential } from '@azure/core-auth';
 import { DeltaError } from './errors.js';
 import {
-  assertExternalFilesAllowed, errorStatus, isMissingObject, isPreconditionFailure, missingObjectError, modifiedAt,
+  assertExternalFilesAllowed, contentLength, errorStatus, isMissingObject, isPreconditionFailure, missingObjectError, modifiedAt,
   normalizePrefix, objectKey, readExternalHttp, redactedUrl,
 } from './cloud-storage-utils.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
@@ -185,7 +185,7 @@ export class AzureBlobStorage implements DeltaStorage {
       if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
       throw error;
     }
-    const size = Number(response.headers.get('content-length'));
+    const size = contentLength(response.headers.get('content-length'));
     if (!Number.isSafeInteger(size) || size < 0) {
       throw new DeltaError('IO_FAILURE', `External HTTP response omitted content length: ${redactedUrl(url)}`);
     }

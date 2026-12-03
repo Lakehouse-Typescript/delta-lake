@@ -149,7 +149,7 @@ test('starts Azure, S3, and GCS listings at the requested name', async () => {
   assert.equal(gcsCalls[0].startOffset, 'table/_delta_log/00000000000000000007.json');
 });
 
-test('lets browser HTTP storage follow opaque redirects when configured', async () => {
+test('keeps HTTP storage redirects on the safe manual flow with the legacy option', async () => {
   const redirects = [];
   const storage = new HttpStorage({
     baseUrl: 'https://data.example.test/table/',
@@ -165,5 +165,5 @@ test('lets browser HTTP storage follow opaque redirects when configured', async 
   });
   assert.deepEqual(new TextDecoder().decode(await storage.read('part-000.parquet')), 'payload');
   assert.deepEqual(await storage.stat('part-000.parquet'), { size: 7 });
-  assert.deepEqual(redirects, ['follow', 'follow']);
+  assert.deepEqual(redirects, ['manual', 'manual']);
 });

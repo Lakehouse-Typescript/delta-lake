@@ -1,5 +1,5 @@
 import { DeltaError } from './errors.js';
-import { assertExternalFilesAllowed, missingObjectError, modifiedAt, normalizePrefix, objectKey, readExternalHttp, redactedUrl } from './cloud-storage-utils.js';
+import { assertExternalFilesAllowed, contentLength, missingObjectError, modifiedAt, normalizePrefix, objectKey, readExternalHttp, redactedUrl } from './cloud-storage-utils.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 
 export interface R2BindingObjectMetadata {
@@ -145,7 +145,7 @@ export class R2BindingStorage implements DeltaStorage {
       if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
       throw error;
     }
-    const size = Number(response.headers.get('content-length'));
+    const size = contentLength(response.headers.get('content-length'));
     if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `External HTTP response omitted content length: ${redactedUrl(url)}`);}
     const time = modifiedAt(response.headers.get('last-modified') ?? undefined);
     return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
