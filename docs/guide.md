@@ -1,13 +1,13 @@
 # Usage guide
 
-This guide covers common table operations and the features available in
-`delta-lake`. For a short introduction and runnable example, start with the
-[README](../README.md).
+Use this guide to create, read, and change Delta Lake tables with
+`delta-lake`. Start with the [README](../README.md) for installation and a
+short example.
 
 ## Create, open, and read a table
 
-Define a schema, create a table, and add rows. Each write returns a handle to
-the table version created by that write.
+Define a schema (the table's column names and types), create a table, and add
+rows. Each write returns a handle to the new table version.
 
 ```ts
 import { createTable, openTable } from 'delta-lake';
