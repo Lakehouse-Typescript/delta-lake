@@ -1,0 +1,507 @@
+{
+  "referenceVersions": {
+    "delta-rs": "1.7.0",
+    "spark-delta": "4.4.1",
+    "spark": "4.2.0",
+    "rust-kernel": "0.30.1"
+  },
+  "engines": [
+    "typescript",
+    "delta-rs",
+    "spark-delta"
+  ],
+  "typescriptRuntime": "node",
+  "elapsedSeconds": 116.8,
+  "operations": [
+    {
+      "id": "01-create-empty",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "02-create-with-data",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "03-create-partitioned",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "04-create-cdf",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "05-create-append-only",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "06-create-existing",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "07-inspect-schema",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "08-open-latest",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "09-version-travel",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "10-timestamp-travel",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "11-project-columns",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "12-filter-partition",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "13-read-null-partition",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "14-limit-scan",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "15-read-nested",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "16-read-exact-numerics",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "17-read-timestamp-ntz",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "18-history",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "19-list-active-files",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "20-checkpoint-classic",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "21-replay-checkpoint",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "22-replay-multipart",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "23-replay-v2-json",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "24-replay-v2-parquet",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "25-apply-deletion-vector",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "26-column-mapping-name",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "27-column-mapping-id",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "28-read-type-widening",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "Rust Kernel passed; delta-rs reported DeltaError: External error: Transaction failed: Unsupported table features required: [TypeWidening]",
+        "spark-delta": "pass",
+        "preview typescript": "pass",
+        "preview delta-rs": "Rust Kernel passed; delta-rs reported External error: Transaction failed: Unsupported table features required: [TypeWideningPreview]",
+        "preview spark-delta": "unsupported legacy decimal widening rejected as expected"
+      }
+    },
+    {
+      "id": "29-append",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "30-concurrent-append",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "31-idempotent-append",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "32-overwrite",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "33-overwrite-predicate",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "34-overwrite-dynamic-partitions",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "35-reject-schema-mismatch",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "36-enforce-not-null",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "37-overwrite-schema",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "38-add-nullable-column",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "39-delete-predicate",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "40-delete-all",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "41-update-expression",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "42-merge-upsert",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "43-merge-delete",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "44-merge-composite",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "45-cdf-insert",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "46-cdf-rewrite",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "47-compact",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "48-restore",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "49-set-properties",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
+      }
+    },
+    {
+      "id": "50-vacuum-dry-run",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass"
+      }
+    }
+  ]
+}
