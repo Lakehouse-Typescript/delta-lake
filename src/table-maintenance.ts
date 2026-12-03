@@ -1,0 +1,261 @@
+import { DeltaError } from './errors.js';
+import { clusteringDomain, parseClusteringColumns, type ClusteringColumn } from './clustering.js';
+import { deletionMask } from './deletion-vector.js';
+import { assertSnapshotIdentity, commitTimestamp, listLog, replayChangeCommits } from './log.js';
+import type { SnapshotState } from './log.js';
+import { ensureDataExists, metadataCleanupCandidates, removeMetadataCleanupCandidates, removeVacuumCandidates, vacuumCandidates, type VacuumOptions } from './maintenance.js';
+import { dataFileRowCount, readDataRows } from './parquet.js';
+import { actionKey, changeDataEnabled, checkWriter, columnMapping, columnMappingMaxId, inCommitTimestampsEnabled, json, readSchema, versionNumber, type Action, type AddFile, type ChangeFile, type Metadata, type Protocol } from './protocol.js';
+import { own } from './schema.js';
+import type { DeltaSchema, Row } from './schema.js';
+import type { DeltaStorage } from './storage.js';
+import { statsForDeletionVector } from './statistics.js';
+import { changeField } from './writer.js';
+import { throwIfAborted } from './progress.js';
+import { isChangeType, clockProperties, checkWriteDurability, materializedRowIdProperty, materializedRowCommitVersionProperty, rowTrackingProperties, rowTrackingFields, clusteringBackfillConcurrency, clusterStatisticsForFile, mergeIdentityHighWaterMarks } from './table-support.js';
+import type { ChangeRow } from './table.js';
+import { DeltaTableSchema } from './table-schema.js';
+
+interface RestoreSnapshotPlan {
+  readonly schema: DeltaSchema;
+  readonly metadata: Metadata;
+  readonly clusteringColumns?: ClusteringColumn[];
+}
+
+function prepareRestoreSnapshot(current: SnapshotState, previous: SnapshotState): RestoreSnapshotPlan {
+  const { protocol } = current;
+  if (previous.metadata.id !== current.metadata.id) {throw new DeltaError('INVALID_OPERATION', 'Cannot restore a different Delta table');}
+  if (previous.protocol.minReaderVersion > protocol.minReaderVersion
+    || previous.protocol.readerFeatures?.some((feature) => !protocol.readerFeatures?.includes(feature))
+    || columnMapping(previous.protocol, previous.metadata) !== columnMapping(protocol, previous.metadata)) {
+    throw new DeltaError('INVALID_METADATA', 'Current Delta protocol cannot read the restored snapshot');
+  }
+  const restoredSchema = readSchema(protocol, previous.metadata);
+  const schema = mergeIdentityHighWaterMarks(current.schema, restoredSchema);
+  let metadata = schema === restoredSchema ? previous.metadata : { ...previous.metadata, schemaString: json(schema) };
+  metadata = restoreClockProperties(protocol, current.metadata, metadata);
+  metadata = restoreRowTrackingProperties(protocol, current.metadata, metadata, schema);
+  metadata = restoreColumnMapping(current, metadata, schema);
+  const clusteringColumns = restoreClusteringColumns(current, protocol, metadata, schema);
+  return { schema, metadata, ...(clusteringColumns === undefined ? {} : { clusteringColumns }) };
+}
+
+function restoreClockProperties(protocol: Protocol, current: Metadata, restored: Metadata): Metadata {
+  if (!inCommitTimestampsEnabled(protocol, current)) {return restored;}
+  const configuration = { ...restored.configuration };
+  for (const key of clockProperties) {
+    const value = current.configuration[key];
+    if (value === undefined) {delete configuration[key];}
+    else {configuration[key] = value;}
+  }
+  return { ...restored, configuration };
+}
+
+function restoreRowTrackingProperties(
+  protocol: Protocol, current: Metadata, restored: Metadata, schema: DeltaSchema,
+): Metadata {
+  if (!protocol.writerFeatures?.includes('rowTracking')) {return restored;}
+  const configuration = { ...restored.configuration };
+  for (const key of [
+    'delta.enableRowTracking', 'delta.rowTrackingSuspended', materializedRowIdProperty, materializedRowCommitVersionProperty,
+  ]) {
+    const value = current.configuration[key];
+    if (value !== undefined) {configuration[key] = value;}
+  }
+  const metadata = { ...restored, configuration };
+  if (rowTrackingProperties(protocol, metadata).enabled
+    || metadata.configuration[materializedRowIdProperty] || metadata.configuration[materializedRowCommitVersionProperty]) {
+    rowTrackingFields(protocol, metadata, schema);
+  }
+  return metadata;
+}
+
+function restoreColumnMapping(current: SnapshotState, restored: Metadata, schema: DeltaSchema): Metadata {
+  if (columnMapping(current.protocol, restored) === 'none') {return restored;}
+  const maximum = Math.max(
+    columnMappingMaxId(current.metadata, current.schema), columnMappingMaxId(restored, schema),
+  );
+  return { ...restored, configuration: { ...restored.configuration, 'delta.columnMapping.maxColumnId': String(maximum) } };
+}
+
+function restoreClusteringColumns(
+  current: SnapshotState, protocol: Protocol, metadata: Metadata, schema: DeltaSchema,
+): ClusteringColumn[] | undefined {
+  if (!protocol.writerFeatures?.includes('clustering')) {return;}
+  try {
+    return parseClusteringColumns(
+      current.domainMetadata.get(clusteringDomain), schema, columnMapping(protocol, metadata),
+    );
+  } catch (error) {
+    throw new DeltaError('INVALID_OPERATION', 'The restored Delta schema is incompatible with the current clustering columns', { cause: error });
+  }
+}
+
+async function restoredFileAction(
+  storage: DeltaStorage, active: ReadonlyMap<string, AddFile>, key: string, file: AddFile,
+  schema: DeltaSchema, metadata: Metadata, protocol: Protocol, clusteringColumns: readonly ClusteringColumn[] | undefined,
+): Promise<Action | undefined> {
+  await ensureDataExists(storage, file.path);
+  if (file.deletionVector) {await deletionMask(storage, file.deletionVector);}
+  if (active.has(key)) {return;}
+  let stats = file.stats;
+  if (clusteringColumns?.length) {
+    stats = (await clusterStatisticsForFile(storage, file, schema, metadata, protocol, clusteringColumns)).stats;
+  } else if (file.deletionVector) {stats = statsForDeletionVector(file, await dataFileRowCount(storage, file));}
+  const { stats_parsed: _, ...add } = file;
+  const restoredFile = { ...add };
+  delete restoredFile.stats;
+  return { add: { ...restoredFile, ...(stats === undefined ? {} : { stats }), dataChange: true } };
+}
+
+async function restoredFileActions(
+  storage: DeltaStorage, previous: SnapshotState, active: ReadonlyMap<string, AddFile>, schema: DeltaSchema,
+  metadata: Metadata, protocol: Protocol, clusteringColumns: readonly ClusteringColumn[] | undefined,
+): Promise<Action[]> {
+  const files = [...previous.active];
+  const batchSize = clusteringColumns?.length ? clusteringBackfillConcurrency : 16;
+  const actions: Action[] = [];
+  for (let start = 0; start < files.length; start += batchSize) {
+    const batch = files.slice(start, start + batchSize);
+    const restored = await Promise.all(batch.map(([key, file]) =>
+      restoredFileAction(storage, active, key, file, schema, metadata, protocol, clusteringColumns)));
+    for (const action of restored) {if (action) {actions.push(action);}}
+  }
+  return actions;
+}
+
+async function* cdcChanges(
+  storage: DeltaStorage, files: readonly ChangeFile[], schema: DeltaSchema, metadata: Metadata,
+  mode: ReturnType<typeof columnMapping>, version: bigint, timestamp: Date,
+): AsyncGenerator<ChangeRow, void, unknown> {
+  for (const file of files) {
+    for await (const row of readDataRows(storage, file, [changeField, ...schema.fields], metadata.partitionColumns, mode, changeField)) {
+      const kind = own(row, '_change_type');
+      if (!isChangeType(kind)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta change type');}
+      yield { ...row, _change_type: kind, _commit_version: version, _commit_timestamp: timestamp };
+    }
+  }
+}
+export abstract class DeltaTableMaintenance<Self extends DeltaTableMaintenance<Self, RowType>, RowType extends Row = Row> extends DeltaTableSchema<Self, RowType> {
+async restore(version: number | bigint): Promise<Self> {
+    const targetVersion = versionNumber(version);
+    if (targetVersion >= this.version) {throw new DeltaError('INVALID_OPERATION', 'Restore requires a version older than the current snapshot');}
+    const previous = (await this.atVersion(targetVersion))._state;
+    const { active, protocol } = this._state;
+    const { schema, metadata, clusteringColumns } = prepareRestoreSnapshot(this._state, previous);
+    const remove = [...active].flatMap(([key, file]) => previous.active.has(key) ? [] : [file]);
+    checkWriter(protocol, this._state.metadata, this._state.schema, remove.length > 0);
+    const actions: Action[] = [
+      { metaData: metadata },
+      ...await restoredFileActions(this._storage, previous, active, schema, metadata, protocol, clusteringColumns),
+    ];
+    return this._write('RESTORE', [], { version: targetVersion.toString() }, {}, {
+      metadata, schema, actions, remove,
+      ...(clusteringColumns === undefined ? {} : { clusteringColumns }),
+    });
+  }
+
+async vacuumDryRun(options: VacuumOptions = {}): Promise<string[]> {
+    const latest = await this.latest();
+    return (await vacuumCandidates(this._storage, latest._state, options)).map(({ key }) => key).sort();
+  }
+
+async vacuum(options: VacuumOptions = {}): Promise<string[]> {
+    throwIfAborted(options.signal);
+    await assertSnapshotIdentity(this._storage, this._state);
+    const latest = await this.latest();
+    const { metadata, protocol, schema, version } = latest._state;
+    if (metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table changed identity before vacuum');}
+    checkWriter(protocol, metadata, schema, false);
+    checkWriteDurability(this._storage, metadata);
+
+    const candidates = await vacuumCandidates(this._storage, latest._state, options);
+    throwIfAborted(options.signal);
+    if (!candidates.length) {return [];}
+    await assertSnapshotIdentity(this._storage, latest._state);
+    const confirmed = await this.latest();
+    if (confirmed.version !== version || confirmed._state.metadata.id !== metadata.id) {
+      throw new DeltaError('COMMIT_CONFLICT', 'Delta table advanced while planning vacuum. Reopen the table and retry.');
+    }
+    return removeVacuumCandidates(this._storage, candidates, options);
+  }
+
+async metadataCleanupPreview(): Promise<string[]> {
+    const latest = await this.latest();
+    return metadataCleanupCandidates(this._storage, latest._state);
+  }
+
+async metadataCleanupDryRun(): Promise<string[]> {
+    return this.metadataCleanupPreview();
+  }
+
+async metadataCleanup(): Promise<string[]> {
+    await assertSnapshotIdentity(this._storage, this._state);
+    const latest = await this.latest();
+    const { metadata, protocol, schema, version } = latest._state;
+    checkWriter(protocol, metadata, schema, false);
+    const candidates = await metadataCleanupCandidates(this._storage, latest._state);
+    await assertSnapshotIdentity(this._storage, latest._state);
+    const confirmed = await this.latest();
+    if (confirmed.version !== version || confirmed._state.metadata.id !== metadata.id) {
+      throw new DeltaError('COMMIT_CONFLICT', 'Delta table advanced while planning metadata cleanup. Reopen the table and retry.');
+    }
+    return removeMetadataCleanupCandidates(this._storage, candidates);
+  }
+
+async *changes(start: number | bigint, end: number | bigint = this.version): AsyncGenerator<ChangeRow, void, unknown> {
+    const first = versionNumber(start);
+    const last = versionNumber(end);
+    if (first > last || last > this.version) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta change feed version range');}
+    const index = await listLog(this._storage);
+    for await (const { version, actions, table: state, originals } of replayChangeCommits(this._storage, index, first, last)) {
+      if (!changeDataEnabled(state.protocol, state.metadata)) {throw new DeltaError('INVALID_OPERATION', `Change data feed was disabled at version ${version}`);}
+      const timestamp = new Date(await commitTimestamp(this._storage, version, actions, index.modificationTimes.get(version), state));
+      const { schema, protocol, metadata } = state;
+      const mode = columnMapping(protocol, metadata);
+      const cdc = actions.flatMap((action) => action.cdc ? [action.cdc] : []);
+      if (cdc.length) {
+        yield* cdcChanges(this._storage, cdc, schema, metadata, mode, version, timestamp);
+        continue;
+      }
+
+      const adds = actions.flatMap((action) => action.add?.dataChange ? [action.add] : []);
+      const removes = actions.flatMap((action) => action.remove?.dataChange ? [action.remove] : []);
+      const addedByPath = new Map(adds.map((file) => [file.path, file]));
+      const replaced = new Set<string>();
+      if (removes.length && version > 0n) {
+        for (const remove of removes) {
+          const file = originals.get(actionKey(remove));
+          if (!file) {throw new DeltaError('INVALID_OPERATION', `Missing original Delta file for change feed: ${remove.path}`);}
+          const added = addedByPath.get(file.path);
+          const newMask = added?.deletionVector && await deletionMask(this._storage, added.deletionVector);
+          const deleted = added ? (index: number) => newMask?.has(index) ?? false : undefined;
+          for await (const row of readDataRows(this._storage, file, schema.fields, metadata.partitionColumns, mode,
+            undefined, { physicalFilter: deleted })) {
+            yield { ...row, _change_type: 'delete', _commit_version: version, _commit_timestamp: timestamp };
+          }
+          if (!added) {continue;}
+          replaced.add(added.path);
+          if (!file.deletionVector) {continue;}
+          const oldMask = await deletionMask(this._storage, file.deletionVector);
+          for await (const row of readDataRows(this._storage, added, schema.fields, metadata.partitionColumns, mode,
+            undefined, { physicalFilter: (index) => oldMask.has(index) })) {
+            yield { ...row, _change_type: 'insert', _commit_version: version, _commit_timestamp: timestamp };
+          }
+        }
+      }
+      for (const file of adds) {
+        if (replaced.has(file.path)) {continue;}
+        for await (const row of readDataRows(this._storage, file, schema.fields, metadata.partitionColumns, mode)) {
+          yield { ...row, _change_type: 'insert', _commit_version: version, _commit_timestamp: timestamp };
+        }
+      }
+    }
+  }
+
+async *changesSince(version: number | bigint): AsyncGenerator<ChangeRow, void, unknown> {
+    const after = versionNumber(version) + 1n;
+    if (after > this.version) {return;}
+    yield* this.changes(after, this.version);
+  }
+}

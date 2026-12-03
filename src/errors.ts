@@ -1,0 +1,88 @@
+const codes = {
+  COMMIT_CONFLICT: true,
+  COMMIT_STATE_UNKNOWN: true,
+  CORRUPT_DATA: true,
+  FILE_ALREADY_EXISTS: true,
+  INTERNAL_ERROR: true,
+  INVALID_ARGUMENT: true,
+  INVALID_METADATA: true,
+  INVALID_OPERATION: true,
+  IO_FAILURE: true,
+  UNSUPPORTED_FEATURE: true,
+  VERSION_ERROR: true,
+};
+
+export type DeltaErrorCode = keyof typeof codes;
+
+function isKnownErrorCode(value: unknown): value is DeltaErrorCode {
+  return typeof value === 'string' && Object.hasOwn(codes, value);
+}
+
+export class DeltaError<Code extends DeltaErrorCode = DeltaErrorCode> extends Error {
+  constructor(
+    readonly deltaCode: Code,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'DeltaError';
+  }
+}
+
+export function requireDefined<T>(value: T): NonNullable<T> {
+  if (value === undefined || value === null) {
+    throw new DeltaError('INTERNAL_ERROR', 'An expected value was missing');
+  }
+  return value;
+}
+
+export class DeltaVersionError extends DeltaError<'VERSION_ERROR'> {
+  constructor(message: string, options?: ErrorOptions) {
+    super('VERSION_ERROR', message, options);
+    this.name = 'DeltaVersionError';
+  }
+}
+
+export class DeltaCommitConflictError extends DeltaError<'COMMIT_CONFLICT'> {
+  constructor(version: bigint) {
+    super('COMMIT_CONFLICT', `Delta commit version ${version} already exists`);
+    this.name = 'DeltaCommitConflictError';
+  }
+}
+
+export class DeltaCommitOutcomeUnknownError extends DeltaError<'COMMIT_STATE_UNKNOWN'> {
+  constructor(readonly version: bigint, readonly commitId: string, options?: ErrorOptions) {
+    super(
+      'COMMIT_STATE_UNKNOWN',
+      `Delta commit version ${version} may have been published. Reopen the table before retrying.`,
+      options,
+    );
+    this.name = 'DeltaCommitOutcomeUnknownError';
+  }
+}
+
+export class UnsupportedDeltaFeatureError extends DeltaError<'UNSUPPORTED_FEATURE'> {
+  constructor(message: string) {
+    super('UNSUPPORTED_FEATURE', message);
+    this.name = 'UnsupportedDeltaFeatureError';
+  }
+}
+
+/** Reads the code on the outer error, including errors from another bundle. */
+export function getDeltaErrorCode(error: unknown): DeltaErrorCode | undefined {
+  if (typeof error !== 'object' || error === null) {return;}
+  try {
+    const code: unknown = Object.getOwnPropertyDescriptor(error, 'deltaCode')?.value;
+    if (isKnownErrorCode(code)) {return code;}
+  } catch {
+    // An arbitrary thrown value can be a proxy with a throwing trap.
+  }
+}
+
+/** Attaches a code when an error must retain its built-in prototype. */
+export function withDeltaErrorCode<
+  E extends Error,
+  Code extends DeltaErrorCode,
+>(error: E, deltaCode: Code): E & { readonly deltaCode: Code } {
+  return Object.assign(error, { deltaCode });
+}

@@ -1,0 +1,41 @@
+export { DeltaTable } from './table.js';
+export type {
+  AppendOptions, ChangeRow, ChangeType, CreateOptions, MergeOptions, OpenOptions, OverwriteOptions, ReadOptions, RowPredicate,
+  RowTrackingMetadata, RowWithTracking, TableLocation, WriteOptions,
+} from './table.js';
+export type { ColumnarReadResult } from './table-read.js';
+export type { CheckpointOptions } from './checkpoint-write.js';
+export type { VacuumOptions } from './maintenance.js';
+export type { PropertyChanges } from './properties.js';
+export type { Predicate } from './predicate.js';
+export { FileStorage } from './fs-storage.js';
+export type { FileStorageOptions } from './fs-storage.js';
+export { HttpStorage } from './http-storage.js';
+export type { HttpHeaders, HttpStorageLister, HttpStorageOptions } from './http-storage.js';
+export { R2BindingStorage } from './r2-binding-storage.js';
+export type { R2BindingObject, R2BindingObjectMetadata, R2BindingStorageOptions } from './r2-binding-storage.js';
+export { UnityCatalogClient } from './unity-catalog.js';
+export type {
+  UnityCatalogClientOptions, UnityCatalogCredentials, UnityCatalogOpenOptions, UnityCatalogOperation,
+  UnityCatalogStorageFactory, UnityCatalogTable,
+} from './unity-catalog.js';
+export type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
+export { VARIANT_NULL } from './schema.js';
+export type { DeltaArray, DeltaField, DeltaMap, DeltaSchema, DeltaType, Row } from './schema.js';
+export { variantScalarValue } from './variant.js';
+export type { VariantScalar, VariantScalarInput } from './variant.js';
+export { inferSchema, s } from './schema-builder.js';
+export type { DeltaRow, TypedDeltaSchema } from './schema-builder.js';
+export type { ColumnPath } from './schema-evolution.js';
+export type { ProgressCallback, ProgressOperation, ProgressUpdate } from './progress.js';
+export type { ColumnarAppend } from './writer.js';
+export { DEFAULT } from './expressions.js';
+export type { AddFile, ColumnMappingMode, CommitInfo, DomainMetadata, Metadata, Protocol } from './protocol.js';
+export { UnsupportedDeltaFeatureError } from './protocol.js';
+export { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaVersionError } from './log.js';
+export { DeltaError, getDeltaErrorCode, withDeltaErrorCode } from './errors.js';
+export type { DeltaErrorCode } from './errors.js';
+
+import { DeltaTable } from './table.js';
+export const openTable = DeltaTable.open;
+export const createTable = DeltaTable.create;
