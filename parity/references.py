@@ -323,7 +323,7 @@ class SparkReference(PythonReference):
         from pyspark.sql import SparkSession
         jars = os.environ.get("DELTA_PARITY_SPARK_JARS")
         snappy = os.environ.get("DELTA_PARITY_SNAPPY_DIR")
-        builder = (SparkSession.builder.master("local[2]").appName("delta-lake-ts-parity")
+        builder = (SparkSession.builder.master("local[2]").appName("delta-lake-parity")
                    .config("spark.ui.enabled", "false")
                    .config("spark.ui.showConsoleProgress", "false")
                    .config("spark.sql.shuffle.partitions", "2")

@@ -1,6 +1,6 @@
 # Security
 
-We welcome reports that help make `delta-lake-ts` safer.
+We welcome reports that help make `delta-lake` safer.
 
 ## Report a security issue
 

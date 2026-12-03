@@ -66,7 +66,7 @@ jobs:
           trap 'rm -rf "$staging"' EXIT
           mkdir "$staging"/{consumer,empty-path}
           npm pack --pack-destination "$staging"
-          npm install --prefix "$staging/consumer" --ignore-scripts --no-audit --no-fund "$staging"/delta-lake-ts-*.tgz
+          npm install --prefix "$staging/consumer" --ignore-scripts --no-audit --no-fund "$staging"/delta-lake-*.tgz
           cp verification/packed-smoke.mjs "$staging/consumer/"
           (cd "$staging/consumer" && node packed-smoke.mjs)
           if [[ "$EXTENDED" == 'true' ]]; then

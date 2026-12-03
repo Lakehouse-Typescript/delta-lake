@@ -466,7 +466,7 @@ export function prepareDataWriter(
       schema: fileSchema,
       columns: data,
       properties: parquetProperties(options),
-      createdBy: 'delta-lake-ts',
+      createdBy: 'delta-lake',
       shreddedVariants,
     });
     const bounds = columnBounds(fileSchema, encoded.metadata.row_groups, physical, names);

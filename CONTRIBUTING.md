@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve `delta-lake-ts`! Contributions of every size are
+Thanks for helping improve `delta-lake`! Contributions of every size are
 welcome, including ideas, bug reports, code, tests, examples, and
 documentation. You can send a pull request whenever you have something to
 share.

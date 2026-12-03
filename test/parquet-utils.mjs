@@ -39,7 +39,7 @@ export function parquetWriteBuffer({
     columns: columnData,
     properties,
     ...(kvMetadata ? { metadata: kvMetadata } : {}),
-    createdBy: 'delta-lake-ts',
+    createdBy: 'delta-lake',
   }).bytes;
 }
 
@@ -82,7 +82,7 @@ export function rewriteParquetMetadata(input, edit = () => {}) {
     schema: metadata.schema,
     codec: 'UNCOMPRESSED',
     ...(metadata.key_value_metadata ? { kvMetadata: metadata.key_value_metadata } : {}),
-    createdBy: metadata.created_by ?? 'delta-lake-ts',
+    createdBy: metadata.created_by ?? 'delta-lake',
     version: metadata.version,
   });
   writer.appendBytes(bytes.subarray(4, dataEnd));

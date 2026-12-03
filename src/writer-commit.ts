@@ -154,7 +154,7 @@ class CommitPlanWriter {
       ...(this.plan.version > 0n ? { readVersion: this.plan.version - 1n } : {}),
       isBlindAppend: this.plan.operation === 'WRITE' && this.plan.parameters?.mode === 'Append' && !this.plan.actions?.length,
       ...(this.settings.rowTrackingEnabled ? { tags: { 'delta.rowTracking.preserved': 'true' } } : {}),
-      engineInfo: 'delta-lake-ts/0.1.0',
+      engineInfo: 'delta-lake/0.1.0',
     } });
   }
 

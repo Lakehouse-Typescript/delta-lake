@@ -353,7 +353,7 @@ export async function copyRowGroups(
           schema: first.schema,
           codec: 'UNCOMPRESSED',
           ...(first.key_value_metadata ? { kvMetadata: first.key_value_metadata } : {}),
-          createdBy: 'delta-lake-ts',
+          createdBy: 'delta-lake',
           version: first.version,
         });
       }

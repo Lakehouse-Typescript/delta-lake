@@ -20,6 +20,6 @@ export function writeCheckpointParquet(
     schema,
     columns: [...columns],
     properties: writeProperties(options),
-    createdBy: 'delta-lake-ts',
+    createdBy: 'delta-lake',
   }).bytes;
 }

@@ -1,9 +1,27 @@
 {
-  "name": "delta-lake-ts",
+  "name": "delta-lake",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Read and write Delta Lake tables in TypeScript.",
+  "description": "Read and write Delta Lake tables in TypeScript with cloud storage and browser support.",
+  "keywords": [
+    "delta-lake",
+    "delta",
+    "lakehouse",
+    "typescript",
+    "javascript",
+    "parquet",
+    "data-lake",
+    "cloud-storage",
+    "s3",
+    "r2",
+    "google-cloud-storage",
+    "azure-blob-storage",
+    "browser",
+    "nodejs",
+    "bun",
+    "deno"
+  ],
   "engines": {
     "node": ">=24"
   },
@@ -37,7 +55,7 @@
     "dist/"
   ],
   "bin": {
-    "delta-lake-ts": "./dist/cli.js"
+    "delta-lake": "./dist/cli.js"
   },
   "scripts": {
     "build": "tsc",
@@ -64,10 +82,18 @@
     "@google-cloud/storage": "^9.0.0"
   },
   "peerDependenciesMeta": {
-    "@aws-sdk/client-s3": { "optional": true },
-    "@azure/core-auth": { "optional": true },
-    "@azure/storage-blob": { "optional": true },
-    "@google-cloud/storage": { "optional": true }
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@azure/core-auth": {
+      "optional": true
+    },
+    "@azure/storage-blob": {
+      "optional": true
+    },
+    "@google-cloud/storage": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "3.1183.0",

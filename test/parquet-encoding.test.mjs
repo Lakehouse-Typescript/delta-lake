@@ -18,7 +18,7 @@ test('writes and reads Delta Parquet with both data page versions', async () => 
       codec: 'UNCOMPRESSED', pageVersion,
     });
     const metadata = parquetMetadata(encoded.bytes);
-    assert.equal(metadata.created_by, 'delta-lake-ts');
+    assert.equal(metadata.created_by, 'delta-lake');
     for (const { meta_data: column } of metadata.row_groups[0].columns) {
       assert.ok(column.encoding_stats.every(({ page_type }) => page_type === (pageVersion === 1 ? 'DATA_PAGE' : 'DATA_PAGE_V2')));
     }

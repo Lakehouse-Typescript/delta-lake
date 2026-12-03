@@ -14,7 +14,7 @@ function jsonValue(_key: string, value: unknown): unknown {
 export async function main(args = process.argv.slice(2)): Promise<void> {
   const [command, location] = args;
   if (command !== 'inspect' || !location) {
-    throw new DeltaError('INVALID_ARGUMENT', 'Usage: delta-lake-ts inspect <table-path>');
+    throw new DeltaError('INVALID_ARGUMENT', 'Usage: delta-lake inspect <table-path>');
   }
   const table = await DeltaTable.open(location);
   const [history, vacuumPreview] = await Promise.all([table.history(20), table.vacuumDryRun()]);
