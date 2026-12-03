@@ -1,0 +1,15 @@
+[package]
+name = "delta-kernel-parity-oracle"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+delta_kernel = "=0.30.1"
+delta_kernel_default_engine = "=0.30.1"
+serde_json = "1"
+url = "2"
+
+[profile.dev]
+debug = 0

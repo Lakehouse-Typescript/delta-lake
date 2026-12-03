@@ -1,0 +1,373 @@
+# Usage guide
+
+This guide covers common table operations and the features available in
+`delta-lake-ts`. For a short introduction and runnable example, start with the
+[README](../README.md).
+
+## Create, open, and read a table
+
+Define a schema, create a table, and add rows. Each write returns a handle to
+the table version created by that write.
+
+```ts
+import { createTable, openTable } from 'delta-lake-ts';
+
+const schema = {
+  type: 'struct',
+  fields: [
+    { name: 'id', type: 'integer', nullable: false, metadata: {} },
+    { name: 'label', type: 'string', nullable: true, metadata: {} },
+  ],
+} as const;
+
+const table = await createTable('./scratch-sales', schema);
+const updatedTable = await table.append([
+  { id: 1, label: 'north' },
+  { id: 2, label: 'south' },
+]);
+
+const rows = await updatedTable.read({
+  columns: ['id', 'label'],
+  where: { op: 'gte', column: 'id', value: 2 },
+});
+console.log(rows);
+
+const reopenedTable = await openTable('./scratch-sales');
+```
+
+`as const` keeps the schema literal types, so `createTable()` carries the row
+shape into `append()`, `read()`, and `scan()`.
+
+Build a schema from typed fields or infer it from representative rows:
+
+```ts
+import { createTable, inferSchema, s } from 'delta-lake-ts';
+
+const schema = s.struct({ id: s.long(), label: s.string().nullable() });
+const typed = await createTable('./typed-events', schema);
+await typed.append([{ id: 1n, label: 'opened' }]);
+
+const rows = [{ id: 2n, label: 'closed' }, { id: 3n, label: null }];
+const inferred = await createTable('./inferred-events', inferSchema(rows), { rows });
+```
+
+`read()` returns an array of rows. Use `columns` to choose returned fields,
+`where` to filter rows, and `limit` to cap the result. A `where` value can be
+a JavaScript callback or a `Predicate` object. A `Predicate` filters top-level
+scalar columns and supports comparisons, `in`, string prefixes, null checks,
+NaN checks, and `and`, `or`, and `not`. SQL filter strings such as
+`"id > 5 AND label = 'West'"` are supported as well.
+
+Use `scan()` to process rows as an async iterator:
+
+```ts
+for await (const row of updatedTable.scan({ columns: ['id', 'label'] })) {
+  console.log(row.id, row.label);
+}
+```
+
+Use `readColumnar()` when downstream code consumes vectors by field:
+
+```ts
+const batch = await updatedTable.readColumnar({ columns: ['id', 'label'] });
+console.log(batch.length, batch.columns.id, batch.columns.label);
+```
+
+Use `latest()` to refresh an open handle to the newest table version. Use
+`atVersion(version)` or `atTimestamp(timestamp)` to open an earlier snapshot.
+
+## Cloud and browser storage
+
+Cloud storage adapters have focused entry points for S3, Cloudflare R2, Google
+Cloud Storage, and Azure Blob Storage. Install the SDK for each cloud adapter
+you use. Each adapter supports atomic create-if-absent commits. For example,
+use the standard AWS credential chain with S3:
+
+```ts
+import { DeltaTable } from 'delta-lake-ts';
+import { S3Storage } from 'delta-lake-ts/s3';
+
+const storage = new S3Storage({ bucket: 'analytics', region: 'eu-central-1' });
+const table = await DeltaTable.open(storage);
+```
+
+The first S3 commit verifies that the endpoint enforces conditional creates
+with a temporary object under the table's `_delta_log` prefix. The S3
+credential needs permission to remove that object after the check.
+
+Import `R2Storage` from `delta-lake-ts/r2`, `GcsStorage` from
+`delta-lake-ts/gcs`, and `AzureBlobStorage` from `delta-lake-ts/azure`. R2
+accepts an S3-compatible endpoint and credentials, or a Cloudflare Workers R2
+binding through the root `R2BindingStorage` export. `GcsStorage` uses
+Application Default Credentials. `AzureBlobStorage` accepts a container URL
+and Azure credential, or a connection string and container name. Set
+`allowExternalFiles: true` on a storage adapter when a trusted table references
+HTTP(S) data files; the default configuration reads files from the table's
+storage location.
+
+Public and presigned tables can use range reads through `HttpStorage`. Supply a
+listing function for the table's directory index:
+
+```ts
+import { BrowserDeltaTable, HttpStorage } from 'delta-lake-ts/browser';
+
+const storage = new HttpStorage({
+  baseUrl: 'https://data.example.net/sales/',
+  list: (directory) => directoryIndex.list(directory),
+});
+const table = await BrowserDeltaTable.open(storage);
+const recent = await table.read({ where: "date >= '2025-01-01'" });
+```
+
+For redirected browser reads, use a same-origin redirect endpoint so the client
+can inspect each target and apply the cross-origin header rules before following
+it.
+
+The browser entry contains read-only table APIs, `HttpStorage`, and
+`R2BindingStorage` for browser, Worker, and edge runtimes.
+
+## Unity Catalog and CLI
+
+`UnityCatalogClient` looks up a three-part table name and requests short-lived
+table credentials. Pass a storage factory to connect the returned location and
+credentials to a storage adapter. Long-lived table handles refresh credentials
+before they expire and call the factory with the refreshed credentials:
+
+```ts
+import { UnityCatalogClient } from 'delta-lake-ts';
+import { S3Storage } from 'delta-lake-ts/s3';
+
+const catalog = new UnityCatalogClient({ endpoint, token });
+const table = await catalog.openTable('main.analytics.events', {
+  storage: (info, credentials) => {
+    const aws = credentials.aws_temp_credentials;
+    if (!aws) {throw new Error('The table did not return AWS credentials');}
+    const location = new URL(info.storage_location);
+    return new S3Storage({
+      bucket: location.hostname,
+      prefix: decodeURIComponent(location.pathname.slice(1)),
+      credentials: {
+        accessKeyId: aws.access_key_id,
+        secretAccessKey: aws.secret_access_key,
+        sessionToken: aws.session_token,
+      },
+    });
+  },
+});
+```
+
+Inspect a local table with `npx delta-lake-ts inspect ./table`. The command
+prints its schema, recent history, active files, and a vacuum preview.
+
+## Change table data
+
+- `append(rows)` adds rows.
+- `overwrite(rows)` replaces the table rows. Its options also support a row
+  predicate or dynamic partition overwrite.
+- `update(where, values)` applies a patch to matching rows.
+- `delete(where)` removes matching rows.
+- `merge(rows, { keys })` matches source rows by the selected key columns and
+  applies the configured insert, update, or delete behavior.
+
+For example, update one row and merge a new set of rows:
+
+```ts
+const updated = await updatedTable.update(
+  { op: 'eq', column: 'id', value: 2 },
+  { label: 'east' },
+);
+
+const merged = await updated.merge(
+  [
+    { id: 2, label: 'east' },
+    { id: 3, label: 'west' },
+  ],
+  { keys: ['id'] },
+);
+```
+
+`append()` and `merge()` can add nullable columns in the same commit. Pass the
+incoming schema with the `sourceSchema` option. Use `renameColumn()`,
+`dropColumn()`, and `widenColumn()` to evolve an existing schema.
+
+## Write columns and compact files
+
+Columnar writes accept a row count and one array per column. They support
+integer, long, string, and Variant fields.
+
+```ts
+const columnarTable = await updatedTable.appendColumnar({
+  rowCount: 2,
+  columns: {
+    id: new Int32Array([3, 4]),
+    label: ['east', 'west'],
+  },
+});
+```
+
+Use `createTable()` with the `columnar` option to create a populated table, or
+`overwriteColumnar()` to replace rows in an open table. Use `optimize()` to
+compact files. With `{ copyRowGroups: true }`, it can reduce file count by
+copying compatible Parquet row groups while retaining their contents.
+
+## Use Variant and identity columns
+
+Variant columns store semi-structured values. JavaScript values can include
+primitives, `bigint`, `Date`, `Uint8Array`, arrays, and plain objects. Reads
+preserve Variant dates, decimals, and timestamps as tagged `VariantScalar`
+values, so their type and precision survive a rewrite. `Date` inputs create a
+Variant timestamp with millisecond precision; use `variantScalarValue()` for
+exact decimal, date, and sub-millisecond timestamp values. Enable Variant
+shredding with `variantShredding: true` when creating a table, or with
+`delta.enableVariantShredding=true` in `setProperties()`. The reader
+reconstructs values from both shredded and unshredded Parquet files.
+
+```ts
+import { createTable, VARIANT_NULL, variantScalarValue } from 'delta-lake-ts';
+
+const schema = {
+  type: 'struct',
+  fields: [{ name: 'payload', type: 'variant', nullable: true, metadata: {} }],
+} as const;
+
+const table = await createTable('./scratch-events', schema, {
+  variantShredding: true,
+});
+await table.append([
+  { payload: { kind: 'opened', details: { source: 'web', extra: null } } },
+  { payload: variantScalarValue({ type: 'timestamp', value: 1_700_000_000_123_456n }) },
+  { payload: VARIANT_NULL },
+  { payload: null },
+]);
+```
+
+A top-level `null` is SQL NULL. Use `VARIANT_NULL` for a Variant value that
+contains JSON `null`. Nulls inside Variant arrays and objects are ordinary
+JavaScript `null` values. A `VariantScalar` has a `type` tag and an exact
+integer or decimal payload, such as `{ type: 'decimal', unscaled: 1234n,
+scale: 2 }`.
+
+Identity columns use a `long` field with `delta.identity.start`,
+`delta.identity.step`, and `delta.identity.allowExplicitInsert` metadata.
+Omitted values are generated in the configured direction. The table schema
+stores the latest `delta.identity.highWaterMark` after each commit. Set
+`delta.identity.allowExplicitInsert` to `true` to provide values directly.
+Table rewrites retain stored identity values.
+
+```ts
+import { createTable } from 'delta-lake-ts';
+
+const identitySchema = {
+  type: 'struct',
+  fields: [
+    {
+      name: 'id',
+      type: 'long',
+      nullable: false,
+      metadata: {
+        'delta.identity.start': 1,
+        'delta.identity.step': 1,
+        'delta.identity.allowExplicitInsert': false,
+      },
+    },
+    { name: 'event', type: 'string', nullable: false, metadata: {} },
+  ],
+} as const;
+
+const identityTable = await createTable('./scratch-identity', identitySchema);
+await identityTable.append([{ event: 'opened' }, { event: 'closed' }]);
+```
+
+## Delta table features
+
+- Use `setProperties()` to enable change data feed, in-commit timestamps,
+  deletion vectors, row tracking, type widening, and V2 checkpoints. For table
+  creation, `createTable()` also accepts `changeDataFeed`,
+  `inCommitTimestamps`, `deletionVectors`, `rowTracking`, and
+  `checkpointPolicy` options.
+- Enable change data feed to read row changes with `changes(start, end)`.
+  The method reads change-data files and can derive changes between two file
+  versions when their deletion vectors differ.
+- Read row IDs and commit versions with `read({ includeRowTracking: true })`.
+- For partial row changes, `delete()`, `update()`, and `merge()` can record
+  deleted row positions in a deletion vector while keeping the Parquet file.
+- Set clustering columns with `clusterBy` in `createTable()` or with
+  `setClusteringColumns()`. New files include the required statistics, and
+  `optimize()` sorts eligible rows by the selected columns.
+- Store partition columns in each Parquet file with
+  `materializePartitionColumns: true` or the table property
+  `delta.feature.materializePartitionColumns=supported`. Set
+  `delta.writePartitionColumnsToParquet=true` to request the same layout with
+  a writer setting.
+- Validate SQL check expressions with `addConstraint()`. Set a column default
+  with `setColumnDefault()` and apply it with the exported `DEFAULT` value.
+- Write classic or V2 checkpoints with `checkpoint()`. Automatic checkpoints
+  use an interval of 10 commits by default; configure `delta.checkpointInterval`
+  to choose another interval.
+- Preview eligible data files with `vacuumDryRun()` and remove them with
+  `vacuum()`. Preview expired log entries and checkpoint files with
+  `metadataCleanupDryRun()`, then remove them with `metadataCleanup()` while
+  retaining an anchor checkpoint for the remaining history.
+- Follow new change data with `changesSince(version)`, which reads commits after
+  the given version.
+
+Pass an `AbortSignal` to reads, `optimize()`, and `vacuum()` to cancel work.
+Those operations also accept `onProgress` callbacks for file and row progress.
+
+For new Parquet files, `delta.parquet.format.version` selects DataPageV1
+(`1.0.0`) or DataPageV2 (`2.x.x`). `delta.parquet.compression.codec` accepts
+`uncompressed`, `none`, `snappy`, `gzip`, `lz4_raw`, and `zstd`. Unset
+settings use DataPageV1 and ZSTD.
+
+## Write durability
+
+Local writes sync staged files and publish each commit exclusively by default.
+On Linux, synced writes also flush directory entries before reporting success.
+The Windows filesystem path uses exclusive publication and file syncing.
+
+To use buffered writes, pass `syncWrites: false` when creating the table and
+when opening it for writes:
+
+```ts
+await createTable('./scratch-buffered', schema, { syncWrites: false });
+const table = await openTable('./scratch-buffered', { syncWrites: false });
+```
+
+The table metadata records the selected policy, and each mutation checks it.
+Buffered writes publish commits exclusively and favor throughput over
+per-commit durability. Use synced writes when multiple engines share a table
+or when each commit should be durable before the call returns.
+
+If a commit raises `DeltaCommitOutcomeUnknownError`, reopen the table and
+compare `error.commitId` with the `txnId` in commit history before retrying.
+
+## Run with Bun or Deno
+
+The ESM package runs directly in Bun and Deno after dependencies are
+installed. Deno needs read permission for the package and table, and write
+permission for tables that change.
+
+For Bun, install dependencies, build, and run the example:
+
+```sh
+bun install --no-save --ignore-scripts
+bun ./node_modules/typescript/bin/tsc
+bun example.mjs
+```
+
+For Deno, install dependencies, build, and run the example with table-folder
+permissions:
+
+```sh
+deno install --node-modules-dir=auto --no-lock
+deno run --no-check --node-modules-dir=manual --allow-read --allow-write \
+  --allow-env=TMPDIR,TMP,TEMP node_modules/typescript/bin/tsc
+deno run --no-lock --node-modules-dir=manual \
+  --allow-read="$PWD" --allow-write="$PWD" example.mjs
+```
+
+## Read more
+
+- [Parity suite](../parity/README.md) compares operations with Spark and
+  delta-rs.
+- [Benchmark guide](../benchmarks/README.md) explains the performance runs.

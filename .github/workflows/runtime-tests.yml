@@ -1,0 +1,78 @@
+name: Runtime tests
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: delta-lake-ts
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: delta-lake-ts/package-lock.json
+      - uses: oven-sh/setup-bun@v2
+        if: >-
+          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        with:
+          bun-version: '1.4.5'
+      - uses: denoland/setup-deno@v2
+        if: >-
+          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        with:
+          deno-version: '2.9.6'
+      - run: npm ci
+        working-directory: delta-lake-ts
+      - run: npm run build
+        working-directory: delta-lake-ts
+      - run: npm test
+        working-directory: delta-lake-ts
+      - if: >-
+          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: npm run test:bun
+        working-directory: delta-lake-ts
+      - if: >-
+          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: npm run test:deno
+        working-directory: delta-lake-ts
+      - if: >-
+          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: npm run test:race
+        working-directory: delta-lake-ts
+      - name: Test packed package
+        shell: bash
+        working-directory: delta-lake-ts
+        env:
+          EXTENDED: >-
+            ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
+        run: |
+          staging=$(mktemp -d)
+          trap 'rm -rf "$staging"' EXIT
+          mkdir "$staging"/{consumer,empty-path}
+          npm pack --pack-destination "$staging"
+          npm install --prefix "$staging/consumer" --ignore-scripts --no-audit --no-fund "$staging"/delta-lake-ts-*.tgz
+          cp verification/packed-smoke.mjs "$staging/consumer/"
+          (cd "$staging/consumer" && node packed-smoke.mjs)
+          if [[ "$EXTENDED" == 'true' ]]; then
+            bun_command=$(command -v bun)
+            deno_command=$(command -v deno)
+            (cd "$staging/consumer" && PATH="$staging/empty-path" "$bun_command" packed-smoke.mjs)
+            rm -rf "$staging/consumer/table"
+            (cd "$staging/consumer" && PATH="$staging/empty-path" "$deno_command" run --no-check --node-modules-dir=manual --allow-read --allow-write packed-smoke.mjs)
+          fi

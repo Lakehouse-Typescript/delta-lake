@@ -1,0 +1,4 @@
+delta-spark==4.4.1
+pyspark==4.2.0
+deltalake==1.7.0
+pyarrow==26.0.1

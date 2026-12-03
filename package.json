@@ -1,0 +1,81 @@
+{
+  "name": "delta-lake-ts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Read and write Delta Lake tables in TypeScript.",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./s3": {
+      "types": "./dist/s3.d.ts",
+      "default": "./dist/s3.js"
+    },
+    "./r2": {
+      "types": "./dist/r2.d.ts",
+      "default": "./dist/r2.js"
+    },
+    "./gcs": {
+      "types": "./dist/gcs.d.ts",
+      "default": "./dist/gcs.js"
+    },
+    "./azure": {
+      "types": "./dist/azure.d.ts",
+      "default": "./dist/azure.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    }
+  },
+  "files": [
+    "dist/"
+  ],
+  "bin": {
+    "delta-lake-ts": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "lint": "npm run lint:code && npm run lint:types",
+    "lint:code": "oxlint . --disable-nested-config",
+    "lint:types": "node scripts/check-types.mjs",
+    "pretest": "npm run lint",
+    "test": "node --test",
+    "pretest:coverage": "npm run lint",
+    "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-lines=96",
+    "test:bun": "bun test ./test/",
+    "test:deno": "deno test --no-check --node-modules-dir=manual --allow-read --allow-write --allow-env=TMPDIR,TMP,TEMP ./test/*.test.mjs",
+    "test:race": "node verification/runtime-race.mjs"
+  },
+  "dependencies": {
+    "buffer": "^6.0.3",
+    "fzstd": "0.1.1",
+    "parquet-typescript": "file:../parquet-typescript"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-s3": "^3.1183.0",
+    "@azure/core-auth": "^1.11.0",
+    "@azure/storage-blob": "^12.34.0",
+    "@google-cloud/storage": "^9.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-s3": { "optional": true },
+    "@azure/core-auth": { "optional": true },
+    "@azure/storage-blob": { "optional": true },
+    "@google-cloud/storage": { "optional": true }
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "3.1183.0",
+    "@azure/core-auth": "1.11.0",
+    "@azure/storage-blob": "12.34.0",
+    "@google-cloud/storage": "9.0.0",
+    "@types/node": "24.19.4",
+    "oxlint": "1.95.0",
+    "typescript": "6.0.3"
+  }
+}
