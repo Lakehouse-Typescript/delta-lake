@@ -41,6 +41,13 @@ jobs:
         working-directory: delta-lake-ts
       - run: npm run build
         working-directory: delta-lake-ts
+      - run: npm run docs:api
+        working-directory: delta-lake-ts
+      - name: Upload the API reference
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-reference
+          path: delta-lake-ts/api-docs
       - run: npm test
         working-directory: delta-lake-ts
       - if: >-
@@ -66,7 +73,7 @@ jobs:
           trap 'rm -rf "$staging"' EXIT
           mkdir "$staging"/{consumer,empty-path}
           npm pack --pack-destination "$staging"
-          npm install --prefix "$staging/consumer" --ignore-scripts --no-audit --no-fund "$staging"/delta-lake-*.tgz
+          npm install --prefix "$staging/consumer" --ignore-scripts --no-audit --no-fund "$staging"/delta-typescript-*.tgz
           cp verification/packed-smoke.mjs "$staging/consumer/"
           (cd "$staging/consumer" && node packed-smoke.mjs)
           if [[ "$EXTENDED" == 'true' ]]; then

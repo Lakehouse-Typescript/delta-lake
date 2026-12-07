@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- Add typed table APIs, projected row reads, and columnar read results.
+- Add typed row predicates, SQL filters, and time-zone-aware timestamp-to-date filters.
+- Improve Variant preservation and Parquet, cloud storage, and maintenance handling.
+- Use option objects for updates, deletes, and history; standardize metadata cleanup previews on `metadataCleanupDryRun()`.
+- See the [0.2.0 upgrade guide](./docs/upgrade-0.2.0.md) for the updated call shapes.
+
+## Package capabilities
+
 - Create and open tables, then append, replace, update, delete, or merge rows.
 - Read selected columns and filter rows with predicates or SQL strings.
 - Infer schemas, read and write columnar data, and compact table files.

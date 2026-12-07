@@ -1,0 +1,1978 @@
+{
+  "versions": {
+    "delta-rs": "1.7.0",
+    "spark": "4.2.0",
+    "spark-delta": "4.4.1",
+    "pyarrow": "26.0.1",
+    "java": "openjdk version \"21.0.13.1\" 2026-11-17",
+    "node": "v24.16.0"
+  },
+  "host": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+  "trials": 3,
+  "typescriptProfile": {
+    "syncWrites": false,
+    "appendInput": "prepared column vectors",
+    "populatedCreateInput": "prepared column vectors",
+    "wholeTableOverwriteInput": "prepared column vectors",
+    "largePageCodec": "zstd level -3",
+    "compaction": "copy compatible row groups",
+    "smallFileLayout": "one row group for flat files up to 4096 rows"
+  },
+  "timingScope": "engine operation only; process startup, fixture setup, input conversion, and result validation excluded",
+  "typescriptRuntime": "node",
+  "javaSparkAdapter": "JVM-native",
+  "typescriptBuildSha256": "8c8521bfbe9f6b9c0dd913675ccc8914ba62149e41b232bea7a957bf81303482",
+  "warmups": 2,
+  "rustReadEngines": [
+    "datafusion"
+  ],
+  "workloads": [
+    {
+      "id": "01-open-single-file",
+      "kind": "open",
+      "medianMs": {
+        "spark-java": 97.501832,
+        "typescript": 1.150857000000542,
+        "delta-rs": 1.288295
+      },
+      "samplesMs": {
+        "spark-java": [
+          118.235074,
+          97.501832,
+          89.464847
+        ],
+        "typescript": [
+          1.6112499999999272,
+          0.742446999999629,
+          1.150857000000542
+        ],
+        "delta-rs": [
+          1.288295,
+          0.949305,
+          1.868845
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "02-open-from-checkpoint",
+      "kind": "open",
+      "medianMs": {
+        "typescript": 32.679611999999906,
+        "delta-rs": 24.945838,
+        "spark-java": 727.463941
+      },
+      "samplesMs": {
+        "typescript": [
+          32.679611999999906,
+          46.80207200000041,
+          27.511351000001014
+        ],
+        "delta-rs": [
+          24.945838,
+          24.941203,
+          28.031094
+        ],
+        "spark-java": [
+          727.463941,
+          812.318811,
+          616.138607
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "03-replay-64-json-commits",
+      "kind": "open",
+      "medianMs": {
+        "delta-rs": 48.977697,
+        "spark-java": 461.295134,
+        "typescript": 29.3514439999999
+      },
+      "samplesMs": {
+        "delta-rs": [
+          58.881075,
+          48.977697,
+          42.189556
+        ],
+        "spark-java": [
+          507.066145,
+          461.295134,
+          390.022366
+        ],
+        "typescript": [
+          32.7505000000001,
+          28.649935999999798,
+          29.3514439999999
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "04-open-thousand-file-snapshot",
+      "kind": "open",
+      "medianMs": {
+        "spark-java": 249.522972,
+        "typescript": 30.228720999999496,
+        "delta-rs": 27.253155
+      },
+      "samplesMs": {
+        "spark-java": [
+          283.369901,
+          249.522972,
+          237.622604
+        ],
+        "typescript": [
+          30.748922999999195,
+          30.228720999999496,
+          24.50812500000029
+        ],
+        "delta-rs": [
+          28.555415,
+          24.783788,
+          27.253155
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "05-open-historical-schema",
+      "kind": "open",
+      "medianMs": {
+        "typescript": 5.365539999998873,
+        "delta-rs": 11.361263,
+        "spark-java": 463.102813
+      },
+      "samplesMs": {
+        "typescript": [
+          19.57339199999842,
+          3.8463559999945574,
+          5.365539999998873
+        ],
+        "delta-rs": [
+          32.417397,
+          10.850601,
+          11.361263
+        ],
+        "spark-java": [
+          814.975638,
+          463.102813,
+          309.404725
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "06-recent-commit-history",
+      "kind": "history",
+      "medianMs": {
+        "delta-rs": 1.650738,
+        "spark-java": 288.431384,
+        "typescript": 24.23813999999402
+      },
+      "samplesMs": {
+        "delta-rs": [
+          2.35475,
+          1.650738,
+          1.642232
+        ],
+        "spark-java": [
+          288.431384,
+          327.972635,
+          233.084514
+        ],
+        "typescript": [
+          30.748920999998518,
+          24.23813999999402,
+          14.501894000000902
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "07-full-commit-history",
+      "kind": "history",
+      "medianMs": {
+        "spark-java": 170.625461,
+        "typescript": 11.134498999999778,
+        "delta-rs": 3.690973
+      },
+      "samplesMs": {
+        "spark-java": [
+          247.481706,
+          170.625461,
+          166.369092
+        ],
+        "typescript": [
+          11.134498999999778,
+          11.56687399999646,
+          8.27217699999892
+        ],
+        "delta-rs": [
+          3.551472,
+          3.690973,
+          4.49322
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "08-list-partitioned-files",
+      "kind": "files",
+      "medianMs": {
+        "typescript": 0.09103799999866169,
+        "delta-rs": 0.873892,
+        "spark-java": 144.986751
+      },
+      "samplesMs": {
+        "typescript": [
+          0.09521400000085123,
+          0.07674000000406522,
+          0.09103799999866169
+        ],
+        "delta-rs": [
+          1.001843,
+          0.873892,
+          0.813254
+        ],
+        "spark-java": [
+          154.21109,
+          144.986751,
+          139.38124
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "09-list-thousand-active-files",
+      "kind": "files",
+      "medianMs": {
+        "delta-rs": 66.555463,
+        "spark-java": 120.05953,
+        "typescript": 2.070917000004556
+      },
+      "samplesMs": {
+        "delta-rs": [
+          66.555463,
+          69.226479,
+          61.658187
+        ],
+        "spark-java": [
+          155.331139,
+          120.05953,
+          115.439357
+        ],
+        "typescript": [
+          2.0906659999964177,
+          1.9325640000024578,
+          2.070917000004556
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "10-inspect-wide-schema",
+      "kind": "open",
+      "medianMs": {
+        "spark-java": 81.612028,
+        "typescript": 1.5537460000050487,
+        "delta-rs": 3.125389
+      },
+      "samplesMs": {
+        "spark-java": [
+          74.582227,
+          84.628884,
+          81.612028
+        ],
+        "typescript": [
+          1.5537460000050487,
+          1.2868359999993118,
+          2.51778199999535
+        ],
+        "delta-rs": [
+          3.125389,
+          2.643829,
+          3.998876
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "11-read-small-table",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 2.5096190000040224,
+        "spark-java": 210.688983,
+        "delta-rs/datafusion": 3.711337
+      },
+      "samplesMs": {
+        "typescript": [
+          2.5626909999991767,
+          2.032954999995127,
+          2.5096190000040224
+        ],
+        "spark-java": [
+          219.873438,
+          210.688983,
+          194.390839
+        ],
+        "delta-rs/datafusion": [
+          3.483668,
+          4.112113,
+          3.711337
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        64,
+        "a72b4f1368a3edbfbf3f0736e7943fe770e2c8d75520798a73c63f81c817eab9"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "12-read-100k-flat-rows",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 131.048441,
+        "delta-rs/datafusion": 35.083832,
+        "typescript": 71.94319900000119
+      },
+      "samplesMs": {
+        "spark-java": [
+          261.732845,
+          120.926738,
+          131.048441
+        ],
+        "delta-rs/datafusion": [
+          53.513874,
+          34.456963,
+          35.083832
+        ],
+        "typescript": [
+          106.41114099999686,
+          71.94319900000119,
+          58.39943299999868
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        100000,
+        "eea4ecc9a194807f7d6552d79bc1a484220e2bb662d349ca8e129cd2cb1a8e17"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "13-read-million-numeric-rows",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 185.702541,
+        "typescript": 346.7245330000005,
+        "spark-java": 225.385078
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          185.702541,
+          188.549449,
+          184.223973
+        ],
+        "typescript": [
+          370.19683699999587,
+          315.9930789999926,
+          346.7245330000005
+        ],
+        "spark-java": [
+          225.385078,
+          222.261945,
+          229.847427
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        1000000,
+        "6aef36000e1de7181c1cf0c281266dae36045f193e23495112aec7b3bfb6cdde"
+      ],
+      "fasterThanSparkJava": false
+    },
+    {
+      "id": "14-read-all-wide-columns",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 47.34923200000776,
+        "spark-java": 109.829979,
+        "delta-rs/datafusion": 38.957257
+      },
+      "samplesMs": {
+        "typescript": [
+          49.09904400000232,
+          45.89516700000968,
+          47.34923200000776
+        ],
+        "spark-java": [
+          109.829979,
+          117.633501,
+          98.973999
+        ],
+        "delta-rs/datafusion": [
+          42.500322,
+          38.957257,
+          37.243655
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        24000,
+        "ac44a0a2f9a715929aebc9a8a3b15b597e3247b9b2e7eb2eead9be0a2391ba04"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "15-project-one-wide-column",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 72.871649,
+        "delta-rs/datafusion": 3.835239,
+        "typescript": 6.834267999991425
+      },
+      "samplesMs": {
+        "spark-java": [
+          72.963947,
+          66.687239,
+          72.871649
+        ],
+        "delta-rs/datafusion": [
+          4.286011,
+          3.835239,
+          3.632133
+        ],
+        "typescript": [
+          6.834267999991425,
+          6.140205000003334,
+          9.645690000004834
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        24000,
+        "04a1b88152daaef4d3595dfd0520fa1599159fc6b97dca7439bd4b7d2361d2d7"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "16-project-reordered-columns",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 6.830084,
+        "typescript": 10.374125000002095,
+        "spark-java": 72.764297
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          6.229158,
+          6.830084,
+          8.942673
+        ],
+        "typescript": [
+          10.787430000011227,
+          10.374125000002095,
+          10.248179000001983
+        ],
+        "spark-java": [
+          78.848584,
+          71.888897,
+          72.764297
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        24000,
+        "d953862b782338877a701ba6b896f0ae9dc88fc015d5c8b9f134d0adca5bf7ca"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "17-read-dictionary-strings",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 40.139959000007366,
+        "spark-java": 90.48823,
+        "delta-rs/datafusion": 17.037141
+      },
+      "samplesMs": {
+        "typescript": [
+          42.46645799999533,
+          36.700144999995246,
+          40.139959000007366
+        ],
+        "spark-java": [
+          104.919454,
+          82.087348,
+          90.48823
+        ],
+        "delta-rs/datafusion": [
+          17.037141,
+          16.674427,
+          17.200513
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        100000,
+        "1f900a8811adaa8efb7ac35696e02b54af58784296f0be88507fbaacaa872ab9"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "18-read-distinct-strings",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 88.035111,
+        "delta-rs/datafusion": 16.628955,
+        "typescript": 52.24087199999485
+      },
+      "samplesMs": {
+        "spark-java": [
+          88.035111,
+          84.071755,
+          88.839076
+        ],
+        "delta-rs/datafusion": [
+          17.448642,
+          16.628955,
+          14.717325
+        ],
+        "typescript": [
+          52.24087199999485,
+          50.751599999988684,
+          53.11484100000234
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        100000,
+        "d20996bd61fae64c2d88631d37b352df5b67d2ca988c341bf84cec0cff36f8ff"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "19-read-binary-payloads",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 4.214742,
+        "typescript": 8.835447999997996,
+        "spark-java": 67.615512
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          4.214742,
+          4.084743,
+          4.344088
+        ],
+        "typescript": [
+          8.835447999997996,
+          8.855778000011924,
+          8.451025999995181
+        ],
+        "spark-java": [
+          65.81593,
+          67.615512,
+          67.620945
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        20000,
+        "2c09f2f25f57268bb692da2b4c4266a7aa1e4c2422b6c38e1aa1d82774c66174"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "20-read-exact-longs-and-decimals",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 16.086756999997306,
+        "spark-java": 76.060765,
+        "delta-rs/datafusion": 14.139576
+      },
+      "samplesMs": {
+        "typescript": [
+          16.086756999997306,
+          18.630386999997427,
+          13.592711000004783
+        ],
+        "spark-java": [
+          76.060765,
+          76.11992,
+          71.735072
+        ],
+        "delta-rs/datafusion": [
+          15.29192,
+          14.139576,
+          12.62037
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        20000,
+        "12804dda25b49f7588ede9f26567fd1ebcebb2db5a205c6e356721cf9ff9f8b6"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "21-read-nested-collections",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 87.72369,
+        "delta-rs/datafusion": 10.258273,
+        "typescript": 24.055338000005577
+      },
+      "samplesMs": {
+        "spark-java": [
+          87.72369,
+          90.561568,
+          86.455028
+        ],
+        "delta-rs/datafusion": [
+          10.258273,
+          9.982375,
+          10.958297
+        ],
+        "typescript": [
+          24.055338000005577,
+          23.38311700000486,
+          25.48388499999419
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        20000,
+        "a0080551dd5affb1e3aeacf3e82b8408a85dc2bf339b0980e9f0c1eed3142dd0"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "22-read-nullable-values",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 13.60702,
+        "typescript": 36.0116629999975,
+        "spark-java": 81.527365
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          13.418943,
+          13.60702,
+          16.331253
+        ],
+        "typescript": [
+          33.859255999996094,
+          36.0116629999975,
+          46.98302200000035
+        ],
+        "spark-java": [
+          81.527365,
+          80.891449,
+          110.095885
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        100000,
+        "110c8316fe7edb936825aa6842852ffda6145b4b8c868b3910b803ffcb33cd3f"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "23-select-one-partition",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 4.057956999997259,
+        "spark-java": 76.302676,
+        "delta-rs/datafusion": 3.813617
+      },
+      "samplesMs": {
+        "typescript": [
+          4.6798909999924945,
+          3.8660629999940284,
+          4.057956999997259
+        ],
+        "spark-java": [
+          79.47259,
+          76.302676,
+          75.166465
+        ],
+        "delta-rs/datafusion": [
+          4.340131,
+          3.232924,
+          3.813617
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        11765,
+        "56b48df158255c164dcdb342e80c45301142cb366b654341844f09d6b6f01545"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "24-select-several-partitions",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 77.454123,
+        "delta-rs/datafusion": 9.365129,
+        "typescript": 22.219983000002685
+      },
+      "samplesMs": {
+        "spark-java": [
+          76.738796,
+          101.127546,
+          77.454123
+        ],
+        "delta-rs/datafusion": [
+          9.365129,
+          9.565976,
+          8.753036
+        ],
+        "typescript": [
+          21.650599999993574,
+          23.302456000004895,
+          22.219983000002685
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        47058,
+        "82b06e220f35092463c24ec56d2d8ee1d703e32db267d1cc76eb60c02ac3ba04"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "25-exclude-all-partitions",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 0.959787,
+        "typescript": 0.044185999999172054,
+        "spark-java": 59.028105
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          0.959787,
+          0.885694,
+          0.962225
+        ],
+        "typescript": [
+          0.034159000002546236,
+          0.044185999999172054,
+          0.055256999999983236
+        ],
+        "spark-java": [
+          59.028105,
+          66.50994,
+          58.398879
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "26-select-null-partition",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 2.2089390000037383,
+        "spark-java": 67.630299,
+        "delta-rs/datafusion": 2.094186
+      },
+      "samplesMs": {
+        "typescript": [
+          2.31501799999387,
+          2.021305999995093,
+          2.2089390000037383
+        ],
+        "spark-java": [
+          68.499302,
+          65.960646,
+          67.630299
+        ],
+        "delta-rs/datafusion": [
+          2.223144,
+          1.99859,
+          2.094186
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        5883,
+        "bb1cc681cdda37f0b66cf143b45bdccc1a4f7262110f3f11c12ba2aa2c42bd81"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "27-filter-numeric-partition-range",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 70.594521,
+        "delta-rs/datafusion": 3.533525,
+        "typescript": 5.931633000000147
+      },
+      "samplesMs": {
+        "spark-java": [
+          69.633499,
+          70.594521,
+          72.416704
+        ],
+        "delta-rs/datafusion": [
+          3.533525,
+          4.409835,
+          3.248888
+        ],
+        "typescript": [
+          5.931633000000147,
+          5.911321000006865,
+          8.849860000002082
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        18000,
+        "c740277115915212c234dc04690cd394c31a6d2fd3af415cf094e17323cf3a29"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "28-point-lookup-on-clustered-id",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 2.354774,
+        "typescript": 1.9005449999967823,
+        "spark-java": 77.998799
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          2.421436,
+          2.236799,
+          2.354774
+        ],
+        "typescript": [
+          1.9005449999967823,
+          1.6665780000039376,
+          3.0373990000080084
+        ],
+        "spark-java": [
+          79.441251,
+          76.913415,
+          77.998799
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        1,
+        "2717ce2250a2d901cb185ec4c50d010cf2665ddda69f373d700b88b3c4f56f57"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "29-range-crossing-file-boundaries",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 2.22841999999946,
+        "spark-java": 77.382301,
+        "delta-rs/datafusion": 2.354725
+      },
+      "samplesMs": {
+        "typescript": [
+          4.066877000004752,
+          2.212335999996867,
+          2.22841999999946
+        ],
+        "spark-java": [
+          77.382301,
+          103.483194,
+          70.822726
+        ],
+        "delta-rs/datafusion": [
+          2.354725,
+          2.665659,
+          2.250923
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        1550,
+        "949ca5075bfba190c5ed26bc8c978cd7e4248a000e496d82557c5a238baf9abd"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "30-membership-in-clustered-ids",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 73.851542,
+        "delta-rs/datafusion": 3.471,
+        "typescript": 2.358025000008638
+      },
+      "samplesMs": {
+        "spark-java": [
+          71.435598,
+          75.115899,
+          73.851542
+        ],
+        "delta-rs/datafusion": [
+          3.471,
+          3.363944,
+          3.503539
+        ],
+        "typescript": [
+          1.9269019999919692,
+          3.2607439999992494,
+          2.358025000008638
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        20,
+        "0b0e94cd7e556360cf17ce4cd1d22c3199632c2b217448acf58f2191c78cc211"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "31-filter-null-data-column",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 3.984352,
+        "typescript": 10.457783999998355,
+        "spark-java": 76.971931
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          3.680416,
+          3.984352,
+          6.144032
+        ],
+        "typescript": [
+          10.457783999998355,
+          12.492419000001973,
+          9.772981999994954
+        ],
+        "spark-java": [
+          76.971931,
+          73.426091,
+          103.739339
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        9091,
+        "e2101f4f0c3bb5f2f8aa86516c397ec98fc347436fd3ae53ac3f63663f032afa"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "32-filter-partition-and-data",
+      "kind": "read",
+      "medianMs": {
+        "typescript": 1.6091179999930318,
+        "spark-java": 67.210589,
+        "delta-rs/datafusion": 2.426675
+      },
+      "samplesMs": {
+        "typescript": [
+          1.751713000005111,
+          1.598228000002564,
+          1.6091179999930318
+        ],
+        "spark-java": [
+          79.72326,
+          67.210589,
+          63.93426
+        ],
+        "delta-rs/datafusion": [
+          4.30847,
+          2.426675,
+          2.240366
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "typescript": 3,
+        "spark-java": 3,
+        "delta-rs/datafusion": 3
+      },
+      "rowFingerprint": [
+        88,
+        "b154ad3a405d0519bbda5972c94ef9dfd4d1cdf2bf01068282fed144a2134e20"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "33-filter-disjoint-file-ranges",
+      "kind": "read",
+      "medianMs": {
+        "spark-java": 64.138152,
+        "delta-rs/datafusion": 2.313783,
+        "typescript": 1.9266800000041258
+      },
+      "samplesMs": {
+        "spark-java": [
+          64.671638,
+          64.138152,
+          62.74403
+        ],
+        "delta-rs/datafusion": [
+          2.366194,
+          2.313783,
+          2.202721
+        ],
+        "typescript": [
+          1.9266800000041258,
+          2.006156999996165,
+          1.7521949999936623
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "spark-java": 3,
+        "delta-rs/datafusion": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        292,
+        "12a16e346433c151ba689478d9683daa5d50cef09923ece4b685289f4190eeb9"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "34-read-first-matching-rows",
+      "kind": "read",
+      "medianMs": {
+        "delta-rs/datafusion": 1.020549,
+        "typescript": 0.5179099999950267,
+        "spark-java": 76.892378
+      },
+      "samplesMs": {
+        "delta-rs/datafusion": [
+          0.800104,
+          1.020549,
+          1.098984
+        ],
+        "typescript": [
+          1.514061000008951,
+          0.4441720000031637,
+          0.5179099999950267
+        ],
+        "spark-java": [
+          78.507503,
+          71.941655,
+          76.892378
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "delta-rs/datafusion": 3,
+        "typescript": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        32,
+        "4c7ee4a4a2aad951094712929a0766c0ced005dc8abb4a202f7196b74673b148"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "35-create-empty-table",
+      "kind": "create",
+      "medianMs": {
+        "typescript": 1.3726759999990463,
+        "delta-rs": 3.023513,
+        "spark-java": 167.727461
+      },
+      "samplesMs": {
+        "typescript": [
+          0.9906900000059977,
+          1.3726759999990463,
+          2.4528259999933653
+        ],
+        "delta-rs": [
+          2.267814,
+          3.023513,
+          3.211605
+        ],
+        "spark-java": [
+          149.660592,
+          167.727461,
+          194.323453
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "36-create-with-thousand-rows",
+      "kind": "create",
+      "medianMs": {
+        "delta-rs": 3.732693,
+        "spark-java": 427.138225,
+        "typescript": 5.937287000007927
+      },
+      "samplesMs": {
+        "delta-rs": [
+          3.003031,
+          3.777393,
+          3.732693
+        ],
+        "spark-java": [
+          408.818248,
+          445.494038,
+          427.138225
+        ],
+        "typescript": [
+          5.937287000007927,
+          4.842422000001534,
+          8.308357000001706
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        1000,
+        "7d40133a73e461e01f55530db59a205359a4e0cd107c5fefb3b3c16e785660a6"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "37-append-single-record",
+      "kind": "append",
+      "medianMs": {
+        "spark-java": 678.035819,
+        "typescript": 1.9296340000000782,
+        "delta-rs": 2.359387
+      },
+      "samplesMs": {
+        "spark-java": [
+          764.989441,
+          678.035819,
+          620.814702
+        ],
+        "typescript": [
+          1.587190999998711,
+          1.9296340000000782,
+          3.0433889999985695
+        ],
+        "delta-rs": [
+          2.140288,
+          2.359387,
+          4.038134
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": [
+        65,
+        "65b3890af799992bdc485801a565c735d911309bb9d1eb909f8ab58589d03346"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "38-append-ten-thousand",
+      "kind": "append",
+      "medianMs": {
+        "typescript": 13.542330999989645,
+        "delta-rs": 5.805414,
+        "spark-java": 632.088805
+      },
+      "samplesMs": {
+        "typescript": [
+          17.02225300000282,
+          13.15447100000165,
+          13.542330999989645
+        ],
+        "delta-rs": [
+          5.71611,
+          7.246677,
+          5.805414
+        ],
+        "spark-java": [
+          627.5109,
+          632.088805,
+          647.017921
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        110000,
+        "f247b4bf34e06eafe5beb4050de597ef530dd776082bee6b827d005acdd67b02"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "39-append-hundred-thousand",
+      "kind": "append",
+      "medianMs": {
+        "delta-rs": 23.34583,
+        "spark-java": 1335.828803,
+        "typescript": 182.4728340000147
+      },
+      "samplesMs": {
+        "delta-rs": [
+          20.8348,
+          23.34583,
+          28.040058
+        ],
+        "spark-java": [
+          1331.713647,
+          2147.072851,
+          1335.828803
+        ],
+        "typescript": [
+          182.4728340000147,
+          249.13795899998513,
+          149.51532299999963
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        200000,
+        "44bacd15aecf1679defc9dfbb56330c8bfea54a452cf9c61f48b31880133dafe"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "40-append-to-eight-partitions",
+      "kind": "append",
+      "medianMs": {
+        "spark-java": 1066.017778,
+        "typescript": 34.79693199999747,
+        "delta-rs": 7.450569
+      },
+      "samplesMs": {
+        "spark-java": [
+          1066.017778,
+          960.275945,
+          1099.880506
+        ],
+        "typescript": [
+          34.79693199999747,
+          28.72667200001888,
+          42.94071100000292
+        ],
+        "delta-rs": [
+          7.450569,
+          6.408533,
+          8.194301
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": [
+        116000,
+        "f56ae4dda770274d449de32fcf5e30850fe43eb645ba1944cdb7f315673ef0d8"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "41-replace-all-rows",
+      "kind": "overwrite",
+      "medianMs": {
+        "typescript": 51.34755399997812,
+        "delta-rs": 11.169931,
+        "spark-java": 1071.53431
+      },
+      "samplesMs": {
+        "typescript": [
+          51.34755399997812,
+          51.83229500000016,
+          43.457314999977825
+        ],
+        "delta-rs": [
+          11.169931,
+          10.986755,
+          12.481315
+        ],
+        "spark-java": [
+          1088.758296,
+          1071.53431,
+          1030.384239
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        25000,
+        "c33d9ccf3d7539d47121377d7aa6c217b180f804811867b0811d0f5bbd2a5dd0"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "42-replace-one-partition",
+      "kind": "overwrite",
+      "medianMs": {
+        "delta-rs": 7.481487,
+        "spark-java": 907.446013,
+        "typescript": 6.874325000011595
+      },
+      "samplesMs": {
+        "delta-rs": [
+          7.481487,
+          7.388946,
+          9.061198
+        ],
+        "spark-java": [
+          1084.000879,
+          896.886844,
+          907.446013
+        ],
+        "typescript": [
+          10.165892999997595,
+          6.874325000011595,
+          6.728069000004325
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        90236,
+        "b89e9b5d4203c0fc2dc5ee3c7a8c12b40754008539e9bd9b40f370c52b533f84"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "43-delete-narrow-id-range",
+      "kind": "delete",
+      "medianMs": {
+        "spark-java": 1067.877525,
+        "typescript": 13.785264999984065,
+        "delta-rs": 11.692556
+      },
+      "samplesMs": {
+        "spark-java": [
+          1606.987617,
+          972.706644,
+          1067.877525
+        ],
+        "typescript": [
+          19.64810900000157,
+          13.785264999984065,
+          10.067295000015292
+        ],
+        "delta-rs": [
+          13.438672,
+          11.692556,
+          10.313643
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": [
+        99500,
+        "7c14aa1260dee9561506435bb7b85f9cda16b9b404e92115356a03c3b1ab3eea"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "44-update-rows-in-one-partition",
+      "kind": "update",
+      "medianMs": {
+        "typescript": 18.587536000006367,
+        "delta-rs": 14.697385,
+        "spark-java": 870.957789
+      },
+      "samplesMs": {
+        "typescript": [
+          23.970472999993945,
+          18.587536000006367,
+          18.140970000007655
+        ],
+        "delta-rs": [
+          14.697385,
+          15.533485,
+          11.396564
+        ],
+        "spark-java": [
+          870.957789,
+          995.210604,
+          595.041035
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        100000,
+        "d634c240800c7ff6603e0a7fe868c42e80ba8d7a4d03d51178547cd5f6dc800c"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "45-merge-upsert",
+      "kind": "merge",
+      "medianMs": {
+        "delta-rs": 19.541173,
+        "spark-java": 822.385744,
+        "typescript": 10.877284000016516
+      },
+      "samplesMs": {
+        "delta-rs": [
+          22.119519,
+          18.737599,
+          19.541173
+        ],
+        "spark-java": [
+          822.385744,
+          773.157231,
+          881.821949
+        ],
+        "typescript": [
+          9.967949999991106,
+          13.821506999986013,
+          10.877284000016516
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        101000,
+        "9f4c8a62a1a0cbc82bd4cc0b3d637c1f59029f6163f767ee6d7405d5a12de8e2"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "46-add-nullable-column",
+      "kind": "evolve",
+      "medianMs": {
+        "spark-java": 292.546044,
+        "typescript": 1.0064380000112578,
+        "delta-rs": 2.893108
+      },
+      "samplesMs": {
+        "spark-java": [
+          292.546044,
+          266.351224,
+          305.1328
+        ],
+        "typescript": [
+          0.8256359999941196,
+          1.1256119999743532,
+          1.0064380000112578
+        ],
+        "delta-rs": [
+          2.000285,
+          3.136059,
+          2.893108
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": [
+        100000,
+        "8d403d1d31321394d65ee50ad1e6e734418c60e7230c525cd0a2c2f8708f5667"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "47-write-classic-checkpoint",
+      "kind": "checkpoint",
+      "medianMs": {
+        "typescript": 9.653252000018256,
+        "delta-rs": 6.700074,
+        "spark-java": 436.337727
+      },
+      "samplesMs": {
+        "typescript": [
+          11.12843400001293,
+          8.795851000002585,
+          9.653252000018256
+        ],
+        "delta-rs": [
+          5.565641,
+          6.72044,
+          6.700074
+        ],
+        "spark-java": [
+          436.337727,
+          485.21312,
+          433.88772
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        16384,
+        "ddecc73738471ee0168e13d8dbbd83e83893c151a8c64e1e2095cf475d3793e1"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "48-compact-small-files",
+      "kind": "compact",
+      "medianMs": {
+        "delta-rs": 7.374917,
+        "spark-java": 664.277019,
+        "typescript": 17.09274799999548
+      },
+      "samplesMs": {
+        "delta-rs": [
+          7.374917,
+          9.031126,
+          7.211941
+        ],
+        "spark-java": [
+          657.701695,
+          687.608961,
+          664.277019
+        ],
+        "typescript": [
+          17.09274799999548,
+          20.80362300001434,
+          15.67506899998989
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "delta-rs": 3,
+        "spark-java": 3,
+        "typescript": 3
+      },
+      "rowFingerprint": [
+        5120,
+        "2ac0bb61a687bf3c4138cb574d924cbc815e7facc29b2d01d0c02b655aa15781"
+      ],
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "49-preview-vacuum",
+      "kind": "vacuum",
+      "medianMs": {
+        "spark-java": 469.003967,
+        "typescript": 0.6695680000120774,
+        "delta-rs": 0.602644
+      },
+      "samplesMs": {
+        "spark-java": [
+          469.003967,
+          512.657735,
+          443.846332
+        ],
+        "typescript": [
+          0.6695680000120774,
+          0.6101769999950193,
+          0.8638209999771789
+        ],
+        "delta-rs": [
+          0.602644,
+          0.445365,
+          0.949301
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": false,
+      "verifiedResults": {
+        "spark-java": 3,
+        "typescript": 3,
+        "delta-rs": 3
+      },
+      "rowFingerprint": null,
+      "fasterThanSparkJava": true
+    },
+    {
+      "id": "50-restore-after-overwrite",
+      "kind": "restore",
+      "medianMs": {
+        "typescript": 1.5122320000082254,
+        "delta-rs": 2.536314,
+        "spark-java": 1421.197174
+      },
+      "samplesMs": {
+        "typescript": [
+          1.5122320000082254,
+          1.2341460000025108,
+          2.661193000007188
+        ],
+        "delta-rs": [
+          2.536314,
+          2.48026,
+          3.955787
+        ],
+        "spark-java": [
+          1393.666418,
+          1446.778662,
+          1421.197174
+        ]
+      },
+      "errors": {},
+      "fasterThanBoth": true,
+      "verifiedResults": {
+        "typescript": 3,
+        "delta-rs": 3,
+        "spark-java": 3
+      },
+      "rowFingerprint": [
+        512,
+        "28a9df97e78f6db8a771c9fdddef2ce965f17e5a31e079690695ae750693a29e"
+      ],
+      "fasterThanSparkJava": true
+    }
+  ],
+  "fixtures": {
+    "checkpoint": {
+      "rows": 8320,
+      "version": 64,
+      "files": 65,
+      "parquetBytes": 318166
+    },
+    "clustered": {
+      "rows": 100000,
+      "version": 0,
+      "files": 20,
+      "parquetBytes": 2432535
+    },
+    "history": {
+      "rows": 8320,
+      "version": 64,
+      "files": 65,
+      "parquetBytes": 318166
+    },
+    "large": {
+      "rows": 1000000,
+      "version": 0,
+      "files": 8,
+      "parquetBytes": 12010909
+    },
+    "many": {
+      "rows": 16384,
+      "version": 0,
+      "files": 1024,
+      "parquetBytes": 2356871
+    },
+    "numeric": {
+      "rows": 48000,
+      "version": 0,
+      "files": 8,
+      "parquetBytes": 1195178
+    },
+    "obsolete": {
+      "rows": 64,
+      "version": 1,
+      "files": 1,
+      "parquetBytes": 3471
+    },
+    "partitioned": {
+      "rows": 100000,
+      "version": 0,
+      "files": 9,
+      "parquetBytes": 2511552
+    },
+    "rich": {
+      "rows": 20000,
+      "version": 0,
+      "files": 4,
+      "parquetBytes": 569470
+    },
+    "smallfiles": {
+      "rows": 5120,
+      "version": 0,
+      "files": 32,
+      "parquetBytes": 185789
+    },
+    "tiny": {
+      "rows": 64,
+      "version": 0,
+      "files": 1,
+      "parquetBytes": 3471
+    },
+    "wide": {
+      "rows": 24000,
+      "version": 0,
+      "files": 3,
+      "parquetBytes": 2597538
+    }
+  },
+  "summary": {
+    "fasterThanBoth": 20,
+    "comparableToBoth": 50,
+    "fasterThanSparkJava": 49,
+    "comparableToSparkJava": 50
+  }
+}

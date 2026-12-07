@@ -28,7 +28,7 @@ async function execute({ kind, path, table, schema, scanColumns, caseSpec, rows,
       const opened = await openTable(path, { ...storageOptions, version });
       return [opened.schema.fields.map(({ name }) => name), Number(opened.version)];
     }
-    case 'history': return (await table.history(limit)).map(({ version, operation }) => [Number(version), operation]);
+    case 'history': return (await table.history({ limit })).map(({ version, operation }) => [Number(version), operation]);
     case 'files': return table.files().map(({ path }) => path).sort();
     case 'read': return table.read({ columns: scanColumns, where, limit });
     case 'create': await createTable(path, schema, { ...storageOptions, rows, columnar: vectors }); return;
@@ -37,8 +37,8 @@ async function execute({ kind, path, table, schema, scanColumns, caseSpec, rows,
       if (vectors) {await table.overwriteColumnar(vectors);}
       else {await table.overwrite(rows, { dynamicPartitions: true });}
       return;
-    case 'delete': await table.delete(where); return;
-    case 'update': await table.update(where, (row) => ({ value: row.value + 17n })); return;
+    case 'delete': await table.delete({ where }); return;
+    case 'update': await table.update({ where, values: (row) => ({ value: row.value + 17n }) }); return;
     case 'merge': await table.merge(rows, { keys: ['id'] }); return;
     case 'evolve': await table.addColumns([{ name: 'campaign', type: 'string', nullable: true, metadata: {} }]); return;
     case 'checkpoint': await table.checkpoint(); return;

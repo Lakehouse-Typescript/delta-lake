@@ -40,7 +40,12 @@ for (const diagnostic of config.errors) {
   report(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
 }
 const program = ts.createProgram(config.fileNames, config.options);
-const compilerDiagnostics = ts.getPreEmitDiagnostics(program);
+const compilerDiagnostics = [...ts.getPreEmitDiagnostics(program)];
+const typeTests = files.filter((path) => relative(root, path).startsWith(`scripts${sep}types${sep}`));
+if (compilerDiagnostics.length === 0 && typeTests.length > 0) {
+  const typeTestProgram = ts.createProgram([...config.fileNames, ...typeTests], { ...config.options, rootDir: root, noEmit: true });
+  compilerDiagnostics.push(...ts.getPreEmitDiagnostics(typeTestProgram));
+}
 if (compilerDiagnostics.length) {
   console.error(ts.formatDiagnostics(compilerDiagnostics, {
     getCanonicalFileName: (path) => path,
@@ -78,7 +83,7 @@ const checkedContainers = new Set([
 const schemaBackedAssertions = new Map([
   ['schemaBackedReadRow', 'RowType'],
   ['schemaBackedReadRows', 'RowType[]'],
-  ['schemaBackedColumnarResult', 'ColumnarReadResult<RowType>'],
+  ['schemaBackedColumnarResult', 'ColumnarReadResult<RowType, Columns>'],
   ['schemaBackedBrowserRow', 'RowType'],
 ]);
 

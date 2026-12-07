@@ -91,7 +91,8 @@ function runtimeAvailable(runtime) {
 
 if (process.argv[2] === 'worker') {await worker(...process.argv.slice(3));}
 else {
-  const runtimes = ['node', 'bun', 'deno'].filter((runtime) => runtime === 'node' || runtimeAvailable(runtime));
+  const availableRuntimes = ['node', 'bun', 'deno'].filter((runtime) => runtime === 'node' || runtimeAvailable(runtime));
+  const runtimes = Array.from({ length: Math.max(3, availableRuntimes.length) }, (_, index) => availableRuntimes[index] ?? 'node');
   await race(runtimes, 0);
   await race(runtimes, 4);
 }

@@ -1,26 +1,36 @@
 {
   "name": "delta-typescript",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Read and write Delta Lake tables in TypeScript with cloud storage and browser support.",
+  "description": "Read and write Delta Lake tables in TypeScript and JavaScript with cloud storage and browser reads.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/delta-lake.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/delta-lake#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/delta-lake/issues"
+  },
   "keywords": [
     "delta-lake",
     "delta",
+    "delta-table",
+    "table-format",
+    "transaction-log",
     "lakehouse",
+    "data-lake",
+    "parquet",
+    "data-engineering",
     "typescript",
     "javascript",
-    "parquet",
-    "data-lake",
+    "browser",
+    "edge-computing",
     "cloud-storage",
     "s3",
     "r2",
     "google-cloud-storage",
-    "azure-blob-storage",
-    "browser",
-    "nodejs",
-    "bun",
-    "deno"
+    "azure-blob-storage"
   ],
   "engines": {
     "node": ">=24"
@@ -53,23 +63,26 @@
   },
   "files": [
     "dist/",
-    "docs/"
+    "docs/",
+    "CHANGELOG.md"
   ],
   "bin": {
     "delta-lake": "dist/cli.js"
   },
   "scripts": {
     "build": "tsc",
+    "prepack": "npm run build",
     "lint": "npm run lint:code && npm run lint:types",
     "lint:code": "oxlint . --disable-nested-config",
     "lint:types": "node scripts/check-types.mjs",
     "pretest": "npm run lint",
-    "test": "node --test",
+    "test": "npm run build && node --test",
     "pretest:coverage": "npm run lint",
     "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-lines=96",
     "test:bun": "bun test ./test/",
     "test:deno": "deno test --no-check --node-modules-dir=manual --allow-read --allow-write --allow-env=TMPDIR,TMP,TEMP ./test/*.test.mjs",
-    "test:race": "node verification/runtime-race.mjs"
+    "test:race": "node verification/runtime-race.mjs",
+    "docs:api": "node scripts/build-api-docs.mjs"
   },
   "dependencies": {
     "buffer": "^6.0.3",
@@ -103,6 +116,12 @@
     "@google-cloud/storage": "9.0.0",
     "@types/node": "24.19.4",
     "oxlint": "1.95.0",
+    "typedoc": "0.28.20",
     "typescript": "6.0.3"
+  },
+  "overrides": {
+    "typedoc": {
+      "minimatch": "11.0.10"
+    }
   }
 }

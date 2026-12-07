@@ -6,9 +6,11 @@ from contextlib import ExitStack
 from decimal import Decimal
 import hashlib
 from importlib.metadata import version
+import os
 import json
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 from statistics import median
 import sys
@@ -30,7 +32,8 @@ from references import SparkReference, column_schema, relative, sql_literal, typ
 COMPARE = {"eq": "=", "neq": "!=", "lt": "<", "lte": "<=", "gt": ">", "gte": ">="}
 CHANGES = {"create", "append", "overwrite", "delete", "update", "merge", "evolve", "checkpoint", "compact", "restore"}
 WRITER = WriterProperties(compression="SNAPPY")
-ENGINES = ("typescript", "delta-rs", "spark-delta")
+ENGINES = ("typescript", "delta-rs", "spark-java", "spark-delta")
+DEFAULT_ENGINES = ("typescript", "delta-rs", "spark-java")
 
 
 def sql(test):
@@ -208,6 +211,109 @@ class TypeScriptBench:
         return result["ms"], result.get("value")
 
 
+class JavaSparkBench:
+    def __init__(self, work_dir):
+        self.classes = TemporaryDirectory(prefix="delta-java-bench-")
+        self.work_dir = work_dir / "spark-java"
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        classpath = self._classpath(work_dir)
+        class_dir = Path(self.classes.name)
+        source = HERE / "java" / "SparkDeltaBench.java"
+        compiled = subprocess.run(
+            [self._java_tool("javac"), "-proc:none", "--release", "17", "-classpath", classpath,
+             "-d", str(class_dir), str(source)], capture_output=True, text=True,
+        )
+        if compiled.returncode:
+            self.classes.cleanup()
+            raise RuntimeError(f"Could not compile the JVM benchmark worker: {compiled.stderr[-4000:]}")
+        self.process = subprocess.Popen(
+            [self._java_tool("java"), "-Xmx2g", "-classpath", str(class_dir) + os.pathsep + classpath,
+             "benchmarks.java.SparkDeltaBench"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        self.request("init", warehouse=str(self.work_dir / "warehouse"), localDir=str(self.work_dir / "local"))
+
+    @staticmethod
+    def _java_tool(name):
+        home = os.environ.get("JAVA_HOME")
+        candidate = Path(home) / "bin" / name if home else None
+        if candidate is not None and candidate.is_file():
+            return str(candidate)
+        executable = shutil.which(name)
+        if executable is None:
+            raise RuntimeError(f"{name} is required for the JVM benchmark")
+        return executable
+
+    @staticmethod
+    def _classpath(work_dir):
+        import pyspark
+
+        spark_jars = Path(pyspark.__file__).parent / "jars"
+        ivy_jars = sorted(Path.home().glob(".ivy*/jars"))
+        provided = [Path(item) for item in os.environ.get("DELTA_PARITY_SPARK_JARS", "").split(",") if item]
+        delta_jars = [path for root in ivy_jars for path in root.glob("io.delta_delta-spark_*.jar")]
+        delta_jars.extend(path for path in provided if "delta-spark" in path.name)
+        if not delta_jars:
+            self_bootstrap = (
+                "import sys; from pathlib import Path; "
+                f"sys.path.insert(0, {str(HERE.parent / 'parity')!r}); "
+                "from references import SparkReference; "
+                "reference = SparkReference(Path(sys.argv[1])); reference.close()"
+            )
+            env = os.environ.copy()
+            existing = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = str(HERE.parent / "parity") + (os.pathsep + existing if existing else "")
+            initialized = subprocess.run(
+                [sys.executable, "-c", self_bootstrap, str(work_dir / "spark-bootstrap")],
+                cwd=HERE.parent, env=env, capture_output=True, text=True,
+            )
+            if initialized.returncode:
+                raise RuntimeError(f"Could not resolve Spark Delta jars: {initialized.stderr[-4000:]}")
+            ivy_jars = sorted(Path.home().glob(".ivy*/jars"))
+            delta_jars = [path for root in ivy_jars for path in root.glob("io.delta_delta-spark_*.jar")]
+
+        jars = [*spark_jars.glob("*.jar"), *(path for root in ivy_jars for path in root.glob("*.jar")), *provided]
+        jars = list(dict.fromkeys(str(path) for path in jars if path.is_file()))
+        if not delta_jars:
+            raise RuntimeError("Delta Spark jars are missing; install parity/requirements.txt or set DELTA_PARITY_SPARK_JARS")
+        return os.pathsep.join(jars)
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.stdin.close()
+            self.process.wait(timeout=60)
+        self.classes.cleanup()
+
+    def request(self, command, **args):
+        self.process.stdin.write(dump({"command": command, **args}) + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError(f"JVM benchmark worker exited with status {self.process.poll()}")
+        response = json.loads(line)
+        if not response["ok"]:
+            raise RuntimeError(response["error"])
+        return response.get("value")
+
+    def measure(self, job, path):
+        request = {
+            "kind": job.kind, "path": str(path), "schema": delta_schema(job.schema), "columns": job.columns,
+            "condition": job.condition, "limit": job.limit, "version": job.version,
+            "rowsPerVersion": (len(job.fixture.rows) // (job.fixture.version + 1)
+                               if job.kind == "open" and job.version is not None else None),
+        }
+        columnar = (job.kind == "append" or job.kind == "overwrite" and not job.case.get("where")
+                    or job.kind == "create" and job.input is not None and len(job.input) > 0)
+        if job.input is not None:
+            if columnar:
+                request.update(rowCount=len(job.input), inputColumns=job.input.to_pydict())
+            else:
+                request["rows"] = job.input.to_pylist()
+        self.request("prepare", **request)
+        result = self.request("measure")
+        return result["ms"], result.get("value")
+
+
 def time(operation, normalize=lambda value: value):
     start = perf_counter_ns()
     value = operation()
@@ -351,13 +457,19 @@ def run(args, root, catalog):
     if not selected:
         raise ValueError("No matching workloads")
     fixtures = build(root / "fixtures", {case["fixture"] for case in selected if "fixture" in case})
-    engines = args.engine or ENGINES
+    engines = args.engine or DEFAULT_ENGINES
+    if "spark-java" in engines and "spark-delta" in engines:
+        raise ValueError("Select either spark-java or spark-delta; both run local Spark drivers")
     build_digest = hashlib.sha256()
     if "typescript" in engines:
         for file in sorted((HERE.parent / "dist").glob("*.js")):
             build_digest.update(file.name.encode("utf-8") + b"\0" + file.read_bytes())
     reference_versions = {"delta-rs": version("deltalake"), "spark": version("pyspark"),
                           "spark-delta": version("delta-spark"), "pyarrow": version("pyarrow")}
+    if "spark-java" in engines:
+        java = JavaSparkBench._java_tool("java")
+        reference_versions["java"] = subprocess.check_output(
+            [java, "-version"], stderr=subprocess.STDOUT, text=True).splitlines()[0]
     if "typescript" in engines:
         reference_versions[args.typescript_runtime] = subprocess.check_output(
             [args.typescript_runtime, "--version"], text=True).splitlines()[0]
@@ -368,7 +480,9 @@ def run(args, root, catalog):
                                     "largePageCodec": "zstd level -3",
                                     "compaction": "copy compatible row groups",
                                     "smallFileLayout": "one row group for flat files up to 4096 rows"},
+              "timingScope": "engine operation only; process startup, fixture setup, input conversion, and result validation excluded",
               "typescriptRuntime": args.typescript_runtime if "typescript" in engines else None,
+              "javaSparkAdapter": "JVM-native" if "spark-java" in engines else None,
               "typescriptBuildSha256": build_digest.hexdigest() if "typescript" in engines else None,
               "warmups": args.warmups, "rustReadEngines": args.rust_read_engine, "workloads": [],
               "fixtures": {name: {"rows": len(fixture.rows), "version": fixture.version, "files": len(fixture.adds),
@@ -384,6 +498,9 @@ def run(args, root, catalog):
         if "spark-delta" in engines:
             refs["spark-delta"] = SparkBench(root)
             stack.callback(refs["spark-delta"].close)
+        if "spark-java" in engines:
+            refs["spark-java"] = JavaSparkBench(root)
+            stack.callback(refs["spark-java"].close)
         for index, case in enumerate(selected):
             job = Workload(case, fixtures.get(case.get("fixture")))
             variants = [(engine, None) for engine in engines]
@@ -399,7 +516,7 @@ def run(args, root, catalog):
                         continue
                     path = job.fixture.path if job.fixture and job.kind not in CHANGES | {"open"} else clone(
                         job.fixture, root / f"{case['id']}-{label.replace('/', '-')}-{trial}",
-                        buffered=engine == "typescript" and job.kind in CHANGES and not args.sync_writes)
+                        buffered=job.kind in CHANGES and not args.sync_writes)
                     try:
                         ref = refs[engine]
                         ms, actual = ref.measure(job, path, reader) if engine == "delta-rs" else ref.measure(job, path)
@@ -412,10 +529,15 @@ def run(args, root, catalog):
                             raise
             medians = {label: median(samples) for label, samples in times.items() if len(samples) == args.trials}
             rust = min((ms for label, ms in medians.items() if label.startswith("delta-rs")), default=None)
-            ts, spark = medians.get("typescript"), medians.get("spark-delta")
+            ts = medians.get("typescript")
+            spark = medians.get("spark-java", medians.get("spark-delta"))
             win = ts < min(rust, spark) if None not in (ts, rust, spark) and not errors else None
+            spark_java_win = ts < medians["spark-java"] if (
+                ts is not None and "spark-java" in medians and not errors
+            ) else None
             report["workloads"].append({"id": case["id"], "kind": job.kind, "medianMs": medians,
                                         "samplesMs": times, "errors": errors, "fasterThanBoth": win,
+                                        "fasterThanSparkJava": spark_java_win,
                                         "verifiedResults": {label: len(samples) for label, samples in times.items()},
                                         "rowFingerprint": job.expected if job.kind in CHANGES | {"read"} else None})
             indicators = ", ".join(f"{label} {ms:.2f} ms" for label, ms in medians.items())
@@ -427,6 +549,14 @@ def run(args, root, catalog):
     complete = sum(item["fasterThanBoth"] is not None for item in report["workloads"])
     faster = sum(item["fasterThanBoth"] is True for item in report["workloads"])
     print(f"{faster}/{complete} comparable workloads faster than both, {len(selected) - complete} unranked", flush=True)
+    if "spark-java" in engines:
+        java_complete = sum(item["fasterThanSparkJava"] is not None for item in report["workloads"])
+        java_faster = sum(item["fasterThanSparkJava"] is True for item in report["workloads"])
+        print(f"{java_faster}/{java_complete} workloads faster than Spark Delta Java", flush=True)
+        report["summary"] = {"fasterThanBoth": faster, "comparableToBoth": complete,
+                             "fasterThanSparkJava": java_faster, "comparableToSparkJava": java_complete}
+    if args.report:
+        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return not any(item["errors"] for item in report["workloads"]) and (
         not args.require_wins or faster == len(catalog))
 

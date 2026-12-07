@@ -1,5 +1,10 @@
 # delta-typescript
 
+[![npm version](https://img.shields.io/npm/v/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
+[![weekly downloads](https://img.shields.io/npm/dw/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
+[![license](https://img.shields.io/npm/l/delta-typescript)](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/LICENSE)
+[![TypeScript types](https://img.shields.io/npm/types/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
+
 Read and write Delta Lake tables with TypeScript or JavaScript. A Delta table
 stores rows in Parquet files and tracks changes in its `_delta_log` folder.
 This package runs on Node.js, Bun, and Deno.
@@ -56,15 +61,18 @@ TypeScript declarations for type checking.
 - Inspect a table with
   `npx --package=delta-typescript delta-lake inspect ./table`.
 
-The [usage guide](docs/guide.md) shows how to create, read, change, and store
+The [usage guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/docs/guide.md) shows how to create, read, change, and store
 tables.
 
 ## Documentation
 
-- [Usage guide](docs/guide.md): create, read, write, and maintain tables.
-- [Parity suite](parity/README.md): compare behavior with Spark and delta-rs.
-- [Benchmark guide](benchmarks/README.md): rerun performance measurements.
-- [Archived benchmark results](benchmarks/results.json).
+- Generate the public API reference with `npm run docs:api`; CI uploads the HTML
+  as the `api-reference` artifact.
+- [Usage guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/docs/guide.md): create, read, write, and maintain tables.
+- [Upgrade guide for 0.2.0](./docs/upgrade-0.2.0.md): update row changes, history, and metadata cleanup calls.
+- [Parity suite](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/parity/README.md): compare behavior with Spark and delta-rs.
+- [Benchmark guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/benchmarks/README.md): rerun performance measurements.
+- [Archived benchmark results](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/benchmarks/results.json).
 
 ## Development
 
@@ -78,4 +86,19 @@ npm test
 
 The project also provides `npm run test:bun`, `npm run test:deno`, and
 `npm run test:race`. Spark and delta-rs are used in the comparison suites.
-See the [parity suite guide](parity/README.md) for setup instructions.
+See the [parity suite guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/parity/README.md) for setup instructions.
+
+## Lakehouse TypeScript ecosystem
+
+Open-source data infrastructure libraries for TypeScript and JavaScript.
+
+- [iceberg-typescript](https://www.npmjs.com/package/iceberg-typescript) — Apache Iceberg tables.
+- [delta-typescript](https://www.npmjs.com/package/delta-typescript) — Delta Lake tables.
+- [iceberg-sql](https://www.npmjs.com/package/iceberg-sql) — Embedded SQL.
+- [iceberg-catalog](https://www.npmjs.com/package/iceberg-catalog) — REST catalog and SQL server.
+- [parquet-typescript](https://www.npmjs.com/package/parquet-typescript) — Parquet files.
+- [avro-type](https://www.npmjs.com/package/avro-type) — Avro files and serialization.
+
+## License
+
+[Apache License 2.0](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/LICENSE)

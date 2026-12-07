@@ -51,12 +51,19 @@ const rows = [{ id: 2n, label: 'closed' }, { id: 3n, label: null }];
 const inferred = await createTable('./inferred-events', inferSchema(rows), { rows });
 ```
 
+JavaScript numbers in sample rows can infer Delta integer, long, or double
+columns. TypeScript models those read values as `number | bigint`. Use
+`s.integer()`, `s.long()`, or `s.double()` to choose a fixed type.
+
 `read()` returns an array of rows. Use `columns` to choose returned fields,
-`where` to filter rows, and `limit` to cap the result. A `where` value can be
-a JavaScript callback or a `Predicate` object. A `Predicate` filters top-level
+`where` to filter rows, and `limit` to cap the result. Reads, deletes, updates,
+and predicate overwrites accept the same filter forms: a JavaScript callback,
+a `Predicate` object, or a SQL filter string. A `Predicate` filters top-level
 scalar columns and supports comparisons, `in`, string prefixes, null checks,
 NaN checks, and `and`, `or`, and `not`. SQL filter strings such as
 `"id > 5 AND label = 'West'"` are supported as well.
+For `CAST(timestamp AS DATE)` in SQL filters, set `timeZone` to the session's
+IANA time zone; it defaults to `UTC`.
 
 Use `scan()` to process rows as an async iterator:
 
@@ -70,11 +77,28 @@ Use `readColumnar()` when downstream code consumes vectors by field:
 
 ```ts
 const batch = await updatedTable.readColumnar({ columns: ['id', 'label'] });
-console.log(batch.length, batch.columns.id, batch.columns.label);
+console.log(batch.rowCount, batch.columns.id, batch.columns.label);
+await updatedTable.appendColumnar(batch);
 ```
 
-Use `latest()` to refresh an open handle to the newest table version. Use
+Use `latest()` to refresh an open handle to the newest table version, and
 `atVersion(version)` or `atTimestamp(timestamp)` to open an earlier snapshot.
+These calls return generic rows by default. Pass `{ schema }` to validate the
+selected snapshot and infer its row type. Use `history({ limit: 20 })` to inspect
+recent commits. The same schema option works when opening an existing table:
+
+```ts
+const salesSchema = s.struct({ id: s.integer(), label: s.string().nullable() });
+const reopenedTable = await openTable('./scratch-sales', { schema: salesSchema });
+const ids = await reopenedTable.read({ columns: ['id'] });
+const original = await reopenedTable.atVersion(0n, { schema: salesSchema });
+```
+
+Schema validation compares logical column names, types, nullability, and
+whether each field has a default, identity, or generated value. Column mapping
+IDs, identity counters, and field order can differ. An explicit row type such as
+`openTable<Sale>(path)` supplies a TypeScript assertion for callers that manage
+the schema separately.
 
 ## Cloud and browser storage
 
@@ -91,9 +115,10 @@ const storage = new S3Storage({ bucket: 'analytics', region: 'eu-central-1' });
 const table = await DeltaTable.open(storage);
 ```
 
-The first S3 commit verifies that the endpoint enforces conditional creates
-with a temporary object under the table's `_delta_log` prefix. The S3
-credential needs permission to remove that object after the check.
+The first S3 commit verifies conditional creates with a marker at
+`.delta-lake-ts-internal/.delta-lake-ts-condition-check-v1` under the table
+prefix. Grant the S3 credential `s3:PutObject` access to the table prefix so
+the marker, data files, and `_delta_log` objects can be written.
 
 Import `R2Storage` from `delta-typescript/r2`, `GcsStorage` from
 `delta-typescript/gcs`, and `AzureBlobStorage` from `delta-typescript/azure`. R2
@@ -157,26 +182,26 @@ const table = await catalog.openTable('main.analytics.events', {
 ```
 
 Inspect a local table with
-`npx --package=delta-typescript delta-lake inspect ./table`. The command prints
-its schema, recent history, active files, and a vacuum preview.
+`npx --package=delta-typescript delta-lake inspect ./table`. Add
+`--vacuum-preview` to include a list of files eligible for vacuum.
 
 ## Change table data
 
 - `append(rows)` adds rows.
 - `overwrite(rows)` replaces the table rows. Its options also support a row
   predicate or dynamic partition overwrite.
-- `update(where, values)` applies a patch to matching rows.
-- `delete(where)` removes matching rows.
+- `update({ where, values })` applies a patch to matching rows.
+- `delete({ where })` removes matching rows.
 - `merge(rows, { keys })` matches source rows by the selected key columns and
   applies the configured insert, update, or delete behavior.
 
 For example, update one row and merge a new set of rows:
 
 ```ts
-const updated = await updatedTable.update(
-  { op: 'eq', column: 'id', value: 2 },
-  { label: 'east' },
-);
+const updated = await updatedTable.update({
+  where: { op: 'eq', column: 'id', value: 2 },
+  values: { label: 'east' },
+});
 
 const merged = await updated.merge(
   [
@@ -189,7 +214,16 @@ const merged = await updated.merge(
 
 `append()` and `merge()` can add nullable columns in the same commit. Pass the
 incoming schema with the `sourceSchema` option. Use `renameColumn()`,
-`dropColumn()`, and `widenColumn()` to evolve an existing schema.
+`dropColumn()`, and `widenColumn()` to evolve an existing schema. TypeScript
+infers the new row shape after a literal top-level column edit. Dynamic edits,
+source schema evolution, and `restore()` return generic rows. Pass the expected
+schema to `latest()` to get a validated row type for the resulting table.
+
+Typed writes accept the input values supported by the schema. For example, a
+timestamp can be supplied as a `Date` and reads back as a `bigint`. Omit
+nullable, default, and generated fields when the table can supply their values.
+Use `DeltaWriteRow<typeof schema>` for input data and `DeltaRow<typeof schema>`
+for read results. `merge()` checks its key names against the typed table.
 
 ## Write columns and compact files
 
