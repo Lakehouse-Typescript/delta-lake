@@ -1,30 +1,29 @@
 import { DeltaError, requireDefined } from './errors.js';
+import { requireColumns } from './column-projection.js';
 import { commitTimestamps, listLog, readCommitBatches } from './log.js';
 import { readDataBatches, readFlatColumns } from './parquet.js';
-import { bindPredicate } from './predicate.js';
-import { compile } from './expression-parser.js';
+import { prepareRowFilterScan } from './row-filter.js';
+import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
 import { columnMapping, inCommitTimestampsEnabled, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
-import { own, parsePartition, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
-import { requireColumns, rowTrackingProperties, rowTrackingFields, materializedTrackingFields, trackingNonNegativeLong, defaultRowId, validateRowIdHighWaterMark } from './table-support.js';
-import type { ReadOptions, RowPredicate, RowWithTracking } from './table.js';
+import { parsePartition, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, validateRowIdHighWaterMark, type RowTrackingDefaults } from './table-support.js';
+import type { HistoryOptions, ReadOptions, RowWithTracking } from './table.js';
+import type { RowPredicate } from './predicate.js';
+import { schemaBackedReadRow } from './read-row.js';
+import { unwrapPreservedVariantValue } from './variant.js';
 import { DeltaTableOperations } from './table-operations.js';
 import { throwIfAborted } from './progress.js';
+import type { ColumnarAppend } from './writer.js';
 
-type BoundReadPredicate = ReturnType<typeof bindPredicate>;
+type BoundReadPredicate = NonNullable<RowFilterBinding['bound']>;
 type ReadTracking = ReturnType<typeof rowTrackingFields> | undefined;
-export interface ColumnarReadResult<RowType extends Row = Row> {
-  readonly columns: Partial<{ readonly [Key in keyof RowType]: readonly RowType[Key][] }>;
-  readonly length: number;
+export interface ColumnarReadResult<RowType extends object = Row, Columns extends keyof RowType = keyof RowType> extends ColumnarAppend<Pick<RowType, Columns>> {
+  readonly columns: { readonly [Key in Columns]: readonly RowType[Key][] };
 }
 
-type ScanFilter = {
-  readonly projection: Set<DeltaField>;
-  readonly nullOnly: Set<DeltaField>;
-  readonly nullColumn: string | undefined;
-  readonly bindColumns: BoundReadPredicate['bindColumns'];
-};
+type ScanFilter = RowScanFilter;
 
-interface ScanContext {
+interface ScanContext<RowType extends Row = Row> {
   readonly schema: DeltaSchema;
   readonly metadata: Metadata;
   readonly protocol: Protocol;
@@ -33,15 +32,15 @@ interface ScanContext {
   readonly trackingFields: DeltaField[];
   readonly projected: readonly DeltaField[];
   readonly filteredFields: readonly DeltaField[];
-  readonly callback: RowPredicate | undefined;
+  readonly callback: RowPredicate<RowType> | undefined;
   readonly bound: BoundReadPredicate | undefined;
   readonly partitions: Set<string>;
   readonly filter: ScanFilter | undefined;
   readonly mode: ReturnType<typeof columnMapping>;
-  readonly columns: readonly string[] | undefined;
+  readonly columns: readonly Extract<keyof RowType, string>[] | undefined;
   readonly limit: number | undefined;
   readonly signal: AbortSignal | undefined;
-  readonly onProgress: ReadOptions['onProgress'];
+  readonly onProgress: ReadOptions<RowType>['onProgress'];
   readonly totalFiles: number | undefined;
 }
 
@@ -51,21 +50,17 @@ interface ScanItem {
   readonly filter: ScanFilter | undefined;
 }
 
-function schemaBackedReadRow<RowType extends Row>(row: Row): RowType {
-  return row as RowType;
-}
-
 function schemaBackedReadRows<RowType extends Row>(rows: readonly Row[]): RowType[] {
-  return rows as RowType[];
+  return rows.map((row) => schemaBackedReadRow<RowType>(row));
 }
 
-function schemaBackedColumnarResult<RowType extends Row>(
-  columns: Record<string, unknown[]>, length: number,
-): ColumnarReadResult<RowType> {
-  return { columns, length } as ColumnarReadResult<RowType>;
+function schemaBackedColumnarResult<RowType extends Row, Columns extends keyof RowType = keyof RowType>(
+  columns: Record<string, unknown[]>, rowCount: number,
+): ColumnarReadResult<RowType, Columns> {
+  return { columns, rowCount } as ColumnarReadResult<RowType, Columns>;
 }
 
-function partitionColumnValues(item: ScanItem, context: ScanContext): Map<DeltaField, unknown> {
+function partitionColumnValues<RowType extends Row>(item: ScanItem, context: ScanContext<RowType>): Map<DeltaField, unknown> {
   const values = new Map<DeltaField, unknown>();
   for (const field of item.fields) {
     if (!context.partitions.has(field.name)) {continue;}
@@ -100,34 +95,23 @@ function appendFlatColumnGroup(
     for (const field of selected) {
       const values = fieldValues.get(field);
       const value = values ? values[rowIndex] : partitionValues.get(field);
-      requireDefined(columns[field.name]).push(value);
+      requireDefined(columns[field.name]).push(unwrapPreservedVariantValue(value, true));
     }
   }
   return { rowsRead: length, rowsSelected };
 }
 
-function rowsWithTracking(
-  batch: Row[], positions: number[], file: AddFile, context: ScanContext,
-  baseRowId: bigint | undefined, defaultCommitVersion: bigint | undefined,
+function rowsWithTracking<RowType extends Row>(
+  batch: Row[], positions: number[], file: AddFile, context: ScanContext<RowType>,
+  defaults: RowTrackingDefaults,
 ): Row[] {
   const tracking = requireDefined(context.tracking);
   if (positions.length !== batch.length) {throw new DeltaError('INVALID_METADATA', 'Delta row tracking could not match rows to physical positions');}
   return batch.map((source, index) => {
-    const position = requireDefined(positions[index]);
-    const materializedId = tracking.id ? trackingNonNegativeLong(own(source, tracking.id.name), 'materialized row ID') : undefined;
-    const materializedVersion = tracking.commitVersion
-      ? trackingNonNegativeLong(own(source, tracking.commitVersion.name), 'materialized row commit version') : undefined;
-    const rowId = materializedId ?? defaultRowId(baseRowId, position);
-    const rowCommitVersion = materializedVersion ?? defaultCommitVersion;
-    if (rowId === undefined || rowCommitVersion === undefined) {
-      throw new DeltaError('INVALID_METADATA', `Delta row tracking metadata is missing for ${file.path}`);
-    }
+    const { row, rowId, rowCommitVersion } = materializeTrackedRow(source, positions[index], file, tracking, defaults);
     if (rowCommitVersion > context.snapshotVersion) {
       throw new DeltaError('INVALID_METADATA', `Delta row commit version exceeds the snapshot version for ${file.path}`);
     }
-    const row = { ...source };
-    if (tracking.id) {delete row[tracking.id.name];}
-    if (tracking.commitVersion) {delete row[tracking.commitVersion.name];}
     row._metadata = { row_id: rowId, row_commit_version: rowCommitVersion };
     return row;
   });
@@ -141,44 +125,17 @@ function projectScanRow(row: Row, projected: readonly DeltaField[], tracking: Re
 }
 
 export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>, RowType extends Row = Row> extends DeltaTableOperations<Self> {
-protected async _prepareScan({ columns, where, limit, includeRowTracking = false, signal, onProgress }: ReadOptions = {}): Promise<ScanContext | undefined> {
+  /** @internal */
+  protected async _prepareScan(
+    { columns, where, timeZone = 'UTC', limit, includeRowTracking = false, signal, onProgress }: ReadOptions<RowType> = {},
+  ): Promise<ScanContext<RowType> | undefined> {
     throwIfAborted(signal);
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta row limit');}
     const { schema, protocol, metadata } = this._state;
     const tracking = includeRowTracking ? this._checkScanTracking(protocol, metadata, schema) : undefined;
     const trackingFields = materializedTrackingFields(tracking);
     const projected = requireColumns(schema, columns);
-    let callback = typeof where === 'function' ? where : undefined;
-    let sqlReferences: ReadonlySet<string> | undefined;
-    let bound = where && typeof where === 'object' ? bindPredicate(where, schema) : undefined;
-    if (typeof where === 'string') {
-      const compiled = compile(where, schema, 'read filter');
-      const { expression } = compiled;
-      sqlReferences = compiled.references;
-      if (expression.type !== 'boolean' && expression.type !== 'null') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Boolean SQL filter');}
-      callback = (row) => expression.read(row) === true;
-      if (compiled.predicate) {
-        try {
-          bound = bindPredicate(compiled.predicate, schema);
-          callback = undefined;
-        } catch {
-          // Keep SQL evaluation for expressions whose literals cannot bind to the Delta column type.
-        }
-      }
-    }
-    let filteredFields = projected;
-    if (callback) {
-      filteredFields = sqlReferences
-        ? [...new Set([...projected, ...schema.fields.filter(({ name }) => sqlReferences?.has(name))])]
-        : schema.fields;
-    }
-    else if (bound) {filteredFields = [...new Set([...projected, ...bound.fields])];}
-    const filter = bound ? {
-      projection: new Set(projected),
-      nullOnly: new Set([...bound.fields].filter((field) => !bound.valueFields.has(field) && !projected.includes(field))),
-      nullColumn: typeof where === 'object' && where?.op === 'is-null' ? where.column : undefined,
-      bindColumns: bound.bindColumns,
-    } : undefined;
+    const { callback, bound, filteredFields, filter } = prepareRowFilterScan(where, schema, projected, 'read filter', timeZone);
     if (limit === 0) {return;}
     if (tracking) {await validateRowIdHighWaterMark(this._storage, this._state, true);}
     return {
@@ -188,6 +145,7 @@ protected async _prepareScan({ columns, where, limit, includeRowTracking = false
     };
   }
 
+  /** @internal */
   protected _checkScanTracking(protocol: Protocol, metadata: Metadata, schema: DeltaSchema): ReadTracking {
     if (!rowTrackingProperties(protocol, metadata).enabled) {
       throw new DeltaError('INVALID_METADATA', 'Delta row tracking metadata requires delta.enableRowTracking to be true');
@@ -195,7 +153,8 @@ protected async _prepareScan({ columns, where, limit, includeRowTracking = false
     return rowTrackingFields(protocol, metadata, schema);
   }
 
-  protected *_planScanFiles(context: ScanContext): Generator<ScanItem, void, unknown> {
+  /** @internal */
+  protected *_planScanFiles(context: ScanContext<RowType>): Generator<ScanItem, void, unknown> {
     for (const file of this._state.active.values()) {
       const match = context.bound ? context.bound.forFile(file, context.partitions, context.mode) : true;
       if (match === false) {continue;}
@@ -203,8 +162,9 @@ protected async _prepareScan({ columns, where, limit, includeRowTracking = false
     }
   }
 
+  /** @internal */
   protected async *_readScanItem(
-    item: ScanItem, context: ScanContext, remaining?: number,
+    item: ScanItem, context: ScanContext<RowType>, remaining?: number,
   ): AsyncGenerator<Row[], void, unknown> {
     if (!context.tracking) {
       yield* readDataBatches(this._storage, item.file, item.fields, context.metadata.partitionColumns, context.mode, undefined, {
@@ -218,19 +178,19 @@ protected async _prepareScan({ columns, where, limit, includeRowTracking = false
     } : undefined;
     const fields = [...item.fields, ...context.trackingFields.filter((field) => !item.fields.includes(field))];
     const unmappedFields = new Set(context.trackingFields);
-    const baseRowId = trackingNonNegativeLong(item.file.baseRowId, 'baseRowId');
-    const defaultCommitVersion = trackingNonNegativeLong(item.file.defaultRowCommitVersion, 'defaultRowCommitVersion');
+    const defaults = rowTrackingDefaults(item.file);
     for await (const batch of readDataBatches(this._storage, item.file, fields, context.metadata.partitionColumns,
       context.mode, undefined, {
         filter, limit: remaining, onPhysicalRow: (position) => positions.push(position), unmappedFields, signal: context.signal,
       })) {
-      yield rowsWithTracking(batch, positions, item.file, context, baseRowId, defaultCommitVersion);
+      yield rowsWithTracking(batch, positions, item.file, context, defaults);
       positions.length = 0;
     }
   }
 
+  /** @internal */
   protected async *_readCollectedScanBatches(
-    files: Iterable<ScanItem, void, unknown>, context: ScanContext,
+    files: Iterable<ScanItem, void, unknown>, context: ScanContext<RowType>,
   ): AsyncGenerator<Row[], void, unknown> {
     const pending: ScanItem[] = [];
     const flush = async (): Promise<Row[][][]> => Promise.all(pending.map(async (item) => {
@@ -258,19 +218,21 @@ protected async _prepareScan({ columns, where, limit, includeRowTracking = false
     if (pending.length) {for (const batches of await flush()) {yield* batches;}}
   }
 
+  /** @internal */
   protected *_selectScanRows(
-    batch: Row[], item: ScanItem, context: ScanContext, remaining: number,
+    batch: Row[], item: ScanItem, context: ScanContext<RowType>, remaining: number,
   ): Generator<{ row: Row; remaining: number }, void, unknown> {
     for (const row of batch) {
-      if (!requireDefined(context.callback)(row)) {continue;}
+      if (!requireDefined(context.callback)(schemaBackedReadRow<RowType>(row))) {continue;}
       remaining--;
       yield { row: context.columns && item.fields !== context.projected ? projectScanRow(row, context.projected, context.tracking) : row, remaining };
       if (remaining === 0) {return;}
     }
   }
 
+  /** @internal */
   protected async *_scanSequentially(
-    files: Iterable<ScanItem, void, unknown>, context: ScanContext,
+    files: Iterable<ScanItem, void, unknown>, context: ScanContext<RowType>,
   ): AsyncGenerator<Iterable<Row, void, unknown>, void, unknown> {
     let remaining = context.limit ?? Infinity;
     let filesProcessed = 0;
@@ -304,7 +266,10 @@ protected async _prepareScan({ columns, where, limit, includeRowTracking = false
     }
   }
 
-  protected async *_scanBatches(options: ReadOptions = {}, collect = false): AsyncGenerator<Iterable<Row, void, unknown>, void, unknown> {
+  /** @internal */
+  protected async *_scanBatches(
+    options: ReadOptions<RowType> = {}, collect = false,
+  ): AsyncGenerator<Iterable<Row, void, unknown>, void, unknown> {
     const context = await this._prepareScan(options);
     if (!context) {return;}
     const files = this._planScanFiles(context);
@@ -320,21 +285,37 @@ protected async _prepareScan({ columns, where, limit, includeRowTracking = false
     yield* this._scanSequentially(files, context);
   }
 
-scan(options: ReadOptions & { readonly includeRowTracking: true }): AsyncGenerator<RowType & RowWithTracking, void, unknown>;
+scan<const Columns extends readonly Extract<keyof RowType, string>[]>(
+  options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true },
+): AsyncGenerator<RowWithTracking<Pick<RowType, Columns[number]>>, void, unknown>;
 
-scan(options?: ReadOptions): AsyncGenerator<RowType, void, unknown>;
+scan<const Columns extends readonly Extract<keyof RowType, string>[]>(
+  options: ReadOptions<RowType, Columns> & { readonly columns: Columns },
+): AsyncGenerator<Pick<RowType, Columns[number]>, void, unknown>;
 
-async *scan(options?: ReadOptions): AsyncGenerator<RowType, void, unknown> {
+scan(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): AsyncGenerator<RowWithTracking<RowType>, void, unknown>;
+
+scan(options?: ReadOptions<RowType>): AsyncGenerator<RowType, void, unknown>;
+
+async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknown> {
     for await (const batch of this._scanBatches(options)) {
       for (const row of batch) {yield schemaBackedReadRow<RowType>(row);}
     }
   }
 
-read(options: ReadOptions & { readonly includeRowTracking: true }): Promise<Array<RowType & RowWithTracking>>;
+read<const Columns extends readonly Extract<keyof RowType, string>[]>(
+  options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true },
+): Promise<Array<RowWithTracking<Pick<RowType, Columns[number]>>>>;
 
-read(options?: ReadOptions): Promise<RowType[]>;
+read<const Columns extends readonly Extract<keyof RowType, string>[]>(
+  options: ReadOptions<RowType, Columns> & { readonly columns: Columns },
+): Promise<Array<Pick<RowType, Columns[number]>>>;
 
-async read(options?: ReadOptions): Promise<RowType[]> {
+read(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): Promise<Array<RowWithTracking<RowType>>>;
+
+read(options?: ReadOptions<RowType>): Promise<RowType[]>;
+
+async read(options?: ReadOptions<RowType>): Promise<object[]> {
     const batches: Row[][] = [];
     let count = 0;
     for await (const batch of this._scanBatches(options, true)) {
@@ -351,22 +332,30 @@ async read(options?: ReadOptions): Promise<RowType[]> {
     return schemaBackedReadRows<RowType>(rows);
   }
 
-  readColumnar(options: ReadOptions & { readonly includeRowTracking: true }): Promise<ColumnarReadResult<RowType & RowWithTracking>>;
+  readColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
+    options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true },
+  ): Promise<ColumnarReadResult<RowWithTracking<Pick<RowType, Columns[number]>>>>;
 
-  readColumnar(options?: ReadOptions): Promise<ColumnarReadResult<RowType>>;
+  readColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
+    options: ReadOptions<RowType, Columns> & { readonly columns: Columns },
+  ): Promise<ColumnarReadResult<Pick<RowType, Columns[number]>>>;
 
-  async readColumnar(options: ReadOptions = {}): Promise<ColumnarReadResult<RowType>> {
+  readColumnar(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): Promise<ColumnarReadResult<RowWithTracking<RowType>>>;
+
+  readColumnar(options?: ReadOptions<RowType>): Promise<ColumnarReadResult<RowType>>;
+
+  async readColumnar(options: ReadOptions<RowType> = {}): Promise<{ readonly rowCount: number; readonly columns: object }> {
     const optimized = await this._readFlatColumnar(options);
     if (optimized) {return optimized;}
-    const rows = await this.read(options);
-    const names = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
+    const rows: Row[] = await this.read(options);
+    const names: string[] = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
     if (options.includeRowTracking) {names.push('_metadata');}
     const columns: Record<string, unknown[]> = Object.fromEntries(names.map((name) => [name, []]));
     for (const row of rows) {for (const name of names) {requireDefined(columns[name]).push(row[name]);}}
     return schemaBackedColumnarResult<RowType>(columns, rows.length);
   }
 
-  private async _readFlatColumnar(options: ReadOptions): Promise<ColumnarReadResult<RowType> | undefined> {
+  private async _readFlatColumnar(options: ReadOptions<RowType>): Promise<ColumnarReadResult<RowType> | undefined> {
     if (typeof options.where === 'string' || typeof options.where === 'function' || options.includeRowTracking || options.limit !== undefined) {
       return;
     }
@@ -405,7 +394,9 @@ async read(options?: ReadOptions): Promise<RowType[]> {
     return schemaBackedColumnarResult<RowType>(columns, rowsSelected);
   }
 
-async history(limit = Infinity): Promise<(CommitInfo & { version: bigint })[]> {
+async history(options: HistoryOptions = {}): Promise<(CommitInfo & { version: bigint })[]> {
+    if (options === null || typeof options !== 'object') {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta history options');}
+    const { limit = Infinity } = options;
     if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 0)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta history limit');}
     const index = await listLog(this._storage);
     const versions = [...index.commits.keys()].filter((version) => version <= this.version)

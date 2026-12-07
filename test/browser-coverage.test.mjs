@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { createTable, FileStorage } from '../dist/index.js';
-import { BrowserDeltaTable, openBrowserTable } from '../dist/browser.js';
+
+import { createTable, FileStorage, s } from '../dist/index.js';
+import { BrowserDeltaTable, openTable } from '../dist/browser.js';
+import { tempDirectory } from './temp-directory.mjs';
+
+test('validates browser snapshot schemas on open and refresh', async (t) => {
+  const location = await tempDirectory(t, 'delta-browser-schema-');
+  const schema = s.struct({ id: s.integer() });
+  const table = await createTable(location, schema, { columnMapping: 'name', rows: [{ id: 2 }] });
+  const browser = await openTable(new FileStorage(location), { schema });
+  assert.deepEqual(await browser.read(), [{ id: 2 }]);
+  await table.renameColumn('id', 'eventId');
+  await assert.rejects(browser.latest({ schema }), /schema mismatch.*\["id"\] is missing/);
+  const latest = await browser.latest({ schema: s.struct({ eventId: s.integer() }) });
+  assert.deepEqual(await latest.read(), [{ eventId: 2 }]);
+});
 
 const schema = {
   type: 'struct',
@@ -15,11 +26,7 @@ const schema = {
   ],
 };
 
-async function storageFor(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-browser-coverage-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return new FileStorage(path);
-}
+const storageFor = async (t) => new FileStorage(await tempDirectory(t, 'delta-browser-coverage-'));
 
 test('opens browser snapshots and reads projected, filtered, and partitioned rows', async (t) => {
   const storage = await storageFor(t);
@@ -34,15 +41,15 @@ test('opens browser snapshots and reads projected, filtered, and partitioned row
   const initialVersion = table.version;
   table = await table.append([{ id: 4, region: 'west', label: 'fourth' }]);
 
-  const initial = await openBrowserTable(storage, { version: initialVersion });
+  const initial = await openTable(storage, { version: initialVersion });
   assert.equal(initial.version, initialVersion);
   assert.equal((await initial.read()).length, 3);
   const browser = await BrowserDeltaTable.open(storage);
   assert.equal(browser.version, table.version);
   assert.equal((await browser.latest()).version, table.version);
   const latestTimestamp = (await table.history())[0].timestamp;
-  assert.equal((await openBrowserTable(storage, { timestamp: new Date(latestTimestamp) })).version, table.version);
-  await assert.rejects(openBrowserTable(storage, { version: 0, timestamp: Date.now() }), { deltaCode: 'INVALID_ARGUMENT' });
+  assert.equal((await openTable(storage, { timestamp: new Date(latestTimestamp) })).version, table.version);
+  await assert.rejects(openTable(storage, { version: 0, timestamp: Date.now() }), { deltaCode: 'INVALID_ARGUMENT' });
 
   const copySchema = browser.schema;
   copySchema.fields[0].name = 'changed';
@@ -77,5 +84,5 @@ test('opens browser snapshots and reads projected, filtered, and partitioned row
   const controller = new AbortController();
   controller.abort(new Error('browser scan stopped'));
   await assert.rejects(browser.read({ signal: controller.signal }), /browser scan stopped/);
-  assert.equal(await openBrowserTable(storage).then((value) => value instanceof BrowserDeltaTable), true);
+  assert.equal(await openTable(storage).then((value) => value instanceof BrowserDeltaTable), true);
 });

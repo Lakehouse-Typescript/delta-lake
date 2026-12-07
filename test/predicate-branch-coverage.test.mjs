@@ -51,12 +51,15 @@ test('evaluates null logic, empty boolean groups, and all null, NaN, and prefix 
   assert.equal(evaluate({ op: 'is-null', column: 'value' }, { value: 0 }), false);
   assert.equal(evaluate({ op: 'is-nan', column: 'ratio' }, { ratio: NaN }), true);
   assert.equal(evaluate({ op: 'not-nan', column: 'ratio' }, { ratio: 4 }), true);
-  assert.equal(evaluate({ op: 'is-nan', column: 'ratio' }, { ratio: null }), null);
+  assert.equal(evaluate({ op: 'is-nan', column: 'ratio' }, { ratio: null }), false);
   assert.equal(evaluate({ op: 'starts-with', column: 'label', value: 'pre' }, { label: 'prefix' }), true);
   assert.equal(evaluate({ op: 'not-starts-with', column: 'label', value: 'pre' }, { label: 'other' }), true);
   assert.equal(evaluate({ op: 'starts-with', column: 'label', value: 'pre' }, { label: null }), null);
   assert.throws(() => bindPredicate({ op: 'is-nan', column: 'value' }, input), /floating-point/);
   assert.throws(() => bindPredicate({ op: 'starts-with', column: 'value', value: '1' }, input), /string prefix/);
+  assert.throws(() => bindPredicate({ op: 'eq', column: 'document', value: null }, schema(field('document', 'variant'))), /only null predicates/);
+  assert.throws(() => bindPredicate({ op: 'starts-with', column: 'label', value: 'pre' }, input)
+    .evaluate((column) => column.name === 'label' ? 1 : undefined), /Expected a string value/);
 });
 
 test('prunes integer and comparison predicates from file statistics and partition values', () => {
@@ -78,12 +81,16 @@ test('prunes integer and comparison predicates from file statistics and partitio
   }
   assert.equal(bindPredicate({ op: 'eq', column: 'value', value: null }, input)
     .forFile(file(stats(1, 9, 4, 4)), new Set(), 'none'), false);
+  assert.equal(bindPredicate({ op: 'eq', column: 'value', value: null }, input)
+    .forFile(file(stats(1, 9, 0, 4)), new Set(), 'none'), false);
   assert.equal(bindPredicate({ op: 'eq', column: 'part', value: 3 }, input)
     .forFile(file('{}', { part: '3' }), new Set(['part']), 'none'), true);
   assert.equal(bindPredicate({ op: 'eq', column: 'part', value: 3 }, input)
     .forFile(file('{}', { part: '2' }), new Set(['part']), 'none'), false);
   assert.equal(bindPredicate({ op: 'eq', column: 'part', value: 3 }, input)
     .forFile(file('{}'), new Set(['part']), 'none'), undefined);
+  assert.equal(bindPredicate({ op: 'eq', column: 'part', value: 3 }, input)
+    .forFile(file('{}', { part: undefined }), new Set(['part']), 'none'), undefined);
   assert.equal(bindPredicate({ op: 'is-null', column: 'value' }, input)
     .forFile(file(stats(1, 9, 0, 4)), new Set(), 'none'), false);
   assert.equal(bindPredicate({ op: 'not-null', column: 'value' }, input)

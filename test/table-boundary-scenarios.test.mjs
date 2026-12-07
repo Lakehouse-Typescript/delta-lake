@@ -1,26 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, openTable } from '../dist/index.js';
 import { json } from '../dist/protocol.js';
+import { tempDirectory } from './temp-directory.mjs';
+import { editJsonLines } from './edit-json-lines.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 const versionName = (version) => String(version).padStart(20, '0');
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-table-boundary-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-table-boundary-');
 
-async function editCommit(root, version, edit) {
-  const path = join(root, '_delta_log', `${versionName(version)}.json`);
-  const actions = (await readFile(path, 'utf8')).trimEnd().split('\n').map(JSON.parse);
-  edit(actions);
-  await writeFile(path, actions.map(json).join('\n') + '\n');
-}
+const editCommit = (root, version, edit) =>
+  editJsonLines(join(root, '_delta_log', `${versionName(version)}.json`), edit, { trimEnd: true, stringify: json });
 
 test('loads history without commit info and expires retained transaction IDs', async (t) => {
   const root = await directory(t);
@@ -32,7 +24,7 @@ test('loads history without commit info and expires retained transaction IDs', a
     actions.splice(index, 1);
   });
   const reopened = await openTable(root);
-  const history = await reopened.history(1);
+  const history = await reopened.history({ limit: 1 });
   assert.deepEqual(history[0], { version: 1n });
 
   const expired = await reopened.setProperties({ 'delta.setTransactionRetentionDuration': 'interval 0 seconds' });
@@ -64,8 +56,8 @@ test('backfills row tracking by counting files without stats and detects exhaust
 
 test('keeps append-only tables read-only for row rewrites', async (t) => {
   const table = await createTable(await directory(t), schema, { appendOnly: true, rows: [{ id: 1 }] });
-  await assert.rejects(table.delete(() => true), /append-only/);
-  await assert.rejects(table.update(() => true, { id: 2 }), /append-only/);
+  await assert.rejects(table.delete({ where: () => true }), /append-only/);
+  await assert.rejects(table.update({ where: () => true, values: { id: 2 } }), /append-only/);
   await assert.rejects(table.overwrite([]), /append-only/);
   const appended = await table.append([{ id: 2 }]);
   assert.deepEqual(await appended.read(), [{ id: 1 }, { id: 2 }]);
@@ -80,8 +72,8 @@ test('refreshes stale append snapshots and keeps empty rewrites as no-ops', asyn
   assert.equal(refreshed.version, 2n);
   assert.deepEqual((await refreshed.read()).map(({ id }) => id), [1, 2, 3]);
 
-  assert.strictEqual(await refreshed.delete({ op: 'eq', column: 'id', value: 99 }), refreshed);
-  assert.strictEqual(await refreshed.update({ op: 'eq', column: 'id', value: 99 }, { id: 100 }), refreshed);
+  assert.strictEqual(await refreshed.delete({ where: { op: 'eq', column: 'id', value: 99 } }), refreshed);
+  assert.strictEqual(await refreshed.update({ where: { op: 'eq', column: 'id', value: 99 }, values: { id: 100 } }), refreshed);
   assert.strictEqual(await refreshed.merge([], { keys: ['id'] }), refreshed);
 
   const empty = await createTable(await directory(t), schema);
@@ -167,7 +159,7 @@ test('uses functional update patches and validates columnar source names', async
     { name: 'id', type: 'integer', nullable: false, metadata: {} },
   ] };
   const table = await createTable(await directory(t), tableSchema, { rows: [{ id: 1 }] });
-  const updated = await table.update({ op: 'eq', column: 'id', value: 1 }, (row) => ({ id: row.id + 1 }));
+  const updated = await table.update({ where: { op: 'eq', column: 'id', value: 1 }, values: (row) => ({ id: row.id + 1 }) });
   assert.deepEqual(await updated.read(), [{ id: 2 }]);
   await assert.rejects(updated.appendColumnar({ rowCount: 1, columns: { other: [3] } }, {
     sourceSchema: tableSchema,

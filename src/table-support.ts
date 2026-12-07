@@ -1,3 +1,4 @@
+import { mapInBatches } from './async-batches.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { ClusteringStatisticsCollector, compareRowsByClusteringColumns, mergeClusteringStatistics } from './clustering.js';
 import type { ClusteringColumn } from './clustering.js';
@@ -5,14 +6,15 @@ import type { WriteExpressions } from './expressions.js';
 import { FileStorage } from './fs-storage.js';
 import type { FileStorageOptions } from './fs-storage.js';
 import type { SnapshotState } from './log.js';
-import { dataFileRowCount, readDataBatches } from './parquet.js';
+import { dataFileRowCount, fileRowCount, readDataBatches } from './parquet.js';
 import { parseBooleanProperty } from './properties.js';
 import { columnMapping, json, parseJson, physicalName } from './protocol.js';
 import type { Action, AddFile, Metadata, Protocol, TransactionId } from './protocol.js';
-import { isRecord, maxLong, minLong, own } from './schema.js';
+import { isRecord, maxLong, minLong, own, signedLongValue, someDeltaType, visitSchemaFields } from './schema.js';
 import type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
-import { fileRecordCount, statsForDeletionVector } from './statistics.js';
+import { statsForDeletionVector } from './statistics.js';
+import { rawJsonStatistics } from './statistics-format.js';
 import { getRowTrackingValues, preserveRowTracking } from './writer.js';
 import type { AppendOptions, ChangeType, TableLocation } from './table.js';
 
@@ -37,27 +39,16 @@ export function checkWriteDurability(storage: DeltaStorage, metadata: Metadata):
   if (mode !== undefined && mode !== 'buffered' && mode !== 'synced') {
     throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta table write durability policy');
   }
-  const buffered = storage instanceof FileStorage && !storage.syncWrites;
+  if (!(storage instanceof FileStorage)) {return;}
+  const buffered = !storage.syncWrites;
   if (buffered !== (mode === 'buffered')) {
     throw new DeltaError('INVALID_OPERATION', `Delta table requires ${mode === 'buffered' ? 'buffered (syncWrites: false)' : 'synced'} writes`);
   }
 }
 
 export function usesInvariants(type: DeltaType): boolean {
-  if (typeof type === 'string') {return false;}
-  if (type.type === 'array') {return usesInvariants(type.elementType);}
-  if (type.type === 'map') {return usesInvariants(type.keyType) || usesInvariants(type.valueType);}
-  return type.fields.some((field) => !field.nullable || field.metadata['delta.invariants'] !== undefined || usesInvariants(field.type));
-}
-
-export function requireColumns(schema: DeltaSchema, names: readonly string[] | undefined): readonly DeltaField[] {
-  if (names === undefined) {return schema.fields;}
-  if (new Set(names).size !== names.length) {throw new DeltaError('INVALID_OPERATION', 'Delta column projection contains duplicates');}
-  return names.map((name) => {
-    const field = schema.fields.find((item) => item.name === name);
-    if (!field) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${name}`);}
-    return field;
-  });
+  return someDeltaType(type, (_type, field) => field !== undefined
+    && (!field.nullable || field.metadata['delta.invariants'] !== undefined));
 }
 
 export const materializedRowIdProperty = 'delta.rowTracking.materializedRowIdColumnName';
@@ -81,6 +72,19 @@ export interface RowTrackingBackfillPlan {
   readonly files: readonly RowTrackingBackfillCandidate[];
 }
 
+function rowTrackingBackfillCandidate(file: AddFile, version: bigint): RowTrackingBackfillCandidate {
+  const baseRowId = trackingNonNegativeLong(file.baseRowId, 'baseRowId');
+  const defaultRowCommitVersion = trackingNonNegativeLong(file.defaultRowCommitVersion, 'default row commit version');
+  if (defaultRowCommitVersion !== undefined && defaultRowCommitVersion > version) {
+    throw new DeltaError('INVALID_METADATA', `Delta row commit version exceeds the snapshot version for ${file.path}`);
+  }
+  return { file, baseRowId, defaultRowCommitVersion };
+}
+
+function needsRowTrackingBackfill({ baseRowId, defaultRowCommitVersion }: RowTrackingBackfillCandidate): boolean {
+  return baseRowId === undefined || defaultRowCommitVersion === undefined;
+}
+
 export interface PropertyPlan {
   readonly operation: string;
   readonly parameters: Record<string, string>;
@@ -99,17 +103,11 @@ export async function rowTrackingBackfillPlan(storage: DeltaStorage, state: Snap
     readonly candidate: RowTrackingBackfillCandidate;
     readonly rowCount?: bigint;
   }> => {
-    const baseRowId = trackingNonNegativeLong(file.baseRowId, 'baseRowId');
-    const defaultRowCommitVersion = trackingNonNegativeLong(file.defaultRowCommitVersion, 'default row commit version');
-    if (defaultRowCommitVersion !== undefined && defaultRowCommitVersion > state.version) {
-      throw new DeltaError('INVALID_METADATA', `Delta row commit version exceeds the snapshot version for ${file.path}`);
-    }
-    const rowCount = baseRowId === undefined ? undefined : fileRecordCount(file) ?? await dataFileRowCount(storage, file);
-    return { candidate: { file, baseRowId, defaultRowCommitVersion }, ...(rowCount !== undefined ? { rowCount } : {}) };
+    const candidate = rowTrackingBackfillCandidate(file, state.version);
+    const rowCount = candidate.baseRowId === undefined ? undefined : await fileRowCount(storage, file);
+    return { candidate, ...(rowCount !== undefined ? { rowCount } : {}) };
   };
-  const pending: ReturnType<typeof inspect>[] = [];
-  const consume = async (): Promise<void> => {
-    const inspected = await Promise.all(pending.splice(0));
+  for await (const inspected of mapInBatches(state.active.values(), rowTrackingBackfillCountConcurrency, inspect)) {
     for (const { candidate, rowCount } of inspected) {
       if (candidate.baseRowId !== undefined && rowCount !== undefined && rowCount > 0n) {
         const fileHighWaterMark = candidate.baseRowId + rowCount - 1n;
@@ -119,32 +117,23 @@ export async function rowTrackingBackfillPlan(storage: DeltaStorage, state: Snap
         }
         rowIdRanges.push([candidate.baseRowId, fileHighWaterMark]);
       }
-      if (candidate.baseRowId === undefined || candidate.defaultRowCommitVersion === undefined) {
+      if (needsRowTrackingBackfill(candidate)) {
         pendingCount++;
         if (pendingCount <= rowTrackingBackfillMaxFilesPerCommit) {
           files.push(candidate);
         }
       }
     }
-  };
-  for (const file of state.active.values()) {
-    pending.push(inspect(file));
-    if (pending.length === rowTrackingBackfillCountConcurrency) {await consume();}
   }
-  if (pending.length) {await consume();}
   assertDisjointRowIdRanges(rowIdRanges);
   return { pendingCount, files: pendingCount <= rowTrackingBackfillMaxFilesPerCommit ? files : [] };
 }
 
 export function* rowTrackingBackfillFiles(state: SnapshotState): Generator<RowTrackingBackfillCandidate, void, unknown> {
   for (const file of state.active.values()) {
-    const baseRowId = trackingNonNegativeLong(file.baseRowId, 'baseRowId');
-    const defaultRowCommitVersion = trackingNonNegativeLong(file.defaultRowCommitVersion, 'default row commit version');
-    if (defaultRowCommitVersion !== undefined && defaultRowCommitVersion > state.version) {
-      throw new DeltaError('INVALID_METADATA', `Delta row commit version exceeds the snapshot version for ${file.path}`);
-    }
-    if (baseRowId !== undefined && defaultRowCommitVersion !== undefined) {continue;}
-    yield { file, baseRowId, defaultRowCommitVersion };
+    const candidate = rowTrackingBackfillCandidate(file, state.version);
+    if (!needsRowTrackingBackfill(candidate)) {continue;}
+    yield candidate;
   }
 }
 
@@ -205,20 +194,10 @@ export function rowTrackingFields(protocol: Protocol, metadata: Metadata, schema
   }
   const mapping = columnMapping(protocol, metadata);
   const tableColumnNames = new Set<string>();
-  const addField = (field: DeltaField): void => {
+  visitSchemaFields(schema, (field) => {
     tableColumnNames.add(field.name.toLowerCase());
     if (mapping !== 'none') {tableColumnNames.add(physicalName(field, mapping).toLowerCase());}
-    addType(field.type);
-  };
-  const addType = (type: DeltaType): void => {
-    if (typeof type === 'string') {return;}
-    if (type.type === 'array') {addType(type.elementType);}
-    else if (type.type === 'map') {
-      addType(type.keyType);
-      addType(type.valueType);
-    } else {type.fields.forEach(addField);}
-  };
-  schema.fields.forEach(addField);
+  });
   if (idName && tableColumnNames.has(idName.toLowerCase())
     || commitVersionName && tableColumnNames.has(commitVersionName.toLowerCase())) {
     throw new DeltaError('INVALID_OPERATION', 'Delta materialized row-tracking columns must be distinct from table columns');
@@ -241,10 +220,8 @@ export function materializedTrackingFields(
 
 export function trackingLong(value: unknown, name: string): bigint | undefined {
   if (value === undefined || value === null) {return;}
-  let result: bigint | undefined;
-  if (typeof value === 'bigint') {result = value;}
-  else if (typeof value === 'number' && Number.isSafeInteger(value)) {result = BigInt(value);}
-  if (result !== undefined && result >= minLong && result <= maxLong) {return result;}
+  const result = signedLongValue(value);
+  if (result !== undefined) {return result;}
   throw new DeltaError('INVALID_METADATA', `Invalid Delta row tracking ${name}`);
 }
 
@@ -259,6 +236,37 @@ export function defaultRowId(baseRowId: bigint | undefined, position: number): b
   const rowId = baseRowId + BigInt(position);
   if (rowId > maxLong) {throw new DeltaError('INVALID_METADATA', 'Delta row ID exceeds the signed 64-bit range');}
   return rowId;
+}
+
+export interface RowTrackingDefaults {
+  readonly baseRowId: bigint | undefined;
+  readonly defaultCommitVersion: bigint | undefined;
+}
+
+export function rowTrackingDefaults(file: AddFile): RowTrackingDefaults {
+  return {
+    baseRowId: trackingNonNegativeLong(file.baseRowId, 'baseRowId'),
+    defaultCommitVersion: trackingNonNegativeLong(file.defaultRowCommitVersion, 'defaultRowCommitVersion'),
+  };
+}
+
+export function materializeTrackedRow(
+  source: Row, position: number | undefined, file: AddFile,
+  tracking: { readonly id?: DeltaField; readonly commitVersion?: DeltaField }, defaults: RowTrackingDefaults,
+): { readonly row: Row; readonly rowId: bigint; readonly rowCommitVersion: bigint } {
+  if (position === undefined) {throw new DeltaError('INVALID_METADATA', 'Delta row tracking could not match rows to physical positions');}
+  const materializedId = tracking.id ? trackingNonNegativeLong(own(source, tracking.id.name), 'materialized row ID') : undefined;
+  const materializedVersion = tracking.commitVersion
+    ? trackingNonNegativeLong(own(source, tracking.commitVersion.name), 'materialized row commit version') : undefined;
+  const rowId = materializedId ?? defaultRowId(defaults.baseRowId, position);
+  const rowCommitVersion = materializedVersion ?? defaults.defaultCommitVersion;
+  if (rowId === undefined || rowCommitVersion === undefined) {
+    throw new DeltaError('INVALID_METADATA', `Delta row tracking metadata is missing for ${file.path}`);
+  }
+  const row = { ...source };
+  if (tracking.id) {delete row[tracking.id.name];}
+  if (tracking.commitVersion) {delete row[tracking.commitVersion.name];}
+  return { row, rowId, rowCommitVersion };
 }
 
 export function rowIdHighWaterMark(state: SnapshotState): bigint | undefined {
@@ -282,12 +290,16 @@ export const clusteringBackfillConcurrency = 8;
 
 export const clusteringBackfillConflictRetries = 4;
 
+function clusteringRootFields(schema: DeltaSchema, columns: readonly ClusteringColumn[]): DeltaField[] {
+  const roots = [...new Set(columns.map(({ path }) => requireDefined(path[0])))];
+  return roots.map((name) => requireDefined(schema.fields.find((field) => field.name === name))).filter(Boolean);
+}
+
 export async function clusterStatisticsForFile(
   storage: DeltaStorage, file: AddFile, schema: DeltaSchema, metadata: Metadata, protocol: Protocol,
   columns: readonly ClusteringColumn[],
 ): Promise<{ readonly stats: string }> {
-  const roots = [...new Set(columns.map(({ path }) => requireDefined(path[0])))];
-  const fields = roots.map((name) => requireDefined(schema.fields.find((field) => field.name === name))).filter(Boolean);
+  const fields = clusteringRootFields(schema, columns);
   const collector = new ClusteringStatisticsCollector(columns);
   const mapping = columnMapping(protocol, metadata);
   const fileWithoutDeletionVector = { ...file };
@@ -301,7 +313,7 @@ export async function clusterStatisticsForFile(
   let prior: unknown = { numRecords: count };
   const priorStats = file.deletionVector ? statsForDeletionVector(file, count) : file.stats;
   if (typeof priorStats === 'string') {
-    try { prior = parseJson(priorStats); } catch { /* Rebuild the file statistics from the data. */ }
+    try { prior = rawJsonStatistics(priorStats); } catch { /* Rebuild the file statistics from the data. */ }
   }
   return { stats: json(mergeClusteringStatistics(prior, count, columns, collector.finish())) };
 }
@@ -310,8 +322,7 @@ export async function clusteringFileIsSorted(
   storage: DeltaStorage, file: AddFile, schema: DeltaSchema, metadata: Metadata, protocol: Protocol,
   columns: readonly ClusteringColumn[],
 ): Promise<boolean> {
-  const roots = [...new Set(columns.map(({ path }) => requireDefined(path[0])))];
-  const fields = roots.map((name) => requireDefined(schema.fields.find((field) => field.name === name))).filter(Boolean);
+  const fields = clusteringRootFields(schema, columns);
   let previous: Row | undefined;
   for await (const rows of readDataBatches(storage, file, fields, metadata.partitionColumns, columnMapping(protocol, metadata))) {
     for (const row of rows) {
@@ -354,7 +365,7 @@ export async function validateRowIdHighWaterMark(
       throw new DeltaError('INVALID_METADATA', `Enabled Delta row tracking metadata is incomplete for ${file.path}`);
     }
     if (baseRowId === undefined && defaultRowCommitVersion === undefined) {continue;}
-    const count = fileRecordCount(file) ?? await dataFileRowCount(storage, file);
+    const count = await fileRowCount(storage, file);
     if (count === 0n) {continue;}
     const fileHighWaterMark = baseRowId === undefined ? undefined : baseRowId + count - 1n;
     if (fileHighWaterMark !== undefined && fileHighWaterMark > maxLong) {
@@ -393,10 +404,8 @@ export function preserveWriteExpressions(row: Row, expressions: WriteExpressions
 }
 
 export function identityLongMetadata(value: unknown, name: string, column: string): bigint {
-  let result: bigint | undefined;
-  if (typeof value === 'bigint') {result = value;}
-  else if (typeof value === 'number' && Number.isSafeInteger(value)) {result = BigInt(value);}
-  if (result === undefined || result < minLong || result > maxLong) {
+  const result = signedLongValue(value);
+  if (result === undefined) {
     throw new DeltaError('INVALID_METADATA', `Invalid Delta identity ${name} on ${column}`);
   }
   return result;

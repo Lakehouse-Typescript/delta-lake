@@ -1,28 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
+import { openTable as openBrowserTable } from '../dist/browser.js';
 import { changeField } from '../dist/writer.js';
 import { writeDataRows } from '../dist/parquet.js';
+import { tempDirectory } from './temp-directory.mjs';
+import { editJsonLines } from './edit-json-lines.mjs';
 
 const field = (name, type = 'integer', nullable = true, metadata = {}) => ({ name, type, nullable, metadata });
 const schema = (...fields) => ({ type: 'struct', fields });
 const versionName = (version) => String(version).padStart(20, '0');
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-table-branches-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-table-branches-');
 
-async function editCommit(root, version, edit) {
-  const path = join(root, '_delta_log', `${versionName(version)}.json`);
-  const actions = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse);
-  edit(actions);
-  await writeFile(path, `${actions.map(JSON.stringify).join('\n')}\n`);
-}
+const editCommit = (root, version, edit) =>
+  editJsonLines(join(root, '_delta_log', `${versionName(version)}.json`), edit);
 
 test('validates table open, projection, history, append, and create options', async (t) => {
   const root = await directory(t);
@@ -31,11 +25,36 @@ test('validates table open, projection, history, append, and create options', as
   await assert.rejects(openTable(root, { version: 0, timestamp: Date.now() }), /either a version or a timestamp/);
   await assert.rejects(table.atVersion(-1), /version is outside its valid range/);
   await assert.rejects(table.atTimestamp('not a timestamp'), /Invalid Delta timestamp/);
+  const invalidRoot = await directory(t);
+  const invalid = await createTable(invalidRoot, layout);
+  await writeFile(join(invalidRoot, '_delta_log', '00000000000000000001.json'), '{broken}\n');
+  await assert.rejects(invalid.atTimestamp(Date.now()));
+  await assert.rejects(openTable(invalidRoot, { timestamp: Date.now() }));
+  await assert.rejects(openBrowserTable(new FileStorage(invalidRoot), { timestamp: Date.now() }));
+
+  const unknownFeatureRoot = await directory(t);
+  const before = 100_000;
+  const timestamped = await createTable(unknownFeatureRoot, layout);
+  const firstPath = join(unknownFeatureRoot, '_delta_log', '00000000000000000000.json');
+  const secondPath = join(unknownFeatureRoot, '_delta_log', '00000000000000000001.json');
+  await utimes(firstPath, before / 1000, before / 1000);
+  await writeFile(secondPath, [
+    JSON.stringify({ protocol: {
+      minReaderVersion: 3, minWriterVersion: 7, readerFeatures: ['futureFeature'], writerFeatures: ['futureFeature'],
+    } }),
+    JSON.stringify({ commitInfo: { timestamp: before + 10_000 } }),
+    '',
+  ].join('\n'));
+  await utimes(secondPath, (before + 10_000) / 1000, (before + 10_000) / 1000);
+  assert.equal((await timestamped.atTimestamp(before + 5_000)).version, 0n);
+  assert.equal((await openTable(unknownFeatureRoot, { timestamp: before + 5_000 })).version, 0n);
+  assert.equal((await openBrowserTable(new FileStorage(unknownFeatureRoot), { timestamp: before + 5_000 })).version, 0n);
+  assert.deepEqual(await Array.fromAsync(timestamped.changesSince(timestamped.version)), []);
   await assert.rejects(table.read({ limit: -1 }), /Invalid Delta row limit/);
   await assert.rejects(table.read({ columns: ['id', 'id'] }), /projection contains duplicates/);
   await assert.rejects(table.read({ columns: ['missing'] }), /Unknown Delta column/);
   await assert.rejects(table.read({ includeRowTracking: true }), /delta.enableRowTracking to be true/);
-  await assert.rejects(table.history(-1), /Invalid Delta history limit/);
+  await assert.rejects(table.history({ limit: -1 }), /Invalid Delta history limit/);
   assert.deepEqual(await table.read({ limit: 0 }), []);
   assert.deepEqual(await Array.fromAsync(table.scan({ columns: ['id'], where: (row) => row.id === 1, limit: 1 })), [{ id: 1 }]);
   assert.strictEqual(await table.append([]), table);
@@ -48,10 +67,18 @@ test('validates table open, projection, history, append, and create options', as
   assert.equal(transaction.transactionVersion('app'), 2n);
   assert.strictEqual(await transaction.append([{ id: 9 }], { transaction: { appId: 'app', version: 2n } }), transaction);
 
+  const identityTable = await createTable(await directory(t), layout);
+  identityTable._sameSnapshot = () => ({
+    _state: { ...identityTable._state,
+      metadata: { ...identityTable._state.metadata, id: 'replacement-table' } },
+  });
+  await assert.rejects(identityTable.append([{ id: 1 }]), /identity changed during append/);
+
   await assert.rejects(createTable(await directory(t), layout, {
     constraints: { Positive: 'id > 0', positive: 'id < 100' },
   }), /Duplicate Delta constraint/);
   await assert.rejects(createTable(await directory(t), layout, { constraints: { '': 'id > 0' } }), /constraint name/);
+  await assert.rejects(createTable(await directory(t), layout, { constraints: [] }), { deltaCode: 'INVALID_ARGUMENT' });
   const described = await createTable(await directory(t), layout, { name: 'events', description: 'source table' });
   assert.equal(described.metadata.name, 'events');
   assert.equal(described.metadata.description, 'source table');
@@ -62,16 +89,27 @@ test('validates table open, projection, history, append, and create options', as
   );
   const constrainedSchema = await createTable(await directory(t), nested, { inCommitTimestamps: true });
   assert.ok(constrainedSchema.protocol.writerFeatures.includes('invariants'));
+
+  const evolving = await createTable(await directory(t), schema(field('id')), { rowTracking: true });
+  const evolved = evolving._schemaChange(schema(
+    ...evolving.schema.fields,
+    field('required', 'integer', false),
+    field('sequence', 'long', false, {
+      'delta.identity.start': 1, 'delta.identity.step': 1, 'delta.identity.allowExplicitInsert': false,
+    }),
+  ));
+  assert.ok(evolved.protocol.writerFeatures.includes('invariants'));
+  assert.ok(evolved.protocol.writerFeatures.includes('identityColumns'));
 });
 
-test('covers no-op writes, invalid rewrite modes, and schema evolution guards', async (t) => {
+test('covers no-op writes, rewrite metadata, and schema evolution guards', async (t) => {
   const root = await directory(t);
   const layout = schema(field('id', 'integer', false), field('region', 'string'));
   const table = await createTable(root, layout, { rows: [{ id: 1, region: 'west' }], partitionBy: ['region'] });
-  assert.strictEqual(await table.delete({ op: 'eq', column: 'id', value: 99 }), table);
-  assert.strictEqual(await table.update({ op: 'eq', column: 'id', value: 99 }, { id: 9 }), table);
-  await assert.rejects(table.delete(undefined), /Expected a Delta delete predicate/);
-  await assert.rejects(table.update(undefined, { id: 1 }), /Expected a Delta update predicate/);
+  assert.strictEqual(await table.delete({ where: { op: 'eq', column: 'id', value: 99 } }), table);
+  assert.strictEqual(await table.update({ where: { op: 'eq', column: 'id', value: 99 }, values: { id: 9 } }), table);
+  await assert.rejects(table.delete({ where: undefined }), /Expected a Delta delete predicate/);
+  await assert.rejects(table.update({ where: undefined, values: { id: 1 } }), /Expected a Delta update predicate/);
   await assert.rejects(table.overwrite([], { where: () => true, dynamicPartitions: true }), /separate write modes/);
   await assert.rejects(table.overwrite([], { partitionBy: ['region'] }), /replacement schema/);
   await assert.rejects(table.optimize({ maxRowsPerFile: 0 }), /positive safe integer/);
@@ -91,6 +129,11 @@ test('covers no-op writes, invalid rewrite modes, and schema evolution guards', 
   await assert.rejects(checked.dropConstraint('missing'), /Unknown Delta constraint/);
   assert.strictEqual(await checked.setColumnDefault('id', null), checked);
   assert.strictEqual(await checked.setProperties({}), checked);
+
+  const tracked = await createTable(await directory(t), layout, { rowTracking: true, rows: [{ id: 1, region: 'west' }] });
+  const trackedFile = tracked._state.active.values().next().value;
+  delete trackedFile.defaultRowCommitVersion;
+  await assert.rejects(tracked.delete({ where: { op: 'eq', column: 'id', value: 1 } }), { deltaCode: 'INVALID_METADATA' });
 
   const mapped = await createTable(await directory(t), layout, { columnMapping: 'name', partitionBy: ['region'] });
   assert.strictEqual(await mapped.renameColumn('id', 'id'), mapped);
@@ -124,6 +167,12 @@ test('enforces fixed write durability and installs reader features through prope
   await assert.rejects(timestamped.setProperties({ 'delta.enableInCommitTimestamps': null }), /removing the table feature/);
   await assert.rejects(timestamped.setProperties({ 'delta-lake-ts.writeDurability': 'synced' }), /fixed at creation/);
   assert.equal((await timestamped.setProperties({ custom: null })).metadata.configuration.custom, undefined);
+
+  const changingWrite = await createTable(await directory(t), layout);
+  changingWrite._storage = { syncWrites: true };
+  const metadata = changingWrite.metadata;
+  metadata.configuration['delta-lake-ts.writeDurability'] = 'synced';
+  await assert.rejects(changingWrite._write('TEST', [], {}, {}, { metadata }), /cannot change in a commit/);
 });
 
 test('validates change-feed ranges, support, and decoded change types', async (t) => {

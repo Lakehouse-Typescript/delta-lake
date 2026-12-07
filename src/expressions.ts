@@ -4,8 +4,9 @@ import type { Expression, SqlValue } from './expression-parser.js';
 export { checkConstraint };
 import type { Metadata, Protocol } from './protocol.js';
 import {
-  checkRow, maxLong, minLong, normalizeValue, own, setRowValue,
-  type DeltaField, type DeltaSchema, type DeltaType, type Row
+  checkRow, maxLong, minLong, normalizeValue, own, setRowValue, visitSchemaFields,
+  signedLongValue, someDeltaType,
+  type DeltaField, type DeltaSchema, type DeltaType, type Row,
 } from './schema.js';
 
 export const DEFAULT = Symbol('Delta DEFAULT');
@@ -13,7 +14,7 @@ const identityRowSymbol: unique symbol = Symbol('Delta identity row');
 
 export interface WriteExpressions {
   insert(row: Row): Row;
-  update(previous: Row, patch: Readonly<Row>): Row;
+  update(previous: Row, patch: Readonly<object>): Row;
   preserve(row: Row): Row;
   identitySchema(): DeltaSchema | undefined;
 }
@@ -23,18 +24,13 @@ const identityMetadataKeys = new Set([
 ]);
 
 export function hasIdentityMetadata(type: DeltaType): boolean {
-  if (typeof type === 'string') {return false;}
-  if (type.type === 'array') {return hasIdentityMetadata(type.elementType);}
-  if (type.type === 'map') {return hasIdentityMetadata(type.keyType) || hasIdentityMetadata(type.valueType);}
-  return type.fields.some((field) => Object.keys(field.metadata).some((key) => key.startsWith('delta.identity.'))
-    || hasIdentityMetadata(field.type));
+  return someDeltaType(type, (_type, field) => field !== undefined
+    && Object.keys(field.metadata).some((key) => key.startsWith('delta.identity.')));
 }
 
 function identityLong(value: unknown, name: string, column: string): bigint {
-  let result: bigint | undefined;
-  if (typeof value === 'bigint') {result = value;}
-  else if (typeof value === 'number' && Number.isSafeInteger(value)) {result = BigInt(value);}
-  if (result === undefined || result < minLong || result > maxLong) {
+  const result = signedLongValue(value);
+  if (result === undefined) {
     throw new DeltaError('INVALID_ARGUMENT', `Invalid Delta identity ${name} on ${column}`);
   }
   return result;
@@ -149,22 +145,14 @@ function collectGenerated(field: DeltaField, path: readonly string[], name: stri
 }
 
 function visitMetadataType(type: DeltaType, path: readonly string[], context: WriteMetadataContext): void {
-  if (typeof type === 'string') {return;}
-  if (type.type === 'array') {visitMetadataType(type.elementType, [...path, 'element'], context); return;}
-  if (type.type === 'map') {
-    visitMetadataType(type.keyType, [...path, 'key'], context);
-    visitMetadataType(type.valueType, [...path, 'value'], context);
-    return;
-  }
-  for (const field of type.fields) {
-    const fieldPath = [...path, field.name];
+  visitSchemaFields(type, (field, parentPath) => {
+    const fieldPath = [...parentPath, field.name];
     const name = fieldPath.join('.');
-    collectIdentity(field, path, name, context);
+    collectIdentity(field, parentPath, name, context);
     collectInvariant(field, name, context);
-    collectDefault(field, path, name, context);
-    collectGenerated(field, path, name, context);
-    visitMetadataType(field.type, fieldPath, context);
-  }
+    collectDefault(field, parentPath, name, context);
+    collectGenerated(field, parentPath, name, context);
+  }, path);
 }
 
 function collectWriteMetadata(protocol: Protocol, metadata: Metadata, schema: DeltaSchema): WriteMetadata {
@@ -232,39 +220,40 @@ export function bindWriteExpressions(protocol: Protocol, metadata: Metadata, sch
     return value;
   }
 
-  function updateIdentityValue(field: DeltaField, patch: Readonly<Row>, previous: Row | undefined, provided: boolean): unknown {
+  function updateIdentityValue(field: DeltaField, patch: Readonly<object>, previous: Row | undefined, provided: boolean): unknown {
     const value = own(previous, field.name);
-    if (provided && normalize(field, patch[field.name]) !== value) {
+    if (provided && normalize(field, own(patch, field.name)) !== value) {
       throw new DeltaError('INVALID_ARGUMENT', `Delta identity column cannot be updated: ${field.name}`);
     }
     return value;
   }
 
-  function run(patch: Readonly<Row>, previous: Row | undefined, mode: 'insert' | 'update' | 'preserve'): Row {
+  function run(patch: Readonly<object>, previous: Row | undefined, mode: 'insert' | 'update' | 'preserve'): Row {
     checkRow(patch, names);
     const result: Row = {};
     const trustedIdentityValues = Object.getOwnPropertyDescriptor(patch, identityRowSymbol)?.value === true;
     for (const field of fields) {
-      const provided = Object.hasOwn(patch, field.name) && patch[field.name] !== undefined;
+      const patchValue = own(patch, field.name);
+      const provided = Object.hasOwn(patch, field.name) && patchValue !== undefined;
       const identity = identities.get(field.name);
       if (identity) {
         let value: unknown;
         if (mode === 'update') {
           value = updateIdentityValue(field, patch, previous, provided);
         } else if (mode === 'preserve' || trustedIdentityValues) {
-          value = provided ? patch[field.name] : own(previous, field.name);
-        } else if (!provided || patch[field.name] === DEFAULT) {
+          value = provided ? patchValue : own(previous, field.name);
+        } else if (!provided || patchValue === DEFAULT) {
           value = nextIdentityValue(field.name, identity);
         } else {
           if (!identity.allowExplicitInsert) {
             throw new DeltaError('INVALID_ARGUMENT', `Explicit insert into Delta identity column is not allowed: ${field.name}`);
           }
-          value = patch[field.name];
+          value = patchValue;
         }
         setRowValue(result, field.name, normalize(field, value));
         continue;
       }
-      let value = provided ? patch[field.name] : own(previous, field.name);
+      let value = provided ? patchValue : own(previous, field.name);
       if (value === DEFAULT || !provided && previous === undefined) {
         if (defaults.has(field.name)) {value = defaults.get(field.name);}
         else if (value === DEFAULT) {value = null;}
@@ -273,8 +262,9 @@ export function bindWriteExpressions(protocol: Protocol, metadata: Metadata, sch
     }
     for (const [index, { field, expression }] of order.entries()) {
       const value = normalize(field, coerceValue(expression.read(result), sqlType(field.type)));
-      if (Object.hasOwn(patch, field.name) && patch[field.name] !== DEFAULT && patch[field.name] !== undefined) {
-        const supplied = normalize(field, patch[field.name]);
+      const patchValue = own(patch, field.name);
+      if (Object.hasOwn(patch, field.name) && patchValue !== DEFAULT && patchValue !== undefined) {
+        const supplied = normalize(field, patchValue);
         if (requireDefined(equality[index]).read({ expected: value, supplied }) !== true) {
           throw new DeltaError('INVALID_ARGUMENT', `Delta generated column does not match its expression: ${field.name}`);
         }

@@ -1,19 +1,57 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createTable, openTable } from '../dist/index.js';
+import { createTable, openTable, s } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type = 'integer', nullable = false) => ({ name, type, nullable, metadata: {} });
 const schema = (...fields) => ({ type: 'struct', fields });
 const versionName = (version) => String(version).padStart(20, '0');
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-table-coverage-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-table-coverage-');
+
+test('validates the logical schema of the selected snapshot', async (t) => {
+  const path = await directory(t);
+  const initial = s.struct({ id: s.long(), labels: s.array(s.string().nullable()) });
+  const table = await createTable(path, initial, { columnMapping: 'name', inCommitTimestamps: true, rows: [{ id: 1, labels: ['a', null] }] });
+  await table.renameColumn('id', 'eventId');
+  const current = s.struct({ labels: s.array(s.string().nullable()), eventId: s.long() });
+  assert.deepEqual(await (await openTable(path, { schema: current })).read(), [{ eventId: 1n, labels: ['a', null] }]);
+  await assert.rejects(table.latest({ schema: initial }), /schema mismatch.*\["id"\] is missing/);
+  assert.equal((await table.latest({ schema: current })).version, 1n);
+  assert.equal((await table.atVersion(0n, { schema: initial })).version, 0n);
+  const [commit] = await table.history({ limit: 1 });
+  assert.equal((await table.atTimestamp(commit.timestamp, { schema: initial })).version, 0n);
+  const differentArray = s.struct({ labels: s.array(s.string()), eventId: s.long() });
+  await assert.rejects(openTable(path, { schema: differentArray }), /labels.*element has different nullability/);
+  await assert.rejects(openTable(path, { schema: s.struct({ eventId: s.long() }) }), /unexpected columns: "labels"/);
+});
+
+test('validates write behavior while ignoring generated identity counters', async (t) => {
+  const path = await directory(t);
+  const id = { ...field('id', 'long'), metadata: {
+    'delta.identity.start': 1, 'delta.identity.step': 1, 'delta.identity.allowExplicitInsert': false,
+  } };
+  const input = schema(id, field('label', 'string'));
+  let table = await createTable(path, input, { rows: [{ label: 'one' }] });
+  assert.deepEqual(await (await openTable(path, { schema: input })).read(), [{ id: 1n, label: 'one' }]);
+  table = await table.setColumnDefault('label', "'generated'");
+  await assert.rejects(openTable(path, { schema: input }), /label.*different write behavior/);
+  table = await table.append([{}]);
+  assert.ok((await table.read()).some(({ id: generatedId, label }) => generatedId === 2n && label === 'generated'));
+});
+
+test('rejects an append retry that would return a handle with stale column types', async (t) => {
+  const path = await directory(t);
+  const initial = s.struct({ id: s.integer() });
+  const table = await createTable(path, initial, { columnMapping: 'name' });
+  await table.renameColumn('id', 'eventId');
+  await assert.rejects(table.append([{ id: 2 }]), { deltaCode: 'COMMIT_CONFLICT', message: /schema changed during the write/ });
+  const current = await table.latest({ schema: s.struct({ eventId: s.integer() }) });
+  assert.equal(current.version, 1n);
+  assert.deepEqual(await (await current.append([{ eventId: 2 }])).read(), [{ eventId: 2 }]);
+});
 
 test('supports time travel, history, checkpoints, scans, and transaction idempotency', async (t) => {
   const path = await directory(t);
@@ -23,6 +61,10 @@ test('supports time travel, history, checkpoints, scans, and transaction idempot
     maxRowsPerFile: 1,
     inCommitTimestamps: true,
   });
+  assert.deepEqual(table.clusteringColumns, []);
+  assert.throws(() => table.transactionVersions(''), { deltaCode: 'INVALID_ARGUMENT' });
+  assert.deepEqual([...table.transactionVersions('no-match')], []);
+  await assert.rejects(table.renameColumn('id', ''), { deltaCode: 'INVALID_ARGUMENT' });
   await assert.rejects(table.vacuumDryRun({ retentionHours: -1 }), /non-negative integer number of hours/);
   assert.equal(table.transactionVersion('missing'), undefined);
   assert.strictEqual(await table.append([]), table);
@@ -32,20 +74,24 @@ test('supports time travel, history, checkpoints, scans, and transaction idempot
 
   table = await table.append([{ id: 3, label: 'three' }], { transaction: { appId: 'loader', version: 4 } });
   assert.equal(table.transactionVersion('loader'), 4n);
+  assert.deepEqual([...table.transactionVersions('load')], [['loader', 4n]]);
   assert.strictEqual(await table.append([{ id: 99, label: 'ignored' }], { transaction: { appId: 'loader', version: 4 } }), table);
   assert.equal(table.version, 1n);
   assert.deepEqual(await (await table.atVersion(0)).read(), [{ id: 1, label: 'one' }, { id: 2, label: 'two' }]);
-  const [latestCommit] = await table.history(1);
+  const [latestCommit] = await table.history({ limit: 1 });
   assert.equal((await table.atTimestamp(latestCommit.timestamp)).version, table.version);
-  assert.deepEqual((await table.history(2)).map(({ version }) => version), [1n, 0n]);
+  assert.deepEqual((await table.history({ limit: 2 })).map(({ version }) => version), [1n, 0n]);
   assert.match(await table.checkpoint(), /\.checkpoint\.parquet$/);
   assert.equal((await openTable(path, { timestamp: latestCommit.timestamp })).version, table.version);
 
   await assert.rejects(openTable(path, { version: 0, timestamp: latestCommit.timestamp }), /either a version or a timestamp/);
-  await assert.rejects(table.history(-1), /Invalid Delta history limit/);
+  await assert.rejects(table.history({ limit: -1 }), /Invalid Delta history limit/);
   await assert.rejects(table.append([{ id: 4, label: 'bad' }], { transaction: { appId: '', version: 1 } }), /transaction appId/);
   await assert.rejects(table.append([{ id: 4, label: 'bad' }], { transaction: { appId: 'loader', version: 1.5 } }), /safe integer or bigint/);
   await assert.rejects(table.append([{ id: 4, label: 'bad' }], { retries: -1 }), /non-negative integer/);
+  const tracked = await createTable(join(path, 'tracked'), layout, { rowTracking: true });
+  const changeFeed = await tracked.setProperties({ 'delta.enableChangeDataFeed': 'true' });
+  assert.ok(changeFeed.protocol.writerFeatures.includes('changeDataFeed'));
 });
 
 test('uses the same commit clock for history and timestamp time travel', async (t) => {
@@ -63,7 +109,7 @@ test('uses the same commit clock for history and timestamp time travel', async (
   }
 
   const reopened = await openTable(root);
-  const [latest] = await reopened.history(1);
+  const [latest] = await reopened.history({ limit: 1 });
   assert.equal(latest.version, 1n);
   assert.equal(latest.timestamp, secondTime);
   assert.equal((await openTable(root, { timestamp: latest.timestamp })).version, latest.version);
@@ -128,11 +174,11 @@ test('preserves row tracking through restores, predicate overwrites, and compact
   table = await table.overwrite([{ id: 9 }], { where: (row) => row.id === 1 || row.id === 9 });
   assert.deepEqual((await table.read({ includeRowTracking: true })).map(({ id, _metadata }) => [id, _metadata.row_id]).toSorted(([left], [right]) => left - right), [[2, 1n], [9, 3n]]);
   assert.deepEqual((await table.read({ includeRowTracking: true, where: { op: 'gt', column: 'id', value: 1 } })).map(({ id }) => id), [2, 9]);
-  table = await table.update({ op: 'eq', column: 'id', value: 2 }, { id: 20 });
+  table = await table.update({ where: { op: 'eq', column: 'id', value: 2 }, values: { id: 20 } });
   assert.deepEqual((await table.read({ includeRowTracking: true })).map(({ id, _metadata }) => [id, _metadata.row_id]).toSorted(([left], [right]) => left - right), [[9, 3n], [20, 1n]]);
   table = await table.optimize();
   assert.deepEqual((await table.read({ includeRowTracking: true })).map(({ _metadata }) => _metadata.row_id).toSorted((left, right) => Number(left - right)), [1n, 3n]);
-  assert.deepEqual((await table.history(1)).map(({ version }) => version), [5n]);
+  assert.deepEqual((await table.history({ limit: 1 })).map(({ version }) => version), [5n]);
 });
 
 test('validates materialized row tracking names and walks nested types', async (t) => {

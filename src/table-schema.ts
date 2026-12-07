@@ -1,3 +1,4 @@
+import { mapInBatches } from './async-batches.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { randomUUID } from 'node:crypto';
 import { clusteringDomain, clusteringDomainMetadata, hasClusteringStatistics, parseClusteringColumns, resolveClusteringColumns, type ClusteringColumn } from './clustering.js';
@@ -98,19 +99,20 @@ async function clusteringStatisticsActions(
   columns: readonly ClusteringColumn[],
 ): Promise<Action[]> {
   const actions: Action[] = [];
-  for (let offset = 0; offset < files.length; offset += clusteringBackfillConcurrency) {
-    const batch = files.slice(offset, offset + clusteringBackfillConcurrency);
-    const updated = await Promise.all(batch.map(async (file) => {
+  for await (const updated of mapInBatches(files, clusteringBackfillConcurrency, async (file) => {
       const computed = await clusterStatisticsForFile(storage, file, schema, metadata, protocol, columns);
       const { stats_parsed: _statsParsed, ...add } = file;
       return { add: { ...add, stats: computed.stats, dataChange: false } };
-    }));
+  })) {
     actions.push(...updated);
   }
   return actions;
 }
-export abstract class DeltaTableSchema<Self extends DeltaTableSchema<Self, RowType>, RowType extends Row = Row> extends DeltaTableWrite<Self, RowType> {
-async addColumns(fields: readonly DeltaField[]): Promise<Self> {
+export abstract class DeltaTableSchema<
+  Self extends DeltaTableSchema<Self, RowType, WriteRow>, RowType extends Row = Row, WriteRow extends Row = RowType,
+> extends DeltaTableWrite<Self, RowType, WriteRow> {
+/** @internal */
+protected async _addColumns(fields: readonly DeltaField[]): Promise<Self> {
     if (fields.length === 0) {return this._sameSnapshot();}
     if (fields.some((field) => !field.nullable)) {throw new DeltaError('INVALID_OPERATION', 'New Delta columns must be nullable');}
     const { protocol, metadata, schema } = this._state;
@@ -124,7 +126,8 @@ async addColumns(fields: readonly DeltaField[]): Promise<Self> {
     return this._write('ADD COLUMNS', [], {}, {}, this._schemaChange(evolution.schema, evolution.configuration));
   }
 
-async renameColumn(column: ColumnPath, name: string): Promise<Self> {
+/** @internal */
+protected async _renameColumn(column: ColumnPath, name: string): Promise<Self> {
     const path = columnPath(column);
     if (typeof name !== 'string' || name.length === 0) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a new Delta column name');}
     const { schema, protocol, metadata } = this._state;
@@ -138,7 +141,8 @@ async renameColumn(column: ColumnPath, name: string): Promise<Self> {
       this._schemaChange(evolved, configuration, partitions));
   }
 
-async dropColumn(column: ColumnPath): Promise<Self> {
+/** @internal */
+protected async _dropColumn(column: ColumnPath): Promise<Self> {
     const path = columnPath(column);
     const { schema, protocol, metadata } = this._state;
     if (columnMapping(protocol, metadata) === 'none') {throw new DeltaError('INVALID_OPERATION', 'Dropping a Delta column requires column mapping');}
@@ -148,7 +152,8 @@ async dropColumn(column: ColumnPath): Promise<Self> {
     return this._write('DROP COLUMNS', [], { columns: json([path]) }, {}, this._schemaChange(evolved, configuration));
   }
 
-async widenColumn(column: ColumnPath, type: string): Promise<Self> {
+/** @internal */
+protected async _widenColumn(column: ColumnPath, type: string): Promise<Self> {
     const path = columnPath(column);
     if (typeof type !== 'string') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a primitive Delta type');}
     const { schema, protocol, metadata } = this._state;
@@ -186,7 +191,8 @@ async dropConstraint(name: string): Promise<Self> {
     return this._write('DROP CONSTRAINT', [], { name }, {}, this._schemaChange(this._state.schema, configuration));
   }
 
-async setColumnDefault(column: ColumnPath, expression: string | null): Promise<Self> {
+/** @internal */
+protected async _setColumnDefault(column: ColumnPath, expression: string | null): Promise<Self> {
     const path = columnPath(column);
     if (expression !== null && (typeof expression !== 'string' || !expression.trim())) {
       throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta column default SQL expression');
@@ -212,6 +218,7 @@ async setColumnDefault(column: ColumnPath, expression: string | null): Promise<S
       this._schemaChange(evolved, metadata.configuration, metadata.partitionColumns, next));
   }
 
+/** @internal */
 protected _propertyPlan(changes: PropertyChanges): PropertyPlan {
     const { metadata, protocol: baseProtocol, schema } = this._state;
     if (Object.hasOwn(changes, durabilityProperty)) {throw new DeltaError('INVALID_OPERATION', 'Delta table write durability is fixed at creation');}
@@ -235,6 +242,7 @@ protected _propertyPlan(changes: PropertyChanges): PropertyPlan {
     };
   }
 
+/** @internal */
 protected _writePropertyPlan(plan: PropertyPlan, backfill?: RowTrackingBackfillPlan): Promise<Self> {
     if (!backfill && plan.protocol === this._state.protocol && json(plan.metadata) === json(this._state.metadata)) {return Promise.resolve(this._sameSnapshot());}
     const filled = backfill ? rowTrackingBackfillActions(
@@ -246,6 +254,7 @@ protected _writePropertyPlan(plan: PropertyPlan, backfill?: RowTrackingBackfillP
     });
   }
 
+/** @internal */
 protected async _setPropertiesWithRowTrackingBackfill(changes: PropertyChanges): Promise<Self> {
     let table: Self = this._sameSnapshot();
     let conflicts = 0;
@@ -256,7 +265,7 @@ protected async _setPropertiesWithRowTrackingBackfill(changes: PropertyChanges):
     const refreshAfterConflict = async (error: unknown): Promise<void> => {
       if (!(error instanceof DeltaCommitConflictError) || conflicts >= rowTrackingBackfillConflictRetries) {throw error;}
       conflicts++;
-      const latest = await table.latest();
+      const latest = await table._refreshForWrite();
       if (latest._state.metadata.id !== this._state.metadata.id) {
         throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during row-tracking backfill');
       }
@@ -340,6 +349,7 @@ async setProperties(changes: PropertyChanges): Promise<Self> {
     return this._writePropertyPlan(plan);
   }
 
+  /** @internal */
   protected async _commitClusteringBackfill(
     table: Self, originalId: string, start: number, columns: readonly ClusteringColumn[], actions: Action[], conflicts: number,
   ): Promise<{ table: Self; conflicts: number; retry: boolean }> {
@@ -350,7 +360,7 @@ async setProperties(changes: PropertyChanges): Promise<Self> {
       return { table: next, conflicts: 0, retry: false };
     } catch (error) {
       if (!(error instanceof DeltaCommitConflictError) || conflicts >= clusteringBackfillConflictRetries) {throw error;}
-      const latest = await table.latest();
+      const latest = await table._refreshForWrite();
       if (latest._state.metadata.id !== originalId) {
         throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during clustering backfill');
       }
@@ -399,7 +409,7 @@ async setClusteringColumns(paths: readonly ColumnPath[]): Promise<Self> {
       } catch (error) {
         if (!(error instanceof DeltaCommitConflictError) || conflicts >= clusteringBackfillConflictRetries) {throw error;}
         conflicts++;
-        table = await table.latest();
+        table = await table._refreshForWrite();
         if (table._state.metadata.id !== originalId) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during clustering activation');}
       }
     }

@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, DEFAULT, openTable, UnsupportedDeltaFeatureError } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true, metadata = {}) => ({ name, type, nullable, metadata });
 const struct = (...fields) => ({ type: 'struct', fields });
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-expressions-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-expressions-');
 
 test('applies generated values and defaults before checking rows and publishing CDC', async (t) => {
   const path = await directory(t);
@@ -34,7 +30,7 @@ test('applies generated values and defaults before checking rows and publishing 
   await assert.rejects(table.append([{ id: id + 1n, total: 12 }]), /generated column does not match/);
   assert.equal((await table.latest()).version, 0n);
   table = await table.append([{ id: id + 1n, base: DEFAULT, hint: null }]);
-  table = await table.update({ op: 'eq', column: 'id', value: id }, { base: 7 });
+  table = await table.update({ where: { op: 'eq', column: 'id', value: id }, values: { base: 7 } });
   table = await table.merge([{ id: id + 1n, base: 4 }, { id: id + 2n }], { keys: ['id'] });
   assert.deepEqual((await table.read()).sort((a, b) => a.id < b.id ? -1 : 1), [
     { id, base: 7, hint: 'new', total: 15 },

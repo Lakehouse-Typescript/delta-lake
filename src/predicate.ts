@@ -1,6 +1,6 @@
 import { DeltaError, requireDefined } from './errors.js';
 import { dateToEpochDays, decimalType, decimalUnscaled, normalizeValue, parsePartition } from './schema.js';
-import type { DeltaField, DeltaSchema } from './schema.js';
+import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import { physicalName } from './protocol.js';
 import type { AddFile, ColumnMappingMode } from './protocol.js';
 import { columnStatistics } from './statistics.js';
@@ -9,16 +9,26 @@ import { compareBytes, compareUtf8 } from './byte-order.js';
 
 type Comparison = 'eq' | 'neq' | 'lt' | 'lte' | 'gt' | 'gte';
 
-/** A predicate on top-level scalar Delta columns using SQL null semantics. */
-export type Predicate =
-  | { readonly op: 'and' | 'or'; readonly predicates: readonly Predicate[] }
-  | { readonly op: 'not'; readonly predicate: Predicate }
-  | ({ readonly column: string } & (
+export type RowPredicate<RowType extends Row = Row> = (row: Readonly<RowType>) => boolean;
+
+type ColumnName<RowType extends Row> = Extract<keyof RowType, string>;
+
+type ColumnCondition<RowType extends Row> = {
+  [Column in ColumnName<RowType>]: { readonly column: Column } & (
     | { readonly op: Comparison; readonly value: unknown }
     | { readonly op: 'in'; readonly values: readonly unknown[] }
     | { readonly op: 'starts-with' | 'not-starts-with'; readonly value: string }
     | { readonly op: 'is-null' | 'not-null' | 'is-nan' | 'not-nan' }
-  ));
+  )
+}[ColumnName<RowType>];
+
+/** A predicate on top-level scalar Delta columns using SQL null semantics. */
+export type Predicate<RowType extends Row = Row> =
+  | { readonly op: 'and' | 'or'; readonly predicates: readonly Predicate<RowType>[] }
+  | { readonly op: 'not'; readonly predicate: Predicate<RowType> }
+  | ColumnCondition<RowType>;
+
+export type RowFilter<RowType extends Row = Row> = RowPredicate<RowType> | Predicate<RowType> | string;
 
 type Match = boolean | null;
 type ValueFor = (field: DeltaField) => unknown;
@@ -215,7 +225,7 @@ function bindFieldPredicate(
     case 'is-nan': case 'not-nan': {
       if (type !== 'float' && type !== 'double') {throw new DeltaError('INVALID_ARGUMENT', `Expected a floating-point column: ${field.name}`);}
       const isNaN = item.op === 'is-nan';
-      return fieldTest(field, (value) => value === null ? null : Number.isNaN(value) === isNaN);
+      return fieldTest(field, (value) => value === null ? !isNaN : Number.isNaN(value) === isNaN);
     }
     case 'starts-with': case 'not-starts-with': {
       if (type !== 'string' || typeof item.value !== 'string') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a string prefix and column');}
@@ -238,7 +248,7 @@ function bindFieldPredicate(
 }
 
 // Bind references and literals once, like the Iceberg TypeScript scan planner.
-export function bindPredicate(predicate: Predicate, schema: DeltaSchema): {
+export function bindPredicate<RowType extends Row = Row>(predicate: Predicate<RowType>, schema: DeltaSchema): {
   readonly fields: ReadonlySet<DeltaField>;
   readonly valueFields: ReadonlySet<DeltaField>;
   readonly evaluate: Evaluate;

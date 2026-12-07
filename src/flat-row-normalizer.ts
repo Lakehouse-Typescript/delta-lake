@@ -1,5 +1,6 @@
 import { DeltaError, requireDefined } from './errors.js';
 import { projectRows } from './row-projection.js';
+import { compileGeneratedFunction } from './generated-function.js';
 import { isRecord, maxLong, minLong, normalizeField, normalizeValue, rowNormalizer } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
 
@@ -47,17 +48,14 @@ function compile(schema: DeltaSchema, toColumns: boolean): ColumnBinder | Normal
       }
   `;
   const bind = names.map((_, index) => `const column${index} = columns[${index}];`).join('\n');
-  let createFactory: Function;
-  try {
-    createFactory = new Function('DeltaError', 'coerce', 'hasOwn', 'lower', 'upper', 'plainRow', `
+  const createFactory = compileGeneratedFunction(
+    ['DeltaError', 'coerce', 'hasOwn', 'lower', 'upper', 'plainRow'], `
       const names = ${JSON.stringify(names)};
       const known = new Set(names);
       return ${toColumns ? `(columns) => { ${bind} return (row, at) => { ${body} }; }` : `(row, values) => { ${body} }`};
-    `);
-  } catch (error) {
-    if (!(error instanceof EvalError)) {throw error;}
-    return;
-  }
+    `,
+  );
+  if (!createFactory) {return;}
   const generated: unknown = Reflect.apply(
     createFactory, undefined, [DeltaError, normalizeValue, Object.hasOwn, minLong, maxLong, isRecord],
   );

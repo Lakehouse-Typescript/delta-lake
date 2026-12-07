@@ -1,40 +1,44 @@
 import { DeltaTableMaintenance } from './table-maintenance.js';
-import { DeltaError, requireDefined } from './errors.js';
 import { createTable } from './table-create.js';
-import { loadLatestSnapshot, loadSnapshot, listLog, versionAtTimestamp } from './log.js';
-import { UnsupportedDeltaFeatureError, versionNumber } from './protocol.js';
-import type { SnapshotState } from './log.js';
+import { loadOpenSnapshot } from './log.js';
+import type { SnapshotOptions, SnapshotState } from './log.js';
+export type { SnapshotOptions } from './log.js';
 import type { FileStorageOptions } from './fs-storage.js';
 import type { DeltaStorage } from './storage.js';
-import type { DeltaSchema, Row } from './schema.js';
-import type { DeltaRow } from './schema-builder.js';
+import type { DeltaField, DeltaSchema, Row } from './schema.js';
+import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
+import { assertSnapshotSchema } from './schema-compatibility.js';
 import type { ColumnMappingMode } from './protocol.js';
 import type { ColumnarAppend } from './writer.js';
-import type { Predicate } from './predicate.js';
+import type { ReadColumnName, ReadOptionsBase } from './read-options.js';
+import type { RowFilter } from './predicate.js';
 import type { ProgressCallback } from './progress.js';
-export type { Predicate } from './predicate.js';
+export type { Predicate, RowFilter, RowPredicate } from './predicate.js';
 import type { ColumnPath } from './schema-evolution.js';
 export type { ColumnPath } from './schema-evolution.js';
+import type { AddedRow, AddedWriteRow, DefaultWriteRow, DroppedRow, RenamedRow, WidenedRow, WidenedWriteRow } from './table-row-types.js';
 import { storageFor } from './table-support.js';
 
 export type TableLocation = string | URL | DeltaStorage;
-export type RowPredicate = (row: Readonly<Row>) => boolean;
 
-export interface OpenOptions extends FileStorageOptions {
-  readonly version?: number | bigint;
-  readonly timestamp?: Date | number | string;
+export interface SnapshotSchemaOptions<Schema extends DeltaSchema = DeltaSchema> {
+  readonly schema?: Schema;
 }
 
-export interface ReadOptions {
-  readonly columns?: readonly string[];
-  readonly where?: RowPredicate | Predicate | string;
-  readonly limit?: number;
+export interface OpenOptions<Schema extends DeltaSchema = DeltaSchema>
+  extends FileStorageOptions, SnapshotOptions, SnapshotSchemaOptions<Schema> {}
+
+type StorageOpenOptions<Schema extends DeltaSchema = DeltaSchema> = SnapshotOptions & SnapshotSchemaOptions<Schema>;
+type SchemaSelection<Schema extends DeltaSchema> = { readonly schema: Schema };
+
+export interface ReadOptions<
+  RowType extends Row = Row,
+  Columns extends readonly ReadColumnName<RowType>[] = readonly ReadColumnName<RowType>[],
+> extends ReadOptionsBase<RowType, Columns> {
   readonly includeRowTracking?: boolean;
-  readonly signal?: AbortSignal;
-  readonly onProgress?: ProgressCallback;
 }
 
-export interface CreateOptions extends FileStorageOptions, WriteOptions {
+interface CreateSettings extends FileStorageOptions, WriteOptions {
   readonly name?: string;
   readonly constraints?: Readonly<Record<string, string>>;
   readonly description?: string;
@@ -49,8 +53,6 @@ export interface CreateOptions extends FileStorageOptions, WriteOptions {
   readonly columnMapping?: ColumnMappingMode;
   readonly clusterBy?: readonly ColumnPath[];
   readonly checkpointPolicy?: 'classic' | 'v2';
-  readonly rows?: readonly Row[];
-  readonly columnar?: ColumnarAppend;
 }
 
 export interface WriteOptions {
@@ -59,12 +61,65 @@ export interface WriteOptions {
   readonly onProgress?: ProgressCallback;
 }
 
-export interface OverwriteOptions extends WriteOptions {
-  readonly where?: RowPredicate;
-  readonly dynamicPartitions?: boolean;
-  readonly schema?: DeltaSchema;
-  readonly partitionBy?: readonly string[];
+type CreateData<RowType extends Row> =
+  | { readonly rows?: never; readonly columnar?: never }
+  | { readonly rows: readonly RowType[]; readonly columnar?: never }
+  | { readonly rows?: never; readonly columnar: ColumnarAppend<RowType> }
+;
+
+export type CreateOptions<RowType extends Row = Row> = CreateSettings & CreateData<RowType>;
+
+type StorageCreateOptions<RowType extends Row> = Omit<CreateSettings, keyof FileStorageOptions> & CreateData<RowType>;
+
+export interface FilterOptions extends WriteOptions {
+  readonly timeZone?: string;
 }
+
+export interface DeleteOptions<RowType extends Row = Row> extends FilterOptions {
+  readonly where: RowFilter<RowType>;
+}
+
+export interface UpdateOptions<RowType extends Row = Row> extends FilterOptions {
+  readonly where: RowFilter<RowType>;
+  readonly values: Readonly<Partial<RowType>> | ((row: Readonly<RowType>) => Readonly<Partial<RowType>>);
+}
+
+export interface HistoryOptions {
+  readonly limit?: number;
+}
+
+export interface ReplaceSchemaOptions<Schema extends DeltaSchema = DeltaSchema> extends WriteOptions {
+  readonly where?: never;
+  readonly dynamicPartitions?: never;
+  readonly schema: Schema;
+  readonly partitionBy?: readonly string[];
+  readonly timeZone?: never;
+}
+
+export type OverwriteOptions<RowType extends Row = Row> = WriteOptions & (
+  | {
+    readonly where?: never;
+    readonly dynamicPartitions?: false;
+    readonly schema?: never;
+    readonly partitionBy?: never;
+    readonly timeZone?: never;
+  }
+  | {
+    readonly where: RowFilter<RowType>;
+    readonly dynamicPartitions?: false;
+    readonly schema?: never;
+    readonly partitionBy?: never;
+    readonly timeZone?: string;
+  }
+  | {
+    readonly where?: never;
+    readonly dynamicPartitions: true;
+    readonly schema?: never;
+    readonly partitionBy?: never;
+    readonly timeZone?: never;
+  }
+  | ReplaceSchemaOptions
+);
 
 export interface AppendOptions extends WriteOptions {
   readonly sourceSchema?: DeltaSchema;
@@ -72,8 +127,8 @@ export interface AppendOptions extends WriteOptions {
   readonly retries?: number;
 }
 
-export interface MergeOptions extends WriteOptions {
-  readonly keys: readonly string[];
+export interface MergeOptions<RowType extends Row = Row> extends WriteOptions {
+  readonly keys: readonly ReadColumnName<RowType>[];
   readonly sourceSchema?: DeltaSchema;
   readonly whenMatched?: 'update' | 'delete' | 'keep';
   readonly whenNotMatched?: 'insert' | 'ignore';
@@ -92,33 +147,116 @@ export interface RowTrackingMetadata {
   readonly row_commit_version: bigint;
 }
 
-export type RowWithTracking = Row & { readonly _metadata: RowTrackingMetadata };
+export type RowWithTracking<RowType = Row> = RowType & { readonly _metadata: RowTrackingMetadata };
 
-export class DeltaTable<RowType extends Row = Row> extends DeltaTableMaintenance<DeltaTable<RowType>, RowType> {
-  static async open(location: TableLocation, options: OpenOptions = {}): Promise<DeltaTable> {
+export class DeltaTable<RowType extends Row = Row, WriteRow extends Row = RowType>
+  extends DeltaTableMaintenance<DeltaTable<RowType, WriteRow>, RowType, WriteRow> {
+  static open<const Schema extends DeltaSchema>(
+    location: string | URL, options: OpenOptions<Schema> & SchemaSelection<Schema>,
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+
+  static open<const Schema extends DeltaSchema>(
+    location: TableLocation, options: StorageOpenOptions<Schema> & SchemaSelection<Schema>,
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+
+  static open<RowType extends Row = Row>(
+    location: string | URL, options?: OpenOptions & { readonly schema?: undefined },
+  ): Promise<DeltaTable<RowType>>;
+
+  static open<RowType extends Row = Row>(
+    location: TableLocation, options?: StorageOpenOptions & { readonly schema?: undefined },
+  ): Promise<DeltaTable<RowType>>;
+
+  static open(location: string | URL, options: OpenOptions): Promise<DeltaTable>;
+  static open(location: TableLocation, options: StorageOpenOptions): Promise<DeltaTable>;
+
+  static async open(location: TableLocation, options: OpenOptions = {}): Promise<object> {
     const storage = storageFor(location, options);
-    const { version, timestamp } = options;
-    if (version !== undefined && timestamp !== undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either a version or a timestamp');}
-    if (version === undefined && timestamp === undefined) {return new DeltaTable(storage, await loadLatestSnapshot(storage));}
-    const index = await listLog(storage);
-    if (timestamp === undefined) {return new DeltaTable(storage, await loadSnapshot(storage, index, versionNumber(requireDefined(version))));}
-    const latest = await loadSnapshot(storage, index).catch((error: unknown) => {
-      if (!(error instanceof UnsupportedDeltaFeatureError)) {throw error;}
-      return undefined;
-    });
-    const target = await versionAtTimestamp(storage, index, timestamp, latest);
-    return new DeltaTable(storage, target === latest?.version ? latest : await loadSnapshot(storage, index, target));
+    return DeltaTable.#fromSnapshot(storage, await loadOpenSnapshot(storage, options), options);
   }
 
-  static async create<const Schema extends DeltaSchema>(
-    location: TableLocation, schema: Schema, options: CreateOptions = {},
-  ): Promise<DeltaTable<DeltaRow<Schema>>> {
+  static create<const Schema extends DeltaSchema>(
+    location: string | URL, schema: Schema, options?: CreateOptions<DeltaWriteRow<NoInfer<Schema>>>,
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+
+  static create<const Schema extends DeltaSchema>(
+    location: TableLocation, schema: Schema, options?: StorageCreateOptions<DeltaWriteRow<NoInfer<Schema>>>,
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+
+  static async create(location: TableLocation, schema: DeltaSchema, options: CreateOptions = {}): Promise<object> {
     const { storage, state } = await createTable(location, schema, options);
-    return new DeltaTable<DeltaRow<Schema>>(storage, state);
+    return new DeltaTable(storage, state, true);
   }
 
-  private constructor(storage: DeltaStorage, state: SnapshotState) {
-    super(storage, state, (nextState) => new DeltaTable<RowType>(storage, nextState));
+  static #fromSnapshot(storage: DeltaStorage, state: SnapshotState, { schema }: SnapshotSchemaOptions): DeltaTable {
+    if (schema !== undefined) {assertSnapshotSchema(state.schema, schema);}
+    return new DeltaTable(storage, state, schema !== undefined);
+  }
+
+  latest<const Schema extends DeltaSchema>(
+    options: SchemaSelection<Schema>,
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+  latest(options?: SnapshotSchemaOptions): Promise<DeltaTable>;
+  async latest(options: SnapshotSchemaOptions = {}): Promise<object> {
+    return DeltaTable.#fromSnapshot(this._storage, await this._latestSnapshot(), options);
+  }
+
+  atVersion<const Schema extends DeltaSchema>(
+    version: number | bigint, options: SchemaSelection<Schema>,
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+  atVersion(version: number | bigint, options?: SnapshotSchemaOptions): Promise<DeltaTable>;
+  async atVersion(version: number | bigint, options: SnapshotSchemaOptions = {}): Promise<object> {
+    return DeltaTable.#fromSnapshot(this._storage, await this._snapshotAtVersion(version), options);
+  }
+
+  atTimestamp<const Schema extends DeltaSchema>(
+    timestamp: Date | number | string, options: SchemaSelection<Schema>,
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+  atTimestamp(timestamp: Date | number | string, options?: SnapshotSchemaOptions): Promise<DeltaTable>;
+  async atTimestamp(timestamp: Date | number | string, options: SnapshotSchemaOptions = {}): Promise<object> {
+    return DeltaTable.#fromSnapshot(this._storage, await this._snapshotAtTimestamp(timestamp), options);
+  }
+
+  addColumns<const Fields extends readonly DeltaField[]>(
+    fields: Fields,
+  ): Promise<DeltaTable<AddedRow<RowType, Fields>, AddedWriteRow<WriteRow, Fields>>>;
+  addColumns(fields: readonly DeltaField[]): Promise<object> {
+    return this._addColumns(fields);
+  }
+
+  renameColumn<const Path extends ColumnPath, const Name extends string>(
+    column: Path, name: Name,
+  ): Promise<DeltaTable<RenamedRow<RowType, Path, Name>, RenamedRow<WriteRow, Path, Name>>>;
+  renameColumn(column: ColumnPath, name: string): Promise<object> {
+    return this._renameColumn(column, name);
+  }
+
+  dropColumn<const Path extends ColumnPath>(column: Path): Promise<DeltaTable<DroppedRow<RowType, Path>, DroppedRow<WriteRow, Path>>>;
+  dropColumn(column: ColumnPath): Promise<object> {
+    return this._dropColumn(column);
+  }
+
+  widenColumn<const Path extends ColumnPath, const Type extends string>(
+    column: Path, type: Type,
+  ): Promise<DeltaTable<WidenedRow<RowType, Path, Type>, WidenedWriteRow<WriteRow, Path, Type>>>;
+  widenColumn(column: ColumnPath, type: string): Promise<object> {
+    return this._widenColumn(column, type);
+  }
+
+  setColumnDefault<const Path extends ColumnPath, const Expression extends string | null>(
+    column: Path, expression: Expression,
+  ): Promise<DeltaTable<RowType, DefaultWriteRow<RowType, WriteRow, Path, Expression>>>;
+  setColumnDefault(column: ColumnPath, expression: string | null): Promise<object> {
+    return this._setColumnDefault(column, expression);
+  }
+
+  restore(version: number | bigint): Promise<DeltaTable>;
+  restore(version: number | bigint): Promise<object> {
+    return this._restore(version);
+  }
+
+  private constructor(storage: DeltaStorage, state: SnapshotState, checkRebaseSchema: boolean) {
+    super(storage, state, (nextState) => new DeltaTable<RowType, WriteRow>(storage, nextState, checkRebaseSchema), checkRebaseSchema);
     this._setSameSnapshotFactory(() => this);
   }
 }

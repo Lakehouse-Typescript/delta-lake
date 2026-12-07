@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parquetMetadata } from './parquet-utils.mjs';
 import { createTable, DeltaCommitConflictError, FileStorage, openTable, UnsupportedDeltaFeatureError } from 'delta-typescript';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
 const schema = (...fields) => ({ type: 'struct', fields });
@@ -19,11 +19,7 @@ class CountingStorage extends FileStorage {
   }
 }
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta # table '));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta # table ');
 
 test('buffered storage keeps exclusive publication and reports its mode', async (t) => {
   const path = await directory(t);
@@ -33,7 +29,7 @@ test('buffered storage keeps exclusive publication and reports its mode', async 
   const bytes = [Buffer.from('first'), Buffer.from('second')];
   const receipts = await Promise.all(bytes.map((value) => store.create('proof', value)));
   assert.deepEqual(receipts.toSorted(), [false, true]);
-  assert.deepEqual(await store.read('proof'), bytes[receipts.indexOf(true)]);
+  assert.deepEqual([...await store.read('proof')], [...bytes[receipts.indexOf(true)]]);
   assert.deepEqual(await readdir(path), ['proof']);
 });
 
@@ -108,7 +104,7 @@ test('creates and updates an interoperable partitioned table with exact numeric 
   ]);
   assert.deepEqual(await original.read({ columns: ['region'] }), [{ region: 'East' }, { region: null }]);
 
-  const updated = await original.update((row) => row.id === id, { amount: '100.50' });
+  const updated = await original.update({ where: (row) => row.id === id, values: { amount: '100.50' } });
   assert.equal(updated.version, 1n);
   assert.equal((await original.read())[0].amount, amount);
   assert.equal((await updated.read()).find((row) => row.id === id).amount, '100.5000000000');
@@ -121,7 +117,7 @@ test('creates and updates an interoperable partitioned table with exact numeric 
   const merged = await updated.merge([
     { id, amount: '20', region: 'East' }, { id: 3n, amount: '0', region: 'Other' },
   ], { keys: ['id'] });
-  const deleted = await merged.delete((row) => row.region === null);
+  const deleted = await merged.delete({ where: (row) => row.region === null });
   const widened = await deleted.addColumns([field('note', 'string')]);
   const singleton = widened.files().find((file) => file.partitionValues.region === 'Other');
   const withSmallFiles = await widened.append([{ id: 4n, region: 'East', amount: '2' }]);
@@ -134,7 +130,7 @@ test('creates and updates an interoperable partitioned table with exact numeric 
   const empty = await compacted.overwrite([]);
   assert.deepEqual(await empty.read(), []);
   assert.equal((await empty.atVersion(0n)).version, 0n);
-  assert.equal((await empty.history(2)).length, 2);
+  assert.equal((await empty.history({ limit: 2 })).length, 2);
 });
 
 test('retries concurrent appends and rejects a stale overwrite', async (t) => {
@@ -184,7 +180,7 @@ test('discards the local commit and replacement files when staging change data f
   const table = await createTable(path, sales, { rows, changeDataFeed: true });
   await writeFile(join(path, '_change_data'), '');
   const initial = (await readdir(path)).sort();
-  await assert.rejects(table.update((row) => row.id === 1n, { amount: '2' }), { code: 'ENOTDIR' });
+  await assert.rejects(table.update({ where: (row) => row.id === 1n, values: { amount: '2' } }), { code: 'ENOTDIR' });
   assert.deepEqual((await readdir(path)).sort(), initial);
   assert.deepEqual(await readdir(join(path, '_delta_log')), ['00000000000000000000.json']);
   assert.equal((await table.latest()).version, 0n);
@@ -403,10 +399,10 @@ test('uses exact integer file bounds for scans and rewrites', async (t) => {
   storage.dataReads.clear();
   assert.deepEqual(await table.read({ where: { op: 'not', predicate: membership } }), []);
   assert.deepEqual([...storage.dataReads], []);
-  const updated = await table.update(where, { note: 'updated' });
+  const updated = await table.update({ where, values: { note: 'updated' } });
   assert.deepEqual([...storage.dataReads], [files[1].path]);
   assert.deepEqual(await updated.read({ where }), [{ ...rows[3], note: 'updated' }]);
-  const deleted = await updated.delete(where);
+  const deleted = await updated.delete({ where });
   assert.deepEqual(await deleted.read({ where }), []);
   assert.equal((await deleted.read()).length, rows.length - 1);
 });
@@ -529,7 +525,7 @@ test('recovers from classic and V2 checkpoints after older commits are removed',
     table = await table.append([{ id: 1n, region: 'North', amount: '1' }], {
       transaction: { appId: 'batch', version: 9_007_199_254_740_993n },
     });
-    table = await table.delete({ op: 'eq', column: 'id', value: 0n });
+    table = await table.delete({ where: { op: 'eq', column: 'id', value: 0n } });
     await table.checkpoint();
     const log = join(path, '_delta_log');
     for (const name of await readdir(log)) {

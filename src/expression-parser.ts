@@ -1,7 +1,7 @@
 import { DeltaError, requireDefined } from './errors.js';
 import { tokens } from './expression-tokens.js';
 import type { Token } from './expression-tokens.js';
-import { dateFromTimestampMicros, decimalString, decimalType, decimalUnscaled, own } from './schema.js';
+import { dateFromTimestampMicros, dateFromTimestampMicrosInTimeZone, decimalString, decimalType, decimalUnscaled, own, validateTimeZone } from './schema.js';
 import type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 import type { Predicate } from './predicate.js';
 import {
@@ -15,13 +15,15 @@ export type { Expression, SqlValue } from './expression-operators.js';
 class Parser {
   readonly #tokens: readonly Token[];
   readonly #schema: DeltaSchema;
+  readonly #timeZone: string;
   readonly references = new Set<string>();
   #position = 0;
 
-  constructor(sql: string, schema: DeltaSchema) {
+  constructor(sql: string, schema: DeltaSchema, timeZone: string) {
     if (typeof sql !== 'string' || !sql.trim()) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a SQL expression');}
     this.#tokens = tokens(sql);
     this.#schema = schema;
+    this.#timeZone = timeZone;
   }
 
   parse(): Expression {
@@ -71,7 +73,12 @@ class Parser {
       if (left.column !== undefined) {
         predicate = not ? { op: 'not-null', column: left.column } : { op: 'is-null', column: left.column };
       }
-      return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), read: (row) => (left.read(row) === null) !== not };
+      const isNull = left.isNull ?? ((row: Readonly<Row>) => left.read(row) === null);
+      return {
+        type: 'boolean',
+        ...(predicate === undefined ? {} : { predicate, pruningPredicate: predicate }),
+        read: (row) => isNull(row) !== not,
+      };
     }
     const not = this.#take('not');
     let result: Expression;
@@ -203,6 +210,7 @@ class Parser {
     this.#require(')');
     if (type === undefined) {throw new DeltaError('UNSUPPORTED_FEATURE', `Unsupported SQL cast type: ${name.text}`);}
     const output = type;
+    const timeZone = this.#timeZone;
     if (output.startsWith('timestamp') && ![output, 'null', 'string', ...(output === 'timestamp_ntz' ? ['date'] : [])].includes(expression.type)
       || output === 'date' && !['date', 'null', 'string', 'timestamp', 'timestamp_ntz'].includes(expression.type)) {
       throw new DeltaError('UNSUPPORTED_FEATURE', `Unsupported SQL conversion from ${expression.type} to ${output}`);
@@ -219,7 +227,10 @@ class Parser {
         const decimal = decimalType(expression.type);
         return decimal ? decimalString(decimalUnscaled(value, decimal.precision, decimal.scale), decimal.scale) : String(value);
       }
-      if (output === 'date' && (expression.type === 'timestamp' || expression.type === 'timestamp_ntz') && value !== null) {return dateFromTimestampMicros(sqlBigint(value));}
+      if (output === 'date' && expression.type === 'timestamp' && value !== null) {
+        return dateFromTimestampMicrosInTimeZone(sqlBigint(value), timeZone);
+      }
+      if (output === 'date' && expression.type === 'timestamp_ntz' && value !== null) {return dateFromTimestampMicros(sqlBigint(value));}
       if (expression.type === 'date' && output === 'timestamp_ntz' && typeof value === 'string') {return coerceValue(value + ' 00:00:00', output);}
       return coerceValue(value, output);
     } };
@@ -240,20 +251,35 @@ class Parser {
     }
     if (typeof type !== 'string' || type === 'binary') {throw new DeltaError('UNSUPPORTED_FEATURE', `Unsupported SQL type on column ${path.join('.')}`);}
     this.references.add(requireDefined(names[0]));
-    return { type: type === 'void' ? 'null' : type, ...(names.length === 1 ? { column: requireDefined(names[0]) } : {}), read(row) {
+    const rawValue = (row: Readonly<Row>): unknown => {
       let value: unknown = row;
       for (const name of names) {value = own(value, name);}
-      return sqlValue(value ?? null);
-    } };
+      return value;
+    };
+    return {
+      type: type === 'void' ? 'null' : type,
+      ...(names.length === 1 ? { column: requireDefined(names[0]) } : {}),
+      isNull: (row) => {
+        const value = rawValue(row);
+        return value === null || value === undefined;
+      },
+      read: (row) => sqlValue(rawValue(row) ?? null),
+    };
   }
 }
 
-export function compile(sql: unknown, schema: DeltaSchema, context: string) {
+export function compile(sql: unknown, schema: DeltaSchema, context: string, timeZone = 'UTC') {
   try {
     if (typeof sql !== 'string') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a persisted SQL expression string');}
-    const parser = new Parser(sql, schema);
+    validateTimeZone(timeZone);
+    const parser = new Parser(sql, schema, timeZone);
     const expression = parser.parse();
-    return { expression, references: parser.references, predicate: expression.predicate };
+    return {
+      expression,
+      references: parser.references,
+      predicate: expression.predicate,
+      pruningPredicate: expression.pruningPredicate ?? expression.predicate,
+    };
   } catch (error) {
     throw new DeltaError('INVALID_ARGUMENT', `Unsupported SQL for ${context}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }

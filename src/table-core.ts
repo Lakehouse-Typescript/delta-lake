@@ -2,37 +2,51 @@ import { writeCheckpoint } from './checkpoint-write.js';
 import type { CheckpointOptions } from './checkpoint-write.js';
 import { clusteringDomain, parseClusteringColumns } from './clustering.js';
 import { DeltaError } from './errors.js';
-import { assertSnapshotIdentity, loadLatestSnapshot, loadSnapshot, listLog, transactionExpired, versionAtTimestamp } from './log.js';
+import {
+  assertSnapshotIdentity, loadLatestSnapshot, loadSnapshotAtTimestamp, loadSnapshotAtVersion, transactionExpired,
+} from './log.js';
 import type { SnapshotState } from './log.js';
-import { UnsupportedDeltaFeatureError, versionNumber, columnMapping } from './protocol.js';
+import { columnMapping } from './protocol.js';
 import type { AddFile, Metadata, Protocol } from './protocol.js';
 import type { DeltaSchema } from './schema.js';
+import { canRebaseSchema } from './schema-compatibility.js';
 import type { DeltaStorage } from './storage.js';
 import { checkWriteDurability } from './table-support.js';
 
 export abstract class DeltaTableCore<Self extends DeltaTableCore<Self>> {
+/** @internal */
 protected readonly _storage: DeltaStorage;
+  /** @internal */
   protected readonly _state: SnapshotState;
 
-  protected constructor(storage: DeltaStorage, state: SnapshotState, makeSnapshot: (state: SnapshotState) => Self) {
+  /** @internal */
+  protected constructor(
+    storage: DeltaStorage, state: SnapshotState, makeSnapshot: (state: SnapshotState) => Self,
+    private readonly checkRebaseSchema: boolean,
+  ) {
     this._storage = storage;
     this._state = state;
     this._makeSnapshot = makeSnapshot;
     this._sameSnapshotFactory = () => makeSnapshot(state);
   }
 
+  /** @internal */
   protected readonly _makeSnapshot: (state: SnapshotState) => Self;
 
+  /** @internal */
   protected _sameSnapshotFactory: () => Self;
 
+  /** @internal */
   protected _newSnapshot(state: SnapshotState): Self {
     return this._makeSnapshot(state);
   }
 
+  /** @internal */
   protected _sameSnapshot(): Self {
     return this._sameSnapshotFactory();
   }
 
+  /** @internal */
   protected _setSameSnapshotFactory(factory: () => Self): void {
     this._sameSnapshotFactory = factory;
   }
@@ -79,22 +93,27 @@ async checkpoint(options: CheckpointOptions = {}): Promise<string> {
     return writeCheckpoint(this._storage, this._state, options);
   }
 
-async atVersion(version: number | bigint): Promise<Self> {
-    const index = await listLog(this._storage);
-    return this._newSnapshot(await loadSnapshot(this._storage, index, versionNumber(version)));
+  /** @internal */
+  protected _snapshotAtVersion(version: number | bigint): Promise<SnapshotState> {
+    return loadSnapshotAtVersion(this._storage, version);
   }
 
-async atTimestamp(timestamp: Date | number | string): Promise<Self> {
-    const index = await listLog(this._storage);
-    const latest = await loadSnapshot(this._storage, index).catch((error: unknown) => {
-      if (!(error instanceof UnsupportedDeltaFeatureError)) {throw error;}
-      return undefined;
-    });
-    const version = await versionAtTimestamp(this._storage, index, timestamp, latest);
-    return this._newSnapshot(version === latest?.version ? latest : await loadSnapshot(this._storage, index, version));
+  /** @internal */
+  protected _snapshotAtTimestamp(timestamp: Date | number | string): Promise<SnapshotState> {
+    return loadSnapshotAtTimestamp(this._storage, timestamp);
   }
 
-async latest(): Promise<Self> {
-    return this._newSnapshot(await loadLatestSnapshot(this._storage, this._state));
+  /** @internal */
+  protected _latestSnapshot(): Promise<SnapshotState> {
+    return loadLatestSnapshot(this._storage, this._state);
+  }
+
+  /** @internal */
+  protected async _refreshForWrite(): Promise<Self> {
+    const state = await this._latestSnapshot();
+    if (this.checkRebaseSchema && state.metadata.id === this._state.metadata.id && !canRebaseSchema(this._state.schema, state.schema)) {
+      throw new DeltaError('COMMIT_CONFLICT', 'Delta schema changed during the write; open the latest snapshot before retrying');
+    }
+    return this._newSnapshot(state);
   }
 }

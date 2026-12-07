@@ -4,21 +4,32 @@ import { compactionBins, fastCompactionBatch } from './compaction.js';
 import { DEFAULT } from './expressions.js';
 import type { WriteExpressions } from './expressions.js';
 import { normalizeReplacement } from './flat-row-normalizer.js';
+import { requireColumns } from './column-projection.js';
 import { DeltaCommitConflictError } from './log.js';
 import { readDataBatches, readDataRows } from './parquet.js';
 import { bindPartitionKey } from './partition.js';
-import { bindPredicate, type Predicate } from './predicate.js';
+import { bindPredicate } from './predicate.js';
+import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, columnMappingMaxId, type Action, type AddFile, type Metadata, type Protocol } from './protocol.js';
 import { checkRow, minLong, normalizeField, normalizeRow, own, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
-import { assignMapping, captureColumnarInput, preserveRowTracking, type ColumnarAppend, type CompactionBatch } from './writer.js';
-import { isChangeType, requireColumns, materializedRowIdProperty, materializedRowCommitVersionProperty, rowTrackingProperties, rowTrackingFields, materializedTrackingFields, trackingNonNegativeLong, defaultRowId, clusteringFileIsSorted, transactionId, changed, preserveWriteExpressions, mergeIdentityHighWaterMarks, mergeKey } from './table-support.js';
-import type { RowPredicate, WriteOptions, OverwriteOptions, AppendOptions, MergeOptions } from './table.js';
+import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarAppend, type CompactionBatch, type RewriteEvent } from './writer.js';
+import { isChangeType, materializedRowIdProperty, materializedRowCommitVersionProperty, rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, clusteringFileIsSorted, transactionId, changed, preserveWriteExpressions, mergeIdentityHighWaterMarks, mergeKey } from './table-support.js';
+import type { DeltaTable, DeleteOptions, WriteOptions, OverwriteOptions, ReplaceSchemaOptions, AppendOptions, MergeOptions, UpdateOptions } from './table.js';
+import { schemaBackedReadRow } from './read-row.js';
 import { DeltaTableRead } from './table-read.js';
 import { throwIfAborted } from './progress.js';
 
 type MergeEvolution = ReturnType<typeof planSourceSchema>;
 type MergeSchemaChange = { schema: DeltaSchema; protocol: Protocol; metadata: Metadata; actions: Action[] };
+
+type WriteInput<Options, Field extends string, Fallback extends Row> =
+  [Options] extends [Readonly<Record<Field, infer Schema extends DeltaSchema>>] ? DeltaWriteRow<Schema> : Fallback;
+type WriteResult<Options, Field extends string, Unchanged> = Field extends keyof Options
+  ? [Options[Field]] extends [undefined] ? Unchanged : DeltaTable : Unchanged;
+type OverwriteResult<Options, Unchanged> = [Options] extends [ReplaceSchemaOptions<infer Schema>]
+  ? DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>> : WriteResult<Options, 'schema', Unchanged>;
 
 interface MergeSetup {
   readonly schema: DeltaSchema;
@@ -37,7 +48,7 @@ interface MergeSetup {
   readonly files: Iterable<AddFile, void, unknown>;
 }
 
-function validateMergePolicy(options: MergeOptions): { matched: MergeSetup['matched']; unmatched: MergeSetup['unmatched'] } {
+function validateMergePolicy<RowType extends Row>(options: MergeOptions<RowType>): { matched: MergeSetup['matched']; unmatched: MergeSetup['unmatched'] } {
   if (!options.keys.length) {throw new DeltaError('INVALID_OPERATION', 'Delta merge requires at least one key column');}
   const matched = options.whenMatched ?? 'update';
   const unmatched = options.whenNotMatched ?? 'insert';
@@ -148,16 +159,25 @@ function normalizeMergeChanges(changes: Row[], setup: MergeSetup): void {
     changes[index] = changed(setup.normalizeOutput(row), _change_type);
   }
 }
-export abstract class DeltaTableWrite<Self extends DeltaTableWrite<Self, RowType>, RowType extends Row = Row> extends DeltaTableRead<Self, RowType> {
-async append(rows: readonly RowType[], options: AppendOptions = {}): Promise<Self> {
+export abstract class DeltaTableWrite<
+  Self extends DeltaTableWrite<Self, RowType, WriteRow>, RowType extends Row = Row, WriteRow extends Row = RowType,
+> extends DeltaTableRead<Self, RowType> {
+  append<const Options extends AppendOptions = { readonly sourceSchema?: never }>(
+    rows: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[], options?: Options,
+  ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
+  async append(rows: readonly Row[], options: AppendOptions = {}): Promise<object> {
     return this._append(rows, options);
   }
 
-async appendColumnar(input: ColumnarAppend, options: AppendOptions = {}): Promise<Self> {
+  appendColumnar<const Options extends AppendOptions = { readonly sourceSchema?: never }>(
+    input: ColumnarAppend<WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>>, options?: Options,
+  ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
+  async appendColumnar(input: ColumnarAppend, options: AppendOptions = {}): Promise<object> {
     if (this._changeData()) {throw new DeltaError('INVALID_OPERATION', 'Columnar append currently supports tables without change data feed');}
     return this._append([], options, input);
   }
 
+/** @internal */
 protected async _append(rows: readonly Row[], options: AppendOptions, columnar?: ColumnarAppend): Promise<Self> {
     const transaction = transactionId(options.transaction);
     const retries = options.retries ?? 4;
@@ -193,18 +213,26 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
         return await table._write('WRITE', incoming, { mode: 'Append' }, options, { ...extra, transaction });
       } catch (error) {
         if (!(error instanceof DeltaCommitConflictError) || attempt >= retries) {throw error;}
-        table = await table.latest();
+        table = await table._refreshForWrite();
       }
     }
   }
 
-async overwrite(rows: readonly RowType[], options: OverwriteOptions = {}): Promise<Self> {
+  overwrite<const Options extends OverwriteOptions<RowType> = { readonly schema?: never }>(
+    rows: readonly WriteInput<NoInfer<Options>, 'schema', WriteRow>[], options?: Options,
+  ): Promise<OverwriteResult<Options, Self>>;
+  async overwrite(rows: readonly Row[], options: OverwriteOptions<RowType> = {}): Promise<object> {
+    return this._overwrite(rows, options);
+  }
+
+/** @internal */
+protected async _overwrite(rows: readonly Row[], options: OverwriteOptions<RowType>): Promise<Self> {
     const { where, dynamicPartitions, schema, partitionBy } = options;
-    if (where && dynamicPartitions || (where || dynamicPartitions) && (schema || partitionBy)) {
+    if (where !== undefined && dynamicPartitions === true || (where !== undefined || dynamicPartitions === true) && schema !== undefined) {
       throw new DeltaError('INVALID_OPERATION', 'Predicate overwrite, dynamic partition overwrite, and schema replacement are separate write modes');
     }
-    if (partitionBy && !schema) {throw new DeltaError('INVALID_OPERATION', 'Changing partition columns requires a replacement schema');}
-    if (where || dynamicPartitions) {return this._overwriteSelected(rows, options);}
+    if (partitionBy !== undefined && schema === undefined) {throw new DeltaError('INVALID_OPERATION', 'Changing partition columns requires a replacement schema');}
+    if (where !== undefined || dynamicPartitions === true) {return this._overwriteSelected(rows, options);}
 
     const expressions = this._checkRewrite();
     if (schema) {
@@ -237,7 +265,14 @@ async overwrite(rows: readonly RowType[], options: OverwriteOptions = {}): Promi
     return this._rewrite('WRITE', materialized, { mode: 'Overwrite' }, options, changes, expressions);
   }
 
-async overwriteColumnar(input: ColumnarAppend, options: WriteOptions = {}): Promise<Self> {
+  overwriteColumnar<const Options extends OverwriteOptions<RowType> = { readonly schema?: never }>(
+    input: ColumnarAppend<WriteInput<NoInfer<Options>, 'schema', WriteRow>>, options?: Options,
+  ): Promise<OverwriteResult<Options, Self>>;
+  async overwriteColumnar(input: ColumnarAppend, options: OverwriteOptions<RowType> = {}): Promise<object> {
+    if (options.where !== undefined || options.dynamicPartitions === true || options.schema !== undefined) {
+      const schema = options.schema ?? this._state.schema;
+      return this._overwrite(rowsFromColumns(input, schema), options);
+    }
     this._checkRewrite();
     if (this._changeData()) {throw new DeltaError('INVALID_OPERATION', 'Columnar overwrite currently supports tables without change data feed');}
     return this._write('WRITE', [], { mode: 'Overwrite' }, options, {
@@ -245,7 +280,8 @@ async overwriteColumnar(input: ColumnarAppend, options: WriteOptions = {}): Prom
     });
   }
 
-protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptions): Promise<Self> {
+/** @internal */
+protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptions<RowType>): Promise<Self> {
     const { schema, protocol, metadata, active } = this._state;
     const expressions = checkWriter(protocol, metadata, schema, false);
     const incoming = Array.from(rows, expressions?.insert ?? rowNormalizer(schema));
@@ -264,25 +300,14 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
         return;
       }
       const positions: number[] = [];
-      const baseRowId = trackingNonNegativeLong(file.baseRowId, 'baseRowId');
-      const defaultCommitVersion = trackingNonNegativeLong(file.defaultRowCommitVersion, 'defaultRowCommitVersion');
+      const defaults = rowTrackingDefaults(file);
       for await (const sourceBatch of readDataBatches(storage, file, [...schema.fields, ...trackingFields],
         metadata.partitionColumns, mapping, undefined, {
           unmappedFields: new Set(trackingFields), onPhysicalRow: (position) => positions.push(position),
         })) {
         for (let index = 0; index < sourceBatch.length; index++) {
           const source = requireDefined(sourceBatch[index]);
-          const position = positions[index];
-          if (position === undefined) {throw new DeltaError('INVALID_METADATA', 'Delta row tracking could not match rows to physical positions');}
-          const rowId = (tracking.id ? trackingNonNegativeLong(own(source, tracking.id.name), 'materialized row ID') : undefined)
-            ?? defaultRowId(baseRowId, position);
-          const rowCommitVersion = (tracking.commitVersion
-            ? trackingNonNegativeLong(own(source, tracking.commitVersion.name), 'materialized row commit version') : undefined)
-            ?? defaultCommitVersion;
-          if (rowId === undefined || rowCommitVersion === undefined) {throw new DeltaError('INVALID_METADATA', `Delta row tracking metadata is missing for ${file.path}`);}
-          const row: Row = { ...source };
-          if (tracking.id) {delete row[tracking.id.name];}
-          if (tracking.commitVersion) {delete row[tracking.commitVersion.name];}
+          const { row, rowId, rowCommitVersion } = materializeTrackedRow(source, positions[index], file, tracking, defaults);
           preserveRowTracking(row, { rowId, rowCommitVersion });
           yield row;
         }
@@ -290,14 +315,17 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
       }
     };
     const where = options.where;
+    const matches = where === undefined
+      ? undefined
+      : bindRowFilter(where, schema, 'overwrite filter', options.timeZone).matches;
 
-    if (where) {
-      if (incoming.some((row) => !where(row))) {throw new DeltaError('INVALID_OPERATION', 'Incoming rows do not satisfy the overwrite predicate');}
+    if (matches) {
+      if (incoming.some((row) => !matches(schemaBackedReadRow<RowType>(row)))) {throw new DeltaError('INVALID_OPERATION', 'Incoming rows do not satisfy the overwrite predicate');}
       for (const file of active.values()) {
         const kept: Row[] = [];
         let matched = false;
         for await (const row of scan(file)) {
-          if (where(row)) {
+          if (matches(schemaBackedReadRow<RowType>(row))) {
             matched = true;
             changes?.push(changed(row, 'delete'));
         } else {kept.push(preserveWriteExpressions(row, expressions));}
@@ -321,27 +349,30 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
     return this._write('WRITE', added, { mode: 'Overwrite' }, options, { remove, changes, writeExpressions: expressions });
   }
 
-async delete(where: RowPredicate | Predicate, options: WriteOptions = {}): Promise<Self> {
+async delete(options: DeleteOptions<RowType>): Promise<Self> {
+    const where = options?.where;
     const expressions = this._checkRewrite();
     if (!where) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta delete predicate');}
-    const plan = await this._collectRewrites(() => null, where, this._state.active.values(), expressions);
-    return plan.remove.length ? this._write('DELETE', plan.rows, {}, options, { ...plan, writeExpressions: expressions }) : this._sameSnapshot();
+    const plan = await this._collectRewrites(() => null, where, this._state.active.values(), expressions, options.timeZone);
+    return this._write('DELETE', [], {}, options, { ...plan, writeExpressions: expressions });
   }
 
-async update(
-    where: RowPredicate | Predicate, values: Readonly<Row> | ((row: Readonly<Row>) => Readonly<Row>), options: WriteOptions = {},
-  ): Promise<Self> {
+async update(options: UpdateOptions<RowType>): Promise<Self> {
+    const where = options?.where;
+    const values = options?.values;
     const expressions = this._checkRewrite();
     if (!where) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta update predicate');}
+    if (values === undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta update values');}
     const normalize = normalizeReplacement(this._state.schema);
     const plan = await this._collectRewrites((row) => {
-      const patch = typeof values === 'function' ? values(row) : values;
+      const patch = typeof values === 'function' ? values(schemaBackedReadRow<RowType>(row)) : values;
       return expressions ? expressions.update(row, patch) : normalize({ ...row, ...patch });
-    }, where, this._state.active.values(), expressions);
-    return plan.remove.length ? this._write('UPDATE', plan.rows, {}, options, { ...plan, writeExpressions: expressions }) : this._sameSnapshot();
+    }, where, this._state.active.values(), expressions, options.timeZone);
+    return this._write('UPDATE', [], {}, options, { ...plan, writeExpressions: expressions });
   }
 
-protected _prepareMerge(source: readonly Row[], options: MergeOptions): MergeSetup {
+/** @internal */
+protected _prepareMerge(source: readonly Row[], options: MergeOptions<RowType>): MergeSetup {
     const { schema, metadata, protocol, active } = this._state;
     const { matched, unmatched } = validateMergePolicy(options);
     const fields = validateMergeFields(schema, options.keys);
@@ -360,22 +391,31 @@ protected _prepareMerge(source: readonly Row[], options: MergeOptions): MergeSet
     };
   }
 
-async merge(source: readonly RowType[], options: MergeOptions): Promise<Self> {
+  merge<const Options extends MergeOptions<RowType>>(
+    source: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[], options: Options,
+  ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
+  async merge(source: readonly Row[], options: MergeOptions<RowType>): Promise<object> {
     const setup = this._prepareMerge(source, options);
     const seen = new Set<unknown>();
     const plan = await this._collectRewrites(mergeTransform(setup, seen), undefined, setup.files, setup.expressions);
-    const inserts = mergeInserts(setup, seen);
-    if (!plan.remove.length) {
-      return inserts.length || setup.nextSchema !== setup.schema
-        ? this._write('MERGE', inserts, {}, options, { ...setup.extra, writeExpressions: setup.expressions })
-        : this._sameSnapshot();
+  const changeData = this._changeData();
+  const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {
+    for await (const event of plan.rewriteEvents) {
+      if (event.type === 'changes' && setup.nextSchema !== setup.schema) {
+        const changes = [...event.rows];
+        normalizeMergeChanges(changes, setup);
+        yield { ...event, rows: changes };
+      } else {yield event;}
     }
-    normalizeMergeChanges(plan.changes, setup);
-    if (this._changeData()) {plan.changes.push(...inserts.map((row) => changed(row, 'insert')));}
-    return this._write('MERGE', [...plan.rows, ...inserts], {}, options, {
-      ...plan, ...setup.extra, writeExpressions: setup.expressions,
-      actions: [...(setup.extra?.actions ?? []), ...plan.actions],
-    });
+    const inserts = mergeInserts(setup, seen);
+    if (inserts.length) {yield { type: 'rows', rows: inserts };}
+    if (changeData && inserts.length) {
+      yield { type: 'changes', rows: inserts.map((row) => changed(row, 'insert')) };
+    }
+  })();
+  return this._write('MERGE', [], {}, options, {
+    ...setup.extra, rewriteEvents, writeExpressions: setup.expressions,
+  });
   }
 
 async optimize(options: WriteOptions & { readonly copyRowGroups?: boolean } = {}): Promise<Self> {
@@ -425,6 +465,7 @@ async optimize(options: WriteOptions & { readonly copyRowGroups?: boolean } = {}
     });
   }
 
+/** @internal */
 protected async *_compactionBatches(
     bins: AddFile[][], copyGroups: boolean, maxRows: number, options: Pick<WriteOptions, 'signal' | 'onProgress'> = {},
   ): AsyncGenerator<CompactionBatch, void, unknown> {
@@ -459,8 +500,7 @@ protected async *_compactionBatches(
           unmappedFields: new Set(trackingFields),
           onPhysicalRow: (position: number) => positions.push(position),
         } : undefined;
-        const baseRowId = tracking ? trackingNonNegativeLong(file.baseRowId, 'baseRowId') : undefined;
-        const defaultCommitVersion = tracking ? trackingNonNegativeLong(file.defaultRowCommitVersion, 'defaultRowCommitVersion') : undefined;
+        const defaults = tracking ? rowTrackingDefaults(file) : undefined;
         const fields = [...schema.fields, ...trackingFields];
         for await (const sourceBatch of readDataBatches(
           this._storage, file, fields, metadata.partitionColumns, mapping, undefined,
@@ -468,22 +508,11 @@ protected async *_compactionBatches(
         )) {
           throwIfAborted(options.signal);
           const batch = sourceBatch.map((source, index) => {
-            const row: Row = { ...source };
-            if (tracking) {
-              const position = positions[index];
-              if (position === undefined) {throw new DeltaError('INVALID_METADATA', 'Delta row tracking could not match rows to physical positions');}
-              const rowId = (tracking.id ? trackingNonNegativeLong(own(source, tracking.id.name), 'materialized row ID') : undefined)
-                ?? defaultRowId(baseRowId, position);
-              const rowCommitVersion = (tracking.commitVersion
-                ? trackingNonNegativeLong(own(source, tracking.commitVersion.name), 'materialized row commit version') : undefined)
-                ?? defaultCommitVersion;
-              if (rowId === undefined || rowCommitVersion === undefined) {
-                throw new DeltaError('INVALID_METADATA', `Delta row tracking metadata is missing for ${file.path}`);
-              }
-              if (tracking.id) {delete row[tracking.id.name];}
-              if (tracking.commitVersion) {delete row[tracking.commitVersion.name];}
-              preserveRowTracking(row, { rowId, rowCommitVersion });
-            }
+            if (!tracking) {return { ...source };}
+            const { row, rowId, rowCommitVersion } = materializeTrackedRow(
+              source, positions[index], file, tracking, requireDefined(defaults),
+            );
+            preserveRowTracking(row, { rowId, rowCommitVersion });
             return row;
           });
           positions.length = 0;

@@ -1,5 +1,5 @@
 import { DeltaError, requireDefined } from './errors.js';
-import { dateToEpochDays, decimalType, decimalUnscaled, normalizeValue, VARIANT_NULL } from './schema.js';
+import { dateToEpochDays, decimalType, decimalUnscaled, isNumberOrBigint, normalizeValue, VARIANT_NULL } from './schema.js';
 import type { DeltaType, Row } from './schema.js';
 import { compareUtf8 } from './byte-order.js';
 import type { Predicate } from './predicate.js';
@@ -8,7 +8,7 @@ export type SqlValue = string | number | bigint | boolean | null | typeof VARIAN
 
 function isSqlValue(value: unknown): value is SqlValue {
   return value === null || value === VARIANT_NULL || typeof value === 'string'
-    || typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean';
+    || isNumberOrBigint(value) || typeof value === 'boolean';
 }
 
 export function sqlValue(value: unknown): SqlValue {
@@ -22,7 +22,7 @@ export function sqlType(type: DeltaType): string {
 }
 
 function sqlInteger(value: SqlValue): number | bigint {
-  if (typeof value !== 'number' && typeof value !== 'bigint') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a SQL integer value');}
+  if (!isNumberOrBigint(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a SQL integer value');}
   return value;
 }
 
@@ -46,6 +46,8 @@ export interface Expression {
   readonly constant?: SqlValue;
   readonly column?: string;
   readonly predicate?: Predicate;
+  readonly pruningPredicate?: Predicate;
+  readonly isNull?: (row: Readonly<Row>) => boolean;
   read(row: Readonly<Row>): SqlValue;
 }
 
@@ -131,7 +133,10 @@ export function coerceValue(value: SqlValue, type: string): SqlValue {
     if (!/^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|infinity|nan)$/i.test(value)) {
       throw new DeltaError('INVALID_ARGUMENT', `Invalid SQL value for ${type}`);
     }
-    value = Number(value);
+    const special = value.toLowerCase();
+    if (special === 'infinity' || special === '+infinity') {value = Infinity;}
+    else if (special === '-infinity') {value = -Infinity;}
+    else {value = Number(value);}
   }
   if (approximate.has(type) && typeof value === 'bigint') {value = asFloat(value);}
   return sqlValue(normalizeValue(value, type, false));
@@ -195,6 +200,15 @@ function comparisonResult(result: number, operator: string): boolean {
   }
 }
 
+function comparisonPredicateValue(value: SqlValue, constantType: string, columnType: string): SqlValue | undefined {
+  if (columnType === 'float' && constantType !== 'float') {return;}
+  if (decimalType(columnType) !== undefined && approximate.has(constantType)) {return;}
+  if (constantType === columnType) {return value;}
+  if (!((numeric(constantType) && numeric(columnType)) || columnType === 'date' && constantType === 'string')) {return;}
+  try {return coerceValue(value, columnType);}
+  catch {return;}
+}
+
 export function bindCompare(left: Expression, right: Expression, operator: string): Expression {
   const compare = comparisonFor(left.type, right.type);
   let column = left.column;
@@ -212,14 +226,7 @@ export function bindCompare(left: Expression, right: Expression, operator: strin
     if (operator === '<=>') {
       if (value === null) {predicate = { op: 'is-null', column };}
     } else if (value !== null) {
-      let predicateValue: SqlValue | undefined;
-      const floatNeedsExactLiteral = columnSide.type === 'float' && constantSide.type !== 'float';
-      if (!floatNeedsExactLiteral && constantSide.type === columnSide.type) {predicateValue = value;}
-      else if (!floatNeedsExactLiteral && ((numeric(constantSide.type) && numeric(columnSide.type))
-        || columnSide.type === 'date' && constantSide.type === 'string')) {
-        try {predicateValue = coerceValue(value, columnSide.type);}
-        catch { /* Values that cannot be represented by the column type stay as row filters. */ }
-      }
+      const predicateValue = comparisonPredicateValue(value, constantSide.type, columnSide.type);
       const operators: Readonly<Record<string, 'eq' | 'neq' | 'lt' | 'lte' | 'gt' | 'gte'>> = {
         '=': 'eq', '==': 'eq', '!=': 'neq', '<>': 'neq', '<': 'lt', '<=': 'lte', '>': 'gt', '>=': 'gte',
       };
@@ -233,12 +240,16 @@ export function bindCompare(left: Expression, right: Expression, operator: strin
       if (comparison && predicateValue !== undefined) {predicate = { op: comparison, column, value: predicateValue };}
     }
   }
-  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), read(row) {
-    const a = left.read(row);
-    const b = right.read(row);
-    if (a === null || b === null) {return operator === '<=>' ? a === b : null;}
-    return comparisonResult(compare(a, b), operator);
-  } };
+  return {
+    type: 'boolean',
+    ...(predicate === undefined ? {} : { predicate, pruningPredicate: predicate }),
+    read(row) {
+      const a = left.read(row);
+      const b = right.read(row);
+      if (a === null || b === null) {return operator === '<=>' ? a === b : null;}
+      return comparisonResult(compare(a, b), operator);
+    },
+  };
 }
 
 export function requireBoolean(expression: Expression): void {
@@ -253,7 +264,18 @@ export function logicMany(expressions: readonly Expression[], and: boolean): Exp
   if (predicates.every((item): item is Predicate => item !== undefined)) {
     predicate = predicates.length === 1 ? predicates[0] : { op: and ? 'and' : 'or', predicates };
   }
-  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), read(row) {
+  const pruningPredicates = expressions.map(({ pruningPredicate, predicate: exactPredicate }) => pruningPredicate ?? exactPredicate);
+  let pruningPredicate: Predicate | undefined;
+  if (and) {
+    const available = pruningPredicates.filter((item): item is Predicate => item !== undefined);
+    if (available.length) {
+      pruningPredicate = available.length === 1 ? available[0] : { op: 'and', predicates: available };
+    }
+  } else if (pruningPredicates.every((item): item is Predicate => item !== undefined)) {
+    pruningPredicate = pruningPredicates.length === 1
+      ? pruningPredicates[0] : { op: 'or', predicates: pruningPredicates };
+  }
+  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), ...(pruningPredicate === undefined ? {} : { pruningPredicate }), read(row) {
     let unknown = false;
     for (const expression of expressions) {
       const value = expression.read(row);
@@ -268,7 +290,7 @@ export function negate(expression: Expression): Expression {
   requireBoolean(expression);
   let predicate: Predicate | undefined;
   if (expression.predicate !== undefined) {predicate = { op: 'not', predicate: expression.predicate };}
-  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), read(row) {
+  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate, pruningPredicate: predicate }), read(row) {
     const value = expression.read(row);
     return value === null ? null : !value;
   } };
@@ -281,15 +303,26 @@ export function inList(left: Expression, values: readonly Expression[]): Express
   const comparisons = constantsOnly ? [] : values.map((value) => comparisonFor(left.type, value.type));
   const containsNull = constants.some((value) => value === null);
   const presentConstants = constants.filter((value) => value !== undefined);
-  const normalizedConstants = presentConstants.map((value) => coerceValue(value, left.type));
+  const normalizedConstants = constantsOnly ? presentConstants.map((value) => coerceValue(value, left.type)) : [];
   const members = constantsOnly
     ? new Set(normalizedConstants.filter((value) => value !== null))
     : undefined;
+  let pruningValues: SqlValue[] | undefined;
+  if (left.column !== undefined) {
+    const converted = values.map((expression) => {
+      if (!Object.hasOwn(expression, 'constant')) {return;}
+      const value = sqlValue(expression.constant);
+      return value === null ? null : comparisonPredicateValue(value, expression.type, left.type);
+    });
+    if (converted.every((value): value is SqlValue => value !== undefined)) {pruningValues = converted;}
+  }
   let predicate: Predicate | undefined;
   if (left.column !== undefined && constantsOnly) {
     predicate = { op: 'in', column: left.column, values: normalizedConstants };
   }
-  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), read(row) {
+  const pruningPredicate: Predicate | undefined = left.column !== undefined && pruningValues !== undefined
+    ? { op: 'in', column: left.column, values: pruningValues } : undefined;
+  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), ...(pruningPredicate === undefined ? {} : { pruningPredicate }), read(row) {
     const candidate = left.read(row);
     if (candidate === null) {return null;}
     if (members?.has(candidate)) {return true;}

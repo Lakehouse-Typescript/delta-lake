@@ -11,7 +11,7 @@ import { materializePartitionColumnsFeatureProperty } from './properties.js';
 import { json, protocolWithFeatures, readSchema } from './protocol.js';
 import type { Metadata, Protocol } from './protocol.js';
 import { containsType, isRecord, validateSchema } from './schema.js';
-import type { DeltaSchema } from './schema.js';
+import type { DeltaSchema, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 import { checkChangeColumns, assignMapping, captureColumnarInput, commitPlan } from './writer.js';
 import type { CreateOptions, TableLocation } from './table.js';
@@ -158,8 +158,8 @@ function createMetadata(
   };
 }
 
-export async function createTable(
-  location: TableLocation, initialSchema: DeltaSchema, options: CreateOptions,
+export async function createTable<RowType extends Row = Row>(
+  location: TableLocation, initialSchema: DeltaSchema, options: CreateOptions<RowType>,
 ): Promise<{ storage: DeltaStorage; state: SnapshotState }> {
   validateSchema(initialSchema);
   if (options.rows !== undefined && options.columnar !== undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors');}

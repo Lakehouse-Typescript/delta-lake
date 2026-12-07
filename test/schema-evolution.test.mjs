@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, openTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
 const struct = (...fields) => ({ type: 'struct', fields });
 const id = field('id', 'integer', false);
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-schema-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-schema-');
 
 test('retries concurrent append schema changes and assigns mapped fields once', async (t) => {
   const path = await directory(t);

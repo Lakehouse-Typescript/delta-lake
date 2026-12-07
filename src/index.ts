@@ -1,19 +1,20 @@
 export { DeltaTable } from './table.js';
 export type {
-  AppendOptions, ChangeRow, ChangeType, CreateOptions, MergeOptions, OpenOptions, OverwriteOptions, ReadOptions, RowPredicate,
-  RowTrackingMetadata, RowWithTracking, TableLocation, WriteOptions,
+  AppendOptions, ChangeRow, ChangeType, CreateOptions, DeleteOptions, FilterOptions, HistoryOptions, MergeOptions, OpenOptions, OverwriteOptions,
+  ReadOptions, ReplaceSchemaOptions, RowPredicate, RowTrackingMetadata, RowWithTracking, SnapshotOptions, SnapshotSchemaOptions,
+  TableLocation, UpdateOptions, WriteOptions,
 } from './table.js';
 export type { ColumnarReadResult } from './table-read.js';
 export type { CheckpointOptions } from './checkpoint-write.js';
 export type { VacuumOptions } from './maintenance.js';
 export type { PropertyChanges } from './properties.js';
-export type { Predicate } from './predicate.js';
+export type { Predicate, RowFilter } from './predicate.js';
 export { FileStorage } from './fs-storage.js';
 export type { FileStorageOptions } from './fs-storage.js';
 export { HttpStorage } from './http-storage.js';
 export type { HttpHeaders, HttpStorageLister, HttpStorageOptions } from './http-storage.js';
 export { R2BindingStorage } from './r2-binding-storage.js';
-export type { R2BindingObject, R2BindingObjectMetadata, R2BindingStorageOptions } from './r2-binding-storage.js';
+export type { R2BindingObject, R2BindingObjectMetadata, R2BindingStorageOptions, R2BucketBinding } from './r2-binding-storage.js';
 export { UnityCatalogClient } from './unity-catalog.js';
 export type {
   UnityCatalogClientOptions, UnityCatalogCredentials, UnityCatalogOpenOptions, UnityCatalogOperation,
@@ -25,7 +26,7 @@ export type { DeltaArray, DeltaField, DeltaMap, DeltaSchema, DeltaType, Row } fr
 export { variantScalarValue } from './variant.js';
 export type { VariantScalar, VariantScalarInput } from './variant.js';
 export { inferSchema, s } from './schema-builder.js';
-export type { DeltaRow, TypedDeltaSchema } from './schema-builder.js';
+export type { DeltaRow, DeltaWriteRow, TypedDeltaSchema } from './schema-builder.js';
 export type { ColumnPath } from './schema-evolution.js';
 export type { ProgressCallback, ProgressOperation, ProgressUpdate } from './progress.js';
 export type { ColumnarAppend } from './writer.js';

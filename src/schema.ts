@@ -1,5 +1,8 @@
 import { DeltaError, requireDefined } from './errors.js';
-import { isVariantScalarValue } from './variant.js';
+import { isPlainRecord as isRecord } from './plain-record.js';
+import { isPreservedVariantValue, isVariantScalarValue } from './variant.js';
+import type { PreservedVariantValue, VariantScalar } from './variant.js';
+export { isRecord };
 export type Row = Record<string, unknown>;
 
 export interface DeltaField {
@@ -35,10 +38,14 @@ export const VARIANT_NULL = Symbol('Delta Variant null');
 const minVariantLong = -(1n << 63n);
 const maxVariantLong = (1n << 63n) - 1n;
 
+function isNormalizedVariantValue(value: unknown): value is PreservedVariantValue | VariantScalar {
+  return isPreservedVariantValue(value) || isVariantScalarValue(value);
+}
+
 function normalizeVariant(value: unknown, ancestors = new Set<object>()): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {return value;}
   if (typeof value === 'number') {return value;}
-  if (isVariantScalarValue(value)) {return value;}
+  if (isNormalizedVariantValue(value)) {return value;}
   if (typeof value === 'bigint') {
     if (value < minVariantLong || value > maxVariantLong) {throw new DeltaError('INVALID_ARGUMENT', 'Delta Variant integer is outside the signed 64-bit range');}
     return value;
@@ -80,12 +87,6 @@ function normalizeVariant(value: unknown, ancestors = new Set<object>()): unknow
   } finally {
     ancestors.delete(value);
   }
-}
-
-export function isRecord(value: unknown): value is Row {
-  if (typeof value !== 'object' || value === null) {return false;}
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function isSchemaRecord(value: unknown): value is Row {
@@ -150,20 +151,65 @@ function validateType(type: unknown): void {
 }
 
 export function containsType(type: DeltaType, primitive: string): boolean {
-  if (typeof type === 'string') {return type === primitive;}
-  if (type.type === 'array') {return containsType(type.elementType, primitive);}
-  if (type.type === 'map') {return containsType(type.keyType, primitive) || containsType(type.valueType, primitive);}
-  return type.fields.some((field) => containsType(field.type, primitive));
+  return someDeltaType(type, (candidate) => candidate === primitive);
+}
+
+export function someDeltaType(
+  type: DeltaType, predicate: (type: DeltaType, field?: DeltaField) => boolean, field?: DeltaField,
+): boolean {
+  if (predicate(type, field)) {return true;}
+  if (typeof type === 'string') {return false;}
+  if (type.type === 'array') {return someDeltaType(type.elementType, predicate);}
+  if (type.type === 'map') {
+    return someDeltaType(type.keyType, predicate) || someDeltaType(type.valueType, predicate);
+  }
+  return type.fields.some((child) => someDeltaType(child.type, predicate, child));
+}
+
+export function visitSchemaFields(
+  type: DeltaType,
+  visit: (field: DeltaField, parentPath: readonly string[]) => void,
+  path: readonly string[] = [],
+): void {
+  if (typeof type === 'string') {return;}
+  if (type.type === 'array') {visitSchemaFields(type.elementType, visit, [...path, 'element']); return;}
+  if (type.type === 'map') {
+    visitSchemaFields(type.keyType, visit, [...path, 'key']);
+    visitSchemaFields(type.valueType, visit, [...path, 'value']);
+    return;
+  }
+  for (const field of type.fields) {
+    visit(field, path);
+    if (typeof field.type !== 'string') {visitSchemaFields(field.type, visit, [...path, field.name]);}
+  }
 }
 
 export const minLong = -0x8000_0000_0000_0000n;
 export const maxLong = 0x7fff_ffff_ffff_ffffn;
+
+export function signedLongValue(value: unknown): bigint | undefined {
+  if (!isNumberOrBigint(value) || typeof value === 'number' && !Number.isSafeInteger(value)) {return;}
+  const integer = BigInt(value);
+  return integer < minLong || integer > maxLong ? undefined : integer;
+}
 const minDateDays = -0x8000_0000;
 const maxDateDays = 0x7fff_ffff;
 const microsPerSecond = 1_000_000n;
 const microsPerMinute = 60n * microsPerSecond;
 const microsPerHour = 60n * microsPerMinute;
 const microsPerDay = 24n * microsPerHour;
+
+function wellFormedUtf16(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next < 0xdc00 || next > 0xdfff || Number.isNaN(next)) {return false;}
+      index++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {return false;}
+  }
+  return true;
+}
 
 function daysFromCivil(year: number, month: number, day: number): number {
   const adjustedYear = year - (month <= 2 ? 1 : 0);
@@ -291,12 +337,49 @@ export function dateFromTimestampMicros(value: bigint): string {
   return dateFromEpochDays(Number(floorDiv(value, microsPerDay)));
 }
 
+const timestampDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function timestampDateFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = timestampDateFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US-u-ca-iso8601', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit', era: 'short',
+    });
+    timestampDateFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
+export function validateTimeZone(timeZone: string): void {
+  try {timestampDateFormatter(timeZone);} catch (cause) {
+    throw new DeltaError('INVALID_ARGUMENT', `Invalid SQL time zone: ${String(timeZone)}`, { cause });
+  }
+}
+
+export function dateFromTimestampMicrosInTimeZone(value: bigint, timeZone: string): string {
+  if (timeZone === 'UTC' || timeZone === 'Etc/UTC' || timeZone === 'GMT') {return dateFromTimestampMicros(value);}
+  const milliseconds = floorDiv(value, 1000n);
+  const instant = new Date(Number(milliseconds));
+  if (!Number.isFinite(instant.getTime())) {throw new DeltaError('INVALID_ARGUMENT', 'Timestamp is outside the supported time-zone conversion range');}
+  const parts = timestampDateFormatter(timeZone).formatToParts(instant);
+  const part = (name: Intl.DateTimeFormatPartTypes) => parts.find(({ type }) => type === name)?.value;
+  const displayedYear = Number(part('year'));
+  const year = part('era') === 'BC' ? 1 - displayedYear : displayedYear;
+  const month = part('month');
+  const day = part('day');
+  if (!Number.isSafeInteger(displayedYear) || !month || !day) {
+    throw new DeltaError('INVALID_ARGUMENT', 'Timestamp could not be converted to a date in the requested time zone');
+  }
+  const date = `${formatYear(year)}-${month}-${day}`;
+  return dateFromEpochDays(dateToEpochDays(date));
+}
+
 function long(value: unknown): bigint {
-  if (typeof value !== 'bigint' && (typeof value !== 'number' || !Number.isSafeInteger(value))) {
+  if (!isNumberOrBigint(value) || typeof value === 'number' && !Number.isSafeInteger(value)) {
     throw new DeltaError('INVALID_ARGUMENT', 'Expected a bigint or a safe integer');
   }
-  const integer = BigInt(value);
-  if (integer < minLong || integer > maxLong) {throw new DeltaError('INVALID_ARGUMENT', 'Delta long is outside the signed 64-bit range');}
+  const integer = signedLongValue(value);
+  if (integer === undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Delta long is outside the signed 64-bit range');}
   return integer;
 }
 
@@ -398,6 +481,10 @@ export function checkRow(value: unknown, names: ReadonlySet<string>): asserts va
   for (const key of Object.keys(value)) {if (!names.has(key)) {throw new DeltaError('INVALID_ARGUMENT', `Unknown Delta column: ${key}`);}}
 }
 
+export function isNumberOrBigint(value: unknown): value is number | bigint {
+  return typeof value === 'number' || typeof value === 'bigint';
+}
+
 export function normalizeField(row: Row, { name, type, nullable }: DeltaField, keepSafeInteger = false): unknown {
   try {
     const value = Object.hasOwn(row, name) ? row[name] : undefined;
@@ -427,6 +514,10 @@ export function parsePartition(value: string | null, field: DeltaField): unknown
   if (value === '' || value === null) {return null;}
   const type = field.type;
   if (typeof type !== 'string') {return badValue('partition');}
+  if (type === 'binary') {
+    if (!wellFormedUtf16(value)) {return badValue(type);}
+    return new TextEncoder().encode(value);
+  }
   switch (type) {
     case 'byte': case 'short': case 'integer': case 'long':
       if (!/^[+-]?\d+$/.test(value)) {return badValue(type);}
@@ -438,7 +529,6 @@ export function parsePartition(value: string | null, field: DeltaField): unknown
       if (value === 'true') {return true;}
       if (value === 'false') {return false;}
       return badValue(type);
-    case 'binary': return Uint8Array.from(value, (char) => char.charCodeAt(0));
     default: return normalizeValue(value, type, false);
   }
 }
@@ -452,9 +542,9 @@ export function serializePartition(value: unknown, field: DeltaField): string | 
   }
   if (field.type === 'binary') {
     if (!(value instanceof Uint8Array)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected bytes for a Delta binary partition');}
-    const bytes = value;
-    if (bytes.length === 0) {throw new DeltaError('INVALID_ARGUMENT', 'An empty binary partition value cannot be represented in the Delta log');}
-    return Array.from(bytes, (byte) => String.fromCharCode(byte)).join('');
+    if (value.byteLength === 0) {return null;}
+    try {return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(value);}
+    catch (error) {throw new DeltaError('INVALID_ARGUMENT', 'A Delta binary partition must contain valid UTF-8', { cause: error });}
   }
   if (field.type === 'variant') {throw new DeltaError('INVALID_ARGUMENT', 'Delta Variant columns cannot be partition columns');}
   if (field.type === 'string' && value === '') {throw new DeltaError('INVALID_ARGUMENT', 'Delta cannot distinguish an empty partition value from null');}

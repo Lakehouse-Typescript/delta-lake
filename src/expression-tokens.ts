@@ -5,6 +5,10 @@ export interface Token {
   readonly text: string;
 }
 
+const stringEscapeReplacements: Readonly<Record<string, string>> = {
+  '0': '\0', b: '\b', n: '\n', r: '\r', t: '\t', Z: '\u001a',
+};
+
 function stringLiteral(sql: string, start: number): { value: string; end: number } {
   let cursor = start + 1;
   let value = '';
@@ -45,21 +49,18 @@ function stringLiteral(sql: string, start: number): { value: string; end: number
       value += String.fromCharCode(codePoint);
       continue;
     }
-    const replacements: Readonly<Record<string, string>> = {
-      '0': '\0', b: '\b', n: '\n', r: '\r', t: '\t', Z: '\u001a',
-    };
     if (escaped === '%' || escaped === '_') {value += `\\${escaped}`;}
-    else {value += replacements[escaped] ?? escaped;}
+    else {value += stringEscapeReplacements[escaped] ?? escaped;}
   }
   throw new SyntaxError(`Unsupported SQL syntax at offset ${start}`);
 }
 
 export function tokens(sql: string): Token[] {
   const result: Token[] = [];
-  const pattern = /\s*(?:(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?(?:[lLfFdD]|[bB][dD])?|\.\d+)|([A-Za-z_][A-Za-z_\d]*)|('[^'\\]*')|(`(?:[^`]|\x60\x60)*`)|(<=>|<>|<=|>=|!=|==|[<>=(),.+*%-]))/gy;
+  const pattern = /\s*(?:(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?(?:[lLfFdD]|[bB][dD])?|\.\d+)|([A-Za-z_][A-Za-z_\d]*)|(`(?:[^`]|\x60\x60)*`)|(<=>|<>|<=|>=|!=|==|[<>=(),.+*%-]))/gy;
   for (let end = 0; end < sql.length;) {
-    const leading = /^\s*/.exec(sql.slice(end))?.[0] ?? '';
-    const start = end + leading.length;
+    const remaining = sql.slice(end);
+    const start = end + remaining.length - remaining.trimStart().length;
     if (sql[start] === "'") {
       const parsed = stringLiteral(sql, start);
       result.push({ kind: 'string', text: parsed.value });
@@ -75,11 +76,10 @@ export function tokens(sql: string): Token[] {
     end = pattern.lastIndex;
     if (match[1] !== undefined) {result.push({ kind: 'number', text: match[1] });}
     else if (match[2] !== undefined) {result.push({ kind: 'word', text: match[2] });}
-    else if (match[3] !== undefined) {result.push({ kind: 'string', text: match[3].slice(1, -1) });}
-    else if (match[4] !== undefined) {result.push({ kind: 'name', text: match[4].slice(1, -1).replace(/``/g, '`') });}
+    else if (match[3] !== undefined) {result.push({ kind: 'name', text: match[3].slice(1, -1).replace(/``/g, '`') });}
     else {
-      if (match[5] === '-' && sql[end] === '-') {throw new SyntaxError('Unsupported SQL comment');}
-      result.push({ kind: 'symbol', text: requireDefined(match[5]) });
+      if (match[4] === '-' && sql[end] === '-') {throw new SyntaxError('Unsupported SQL comment');}
+      result.push({ kind: 'symbol', text: requireDefined(match[4]) });
     }
   }
   return result;

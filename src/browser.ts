@@ -1,65 +1,44 @@
-import { DeltaError, requireDefined } from './errors.js';
-import { listLog, loadLatestSnapshot, loadSnapshot, versionAtTimestamp } from './log.js';
-import type { SnapshotState } from './log.js';
+import { DeltaError } from './errors.js';
+import { loadLatestSnapshot, loadOpenSnapshot } from './log.js';
+import type { SnapshotOptions, SnapshotState } from './log.js';
 import { readDataBatches } from './parquet-batch-read.js';
-import { bindPredicate } from './predicate.js';
-import type { Predicate } from './predicate.js';
-import { compile } from './expression-parser.js';
-import { columnMapping, UnsupportedDeltaFeatureError, versionNumber } from './protocol.js';
+import { requireColumns } from './column-projection.js';
+import { prepareRowFilterScan } from './row-filter.js';
+import type { RowScanFilter } from './row-filter.js';
+import type { RowPredicate } from './predicate.js';
+import { columnMapping } from './protocol.js';
 import type { AddFile } from './protocol.js';
 import type { DeltaStorage } from './storage.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
+import type { DeltaRow } from './schema-builder.js';
+import { assertSnapshotSchema } from './schema-compatibility.js';
 import { throwIfAborted } from './progress.js';
-import type { ProgressCallback } from './progress.js';
+import { schemaBackedReadRow } from './read-row.js';
+import type { ReadColumnName, ReadOptionsBase } from './read-options.js';
 
-export interface BrowserOpenOptions {
-  readonly version?: number | bigint;
-  readonly timestamp?: Date | number | string;
+export interface BrowserOpenOptions<Schema extends DeltaSchema = DeltaSchema> extends SnapshotOptions {
+  readonly schema?: Schema;
 }
 
-export type BrowserRowPredicate = (row: Readonly<Row>) => boolean;
+export type BrowserRowPredicate<RowType extends Row = Row> = RowPredicate<RowType>;
 
-export interface BrowserReadOptions {
-  readonly columns?: readonly string[];
-  readonly where?: BrowserRowPredicate | Predicate | string;
-  readonly limit?: number;
-  readonly signal?: AbortSignal;
-  readonly onProgress?: ProgressCallback;
-}
-
-type Bound = ReturnType<typeof bindPredicate>;
+export interface BrowserReadOptions<
+  RowType extends Row = Row,
+  Columns extends readonly ReadColumnName<RowType>[] = readonly ReadColumnName<RowType>[],
+> extends ReadOptionsBase<RowType, Columns> {}
 
 interface ScanFile {
   readonly file: AddFile;
   readonly fields: readonly DeltaField[];
-  readonly filter: {
-    readonly projection: Set<DeltaField>;
-    readonly nullOnly: Set<DeltaField>;
-    readonly nullColumn: string | undefined;
-    readonly bindColumns: Bound['bindColumns'];
-  } | undefined;
+  readonly filter: RowScanFilter | undefined;
 }
 
-interface BrowserScanContext {
+interface BrowserScanContext<RowType extends Row = Row> {
   readonly files: readonly ScanFile[];
   readonly projected: readonly DeltaField[];
-  readonly callback: BrowserRowPredicate | undefined;
+  readonly callback: BrowserRowPredicate<RowType> | undefined;
   readonly mapping: ReturnType<typeof columnMapping>;
   readonly metadata: SnapshotState['metadata'];
-}
-
-function schemaBackedBrowserRow<RowType extends Row>(row: Row): RowType {
-  return row as RowType;
-}
-
-function columns(schema: DeltaSchema, names: readonly string[] | undefined): readonly DeltaField[] {
-  if (names === undefined) {return schema.fields;}
-  if (new Set(names).size !== names.length) {throw new DeltaError('INVALID_OPERATION', 'Delta column projection contains duplicates');}
-  return names.map((name) => {
-    const field = schema.fields.find((candidate) => candidate.name === name);
-    if (!field) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${name}`);}
-    return field;
-  });
 }
 
 function project(row: Row, fields: readonly DeltaField[]): Row {
@@ -70,38 +49,25 @@ function project(row: Row, fields: readonly DeltaField[]): Row {
   return result;
 }
 
-function prepareScan(state: SnapshotState, options: BrowserReadOptions): BrowserScanContext {
+function prepareScan<RowType extends Row>(state: SnapshotState, options: BrowserReadOptions<RowType>): BrowserScanContext<RowType> {
   const { schema, metadata, protocol } = state;
-  const projected = columns(schema, options.columns);
-  let callback: BrowserRowPredicate | undefined = typeof options.where === 'function' ? options.where : undefined;
-  if (typeof options.where === 'string') {
-    const { expression } = compile(options.where, schema, 'read filter');
-    if (expression.type !== 'boolean' && expression.type !== 'null') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Boolean SQL filter');}
-    callback = (row) => expression.read(row) === true;
-  }
-  const bound = options.where && typeof options.where === 'object' ? bindPredicate(options.where, schema) : undefined;
-  let filtered = projected;
-  if (callback) {filtered = schema.fields;}
-  else if (bound) {filtered = [...new Set([...projected, ...bound.fields])];}
-  const filter = bound ? {
-    projection: new Set(projected),
-    nullOnly: new Set([...bound.fields].filter((field) => !bound.valueFields.has(field) && !projected.includes(field))),
-    nullColumn: typeof options.where === 'object' && options.where?.op === 'is-null' ? options.where.column : undefined,
-    bindColumns: bound.bindColumns,
-  } : undefined;
+  const projected = requireColumns(schema, options.columns);
+  const { callback, bound, filteredFields, filter } = prepareRowFilterScan(
+    options.where, schema, projected, 'read filter', options.timeZone,
+  );
   const partitions = new Set(metadata.partitionColumns);
   const mapping = columnMapping(protocol, metadata);
   const files: ScanFile[] = [];
   for (const file of state.active.values()) {
     const match = bound ? bound.forFile(file, partitions, mapping) : true;
     if (match === false) {continue;}
-    files.push({ file, fields: callback || match === undefined ? filtered : projected, filter: match === undefined ? filter : undefined });
+    files.push({ file, fields: callback || match === undefined ? filteredFields : projected, filter: match === undefined ? filter : undefined });
   }
   return { files, projected, callback, mapping, metadata };
 }
 
 async function* readRows<RowType extends Row>(
-  storage: DeltaStorage, context: BrowserScanContext, options: BrowserReadOptions,
+  storage: DeltaStorage, context: BrowserScanContext<RowType>, options: BrowserReadOptions<RowType>,
 ): AsyncGenerator<RowType, void, unknown> {
   const total = context.files.length;
   let filesProcessed = 0;
@@ -116,11 +82,11 @@ async function* readRows<RowType extends Row>(
       throwIfAborted(options.signal);
       rowsProcessed += batch.length;
       for (const row of batch) {
-        if (context.callback && !context.callback(row)) {continue;}
+        if (context.callback && !context.callback(schemaBackedReadRow<RowType>(row))) {continue;}
         const output = context.callback && options.columns ? project(row, context.projected) : row;
         remaining--;
         options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
-        yield schemaBackedBrowserRow<RowType>(output);
+        yield schemaBackedReadRow<RowType>(output);
         if (remaining === 0) {return;}
       }
       options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
@@ -128,20 +94,6 @@ async function* readRows<RowType extends Row>(
     filesProcessed++;
     options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
   }
-}
-
-async function openSnapshot(storage: DeltaStorage, options: BrowserOpenOptions): Promise<SnapshotState> {
-  const { version, timestamp } = options;
-  if (version !== undefined && timestamp !== undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either a version or a timestamp');}
-  if (version === undefined && timestamp === undefined) {return loadLatestSnapshot(storage);}
-  const index = await listLog(storage);
-  if (timestamp === undefined) {return loadSnapshot(storage, index, versionNumber(requireDefined(version)));}
-  const latest = await loadSnapshot(storage, index).catch((error: unknown) => {
-    if (!(error instanceof UnsupportedDeltaFeatureError)) {throw error;}
-    return undefined;
-  });
-  const target = await versionAtTimestamp(storage, index, timestamp, latest);
-  return target === latest?.version ? requireDefined(latest) : loadSnapshot(storage, index, target);
 }
 
 export class BrowserDeltaTable<RowType extends Row = Row> {
@@ -153,8 +105,17 @@ export class BrowserDeltaTable<RowType extends Row = Row> {
     this.#state = state;
   }
 
-  static async open(storage: DeltaStorage, options: BrowserOpenOptions = {}): Promise<BrowserDeltaTable> {
-    return new BrowserDeltaTable(storage, await openSnapshot(storage, options));
+  static open<const Schema extends DeltaSchema>(
+    storage: DeltaStorage, options: BrowserOpenOptions<Schema> & { readonly schema: Schema },
+  ): Promise<BrowserDeltaTable<DeltaRow<Schema>>>;
+  static open<RowType extends Row = Row>(
+    storage: DeltaStorage, options?: BrowserOpenOptions & { readonly schema?: undefined },
+  ): Promise<BrowserDeltaTable<RowType>>;
+  static open(storage: DeltaStorage, options: BrowserOpenOptions): Promise<BrowserDeltaTable>;
+  static async open(storage: DeltaStorage, options: BrowserOpenOptions = {}): Promise<object> {
+    const state = await loadOpenSnapshot(storage, options);
+    if (options.schema !== undefined) {assertSnapshotSchema(state.schema, options.schema);}
+    return new BrowserDeltaTable(storage, state);
   }
 
   get version(): bigint {return this.#state.version;}
@@ -163,11 +124,21 @@ export class BrowserDeltaTable<RowType extends Row = Row> {
 
   files(): readonly AddFile[] {return structuredClone([...this.#state.active.values()]);}
 
-  async latest(): Promise<BrowserDeltaTable<RowType>> {
-    return new BrowserDeltaTable(this.#storage, await loadLatestSnapshot(this.#storage));
+  latest<const Schema extends DeltaSchema>(options: { readonly schema: Schema }): Promise<BrowserDeltaTable<DeltaRow<Schema>>>;
+  latest(options?: Pick<BrowserOpenOptions, 'schema'>): Promise<BrowserDeltaTable>;
+  async latest({ schema }: Pick<BrowserOpenOptions, 'schema'> = {}): Promise<object> {
+    const state = await loadLatestSnapshot(this.#storage, this.#state);
+    if (schema !== undefined) {assertSnapshotSchema(state.schema, schema);}
+    return new BrowserDeltaTable(this.#storage, state);
   }
 
-  async *scan(options: BrowserReadOptions = {}): AsyncGenerator<RowType, void, unknown> {
+  scan<const Columns extends readonly ReadColumnName<RowType>[]>(
+    options: BrowserReadOptions<RowType, Columns> & { readonly columns: Columns },
+  ): AsyncGenerator<Pick<RowType, Columns[number]>, void, unknown>;
+
+  scan(options?: BrowserReadOptions<RowType>): AsyncGenerator<RowType, void, unknown>;
+
+  async *scan(options: BrowserReadOptions<RowType> = {}): AsyncGenerator<object, void, unknown> {
     throwIfAborted(options.signal);
     if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
       throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta row limit');
@@ -176,18 +147,20 @@ export class BrowserDeltaTable<RowType extends Row = Row> {
     yield* readRows<RowType>(this.#storage, prepareScan(this.#state, options), options);
   }
 
-  async read(options: BrowserReadOptions = {}): Promise<RowType[]> {
+  read<const Columns extends readonly ReadColumnName<RowType>[]>(
+    options: BrowserReadOptions<RowType, Columns> & { readonly columns: Columns },
+  ): Promise<Array<Pick<RowType, Columns[number]>>>;
+
+  read(options?: BrowserReadOptions<RowType>): Promise<RowType[]>;
+
+  async read(options: BrowserReadOptions<RowType> = {}): Promise<object[]> {
     const rows: RowType[] = [];
     for await (const row of this.scan(options)) {rows.push(row);}
     return rows;
   }
 }
 
-export async function openBrowserTable(storage: DeltaStorage, options: BrowserOpenOptions = {}): Promise<BrowserDeltaTable> {
-  return BrowserDeltaTable.open(storage, options);
-}
-
-export const openTable = openBrowserTable;
+export const openTable = BrowserDeltaTable.open;
 
 export { HttpStorage } from './http-storage.js';
 export type { HttpHeaders, HttpStorageLister, HttpStorageOptions } from './http-storage.js';
@@ -197,4 +170,4 @@ export { s, inferSchema } from './schema-builder.js';
 export type { DeltaRow, TypedDeltaSchema } from './schema-builder.js';
 export type { DeltaStorage, StorageEntry, StorageFile, ByteRange } from './storage.js';
 export type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
-export type { Predicate } from './predicate.js';
+export type { Predicate, RowFilter } from './predicate.js';

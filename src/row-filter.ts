@@ -1,0 +1,117 @@
+import { DeltaError } from './errors.js';
+import { compile } from './expression-parser.js';
+import type { Expression } from './expression-operators.js';
+import { bindPredicate } from './predicate.js';
+import type { Predicate, RowFilter, RowPredicate } from './predicate.js';
+import type { DeltaField, DeltaSchema, Row } from './schema.js';
+
+type BoundPredicate = ReturnType<typeof bindPredicate>;
+
+export interface RowFilterBinding<RowType extends Row = Row> {
+  readonly bound: BoundPredicate | undefined;
+  readonly callback: RowPredicate<RowType> | undefined;
+  readonly matches: RowPredicate<RowType> | undefined;
+  readonly references: ReadonlySet<string> | undefined;
+}
+
+/** @internal */
+export interface RowScanFilter {
+  readonly projection: Set<DeltaField>;
+  readonly nullOnly: Set<DeltaField>;
+  readonly nullColumn: string | undefined;
+  readonly bindColumns: BoundPredicate['bindColumns'];
+}
+
+/** @internal */
+export interface RowFilterScanPlan<RowType extends Row = Row> {
+  readonly callback: RowPredicate<RowType> | undefined;
+  readonly bound: BoundPredicate | undefined;
+  readonly filteredFields: readonly DeltaField[];
+  readonly filter: RowScanFilter | undefined;
+}
+
+export function bindRowFilter<RowType extends Row = Row>(
+  filter: RowFilter<RowType> | undefined,
+  schema: DeltaSchema,
+  context: string,
+  timeZone = 'UTC',
+): RowFilterBinding<RowType> {
+  if (filter === undefined) {
+    return { bound: undefined, callback: undefined, matches: undefined, references: undefined };
+  }
+  if (typeof filter === 'function') {
+    return { bound: undefined, callback: filter, matches: filter, references: undefined };
+  }
+
+  let predicate: Predicate | undefined;
+  let expression: Expression | undefined;
+  let callback: RowPredicate<RowType> | undefined;
+  let references: ReadonlySet<string> | undefined;
+  if (typeof filter === 'string') {
+    const compiled = compile(filter, schema, context, timeZone);
+    expression = compiled.expression;
+    if (expression.type !== 'boolean' && expression.type !== 'null') {
+      throw new DeltaError('INVALID_ARGUMENT', 'Expected a Boolean SQL filter');
+    }
+    references = compiled.references;
+    predicate = compiled.pruningPredicate;
+    if (!compiled.predicate) {
+      callback = sqlCallback(expression);
+    }
+  } else {
+    predicate = filter;
+  }
+
+  let bound: BoundPredicate | undefined;
+  if (predicate) {
+    try {
+      bound = bindPredicate(predicate, schema);
+    } catch (error) {
+      if (typeof filter !== 'string') {throw error;}
+      callback ??= sqlCallback(requireExpression(expression));
+    }
+  }
+  if (typeof filter === 'string' && !bound && !callback) {
+    callback = sqlCallback(requireExpression(expression));
+  }
+
+  const matches: RowPredicate<RowType> = callback ?? (row => bound?.evaluate((field) => row[field.name]) === true);
+  return { bound, callback, matches, references };
+}
+
+/** @internal */
+export function prepareRowFilterScan<RowType extends Row = Row>(
+  where: RowFilter<RowType> | undefined,
+  schema: DeltaSchema,
+  projectedFields: readonly DeltaField[],
+  context: string,
+  timeZone = 'UTC',
+): RowFilterScanPlan<RowType> {
+  const { callback, bound, references } = bindRowFilter(where, schema, context, timeZone);
+  let filteredFields: readonly DeltaField[];
+  if (callback) {
+    filteredFields = references
+      ? [...new Set([...projectedFields, ...schema.fields.filter(({ name }) => references.has(name))])]
+      : schema.fields;
+  } else if (bound) {
+    filteredFields = [...new Set([...projectedFields, ...bound.fields])];
+  } else {
+    filteredFields = projectedFields;
+  }
+  const filter = bound ? {
+    projection: new Set(projectedFields),
+    nullOnly: new Set([...bound.fields].filter((field) => !bound.valueFields.has(field) && !projectedFields.includes(field))),
+    nullColumn: typeof where === 'object' && where?.op === 'is-null' ? where.column : undefined,
+    bindColumns: bound.bindColumns,
+  } : undefined;
+  return { callback, bound, filteredFields, filter };
+}
+
+function requireExpression(expression: Expression | undefined): Expression {
+  if (!expression) {throw new DeltaError('INVALID_OPERATION', 'A compiled SQL filter expression is missing');}
+  return expression;
+}
+
+function sqlCallback<RowType extends Row>(expression: Expression): RowPredicate<RowType> {
+  return (row) => expression.read(row) === true;
+}

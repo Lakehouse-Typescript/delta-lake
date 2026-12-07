@@ -48,12 +48,12 @@ async function run({ op, path, ...args }) {
         schema: args.schema, partitionBy: args.partitions,
       })).version;
     case 'delete':
-      return (await table.delete(args.predicate ? predicate(args.predicate) : () => true)).version;
+      return (await table.delete({ where: args.predicate ? predicate(args.predicate) : () => true })).version;
     case 'update':
-      return (await table.update(predicate(args.predicate), (row) => {
+      return (await table.update({ where: predicate(args.predicate), values: (row) => {
         const { field, add } = args.expression;
         return { [field]: typeof row[field] === 'bigint' ? row[field] + BigInt(add) : row[field] + add };
-      })).version;
+      } })).version;
     case 'merge':
       return (await table.merge(args.rows, {
         keys: args.keys, whenMatched: args.matched, whenNotMatched: args.unmatched,
@@ -61,7 +61,7 @@ async function run({ op, path, ...args }) {
     case 'add_columns':
       return (await table.addColumns(args.fields)).version;
     case 'history':
-      return (await table.history(args.limit)).map(({ version, operation }) => [version, operation]);
+      return (await table.history({ limit: args.limit })).map(({ version, operation }) => [version, operation]);
     case 'checkpoint':
       return table.checkpoint();
     case 'transaction':

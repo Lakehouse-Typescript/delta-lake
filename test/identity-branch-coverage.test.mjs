@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
+
 import { createTable } from '../dist/index.js';
 import { bindWriteExpressions, DEFAULT, hasIdentityMetadata } from '../dist/expressions.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const identity = (start = 10, step = 2, allowExplicitInsert = false, extra = {}) => ({
   'delta.identity.start': start,
@@ -18,11 +17,7 @@ const protocol = { minReaderVersion: 3, minWriterVersion: 7, readerFeatures: [],
 const metadata = (partitionColumns = [], configuration = {}) => ({ partitionColumns, configuration });
 const visible = (row) => Object.fromEntries(Object.entries(row));
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-identity-');
 
 test('generates positive and negative identities and preserves trusted values', () => {
   const tableSchema = schema(field('id', 'long', false, identity()), field('name', 'string'));

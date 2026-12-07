@@ -22,7 +22,23 @@ interface SourceSchemaPlan {
   merge(previous: Row, row: Row): Row;
 }
 
+interface ContainerChild {
+  readonly type: DeltaType;
+  update(type: DeltaType): DeltaType;
+}
+
 const sameValue = (value: unknown) => value;
+
+function containerChild(type: DeltaType, name: string): ContainerChild | undefined {
+  if (typeof type === 'string') {return;}
+  if (type.type === 'array' && name === 'element') {
+    return { type: type.elementType, update: (elementType) => ({ ...type, elementType }) };
+  }
+  if (type.type === 'map') {
+    if (name === 'key') {return { type: type.keyType, update: (keyType) => ({ ...type, keyType }) };}
+    if (name === 'value') {return { type: type.valueType, update: (valueType) => ({ ...type, valueType }) };}
+  }
+}
 
 function requireSchema(type: DeltaType): DeltaSchema {
   if (typeof type === 'string' || type.type !== 'struct') {
@@ -208,11 +224,8 @@ export function editColumn(
           return { ...type, fields };
         }
       } else if (depth + 1 < path.length) {
-        if (type.type === 'array' && name === 'element') {return { ...type, elementType: visit(type.elementType, depth + 1) };}
-        if (type.type === 'map') {
-          if (name === 'key') {return { ...type, keyType: visit(type.keyType, depth + 1) };}
-          if (name === 'value') {return { ...type, valueType: visit(type.valueType, depth + 1) };}
-        }
+        const child = containerChild(type, name);
+        if (child) {return child.update(visit(child.type, depth + 1));}
       }
     }
     throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${path.join('.')}`);
@@ -238,13 +251,8 @@ export function widenColumnType(
         return target;
       }
       const name = requireDefined(containerPath[index]);
-      if (typeof type !== 'string') {
-        if (type.type === 'array' && name === 'element') {return { ...type, elementType: visit(type.elementType, index + 1) };}
-        if (type.type === 'map') {
-          if (name === 'key') {return { ...type, keyType: visit(type.keyType, index + 1) };}
-          if (name === 'value') {return { ...type, valueType: visit(type.valueType, index + 1) };}
-        }
-      }
+      const child = containerChild(type, name);
+      if (child) {return child.update(visit(child.type, index + 1));}
       throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${path.join('.')}`);
     };
     const type = visit(field.type, 0);
@@ -260,10 +268,9 @@ export function widenColumnType(
     let end = start;
     while (end < path.length && typeof nested !== 'string' && nested.type !== 'struct') {
       const component = requireDefined(path[end]);
-      if (nested.type === 'array' && component === 'element') {nested = nested.elementType;}
-      else if (nested.type === 'map' && component === 'key') {nested = nested.keyType;}
-      else if (nested.type === 'map' && component === 'value') {nested = nested.valueType;}
-      else {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${path.join('.')}`);}
+      const child = containerChild(nested, component);
+      if (!child) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${path.join('.')}`);}
+      nested = child.type;
       end++;
     }
     return end;
@@ -283,10 +290,9 @@ export function widenColumnType(
           fields[index] = changed;
           return { ...type, fields };
         }
-      } else if (type.type === 'array' && name === 'element') {return { ...type, elementType: walk(type.elementType, depth + 1) };}
-      else if (type.type === 'map') {
-        if (name === 'key') {return { ...type, keyType: walk(type.keyType, depth + 1) };}
-        if (name === 'value') {return { ...type, valueType: walk(type.valueType, depth + 1) };}
+      } else {
+        const child = containerChild(type, name);
+        if (child) {return child.update(walk(child.type, depth + 1));}
       }
     }
     throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${path.join('.')}`);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bindWriteExpressions, checkConstraint, DEFAULT } from '../dist/expressions.js';
 import { DeltaError } from '../dist/errors.js';
+import { compile } from '../dist/expression-parser.js';
 
 const field = (name, type, nullable = true, metadata = {}) => ({ name, type, nullable, metadata });
 const struct = (...fields) => ({ type: 'struct', fields });
@@ -95,7 +96,17 @@ test('covers write-expression protocol, schema walk, defaults, and generated val
   )), /Unsupported SQL for CHECK constraint value/);
 });
 
-test('covers remaining SQL parser, coercion, and null evaluation boundaries', () => {
+test('covers remaining SQL parser, write-expression, coercion, and null boundaries', () => {
+  const simple = struct(field('id', 'integer'), field('name', 'string'));
+  assert.throws(() => compile('CAST(1 INT)', simple, 'coverage test'), /Expected SQL token as/);
+  assert.throws(() => compile('+name', simple, 'coverage test'), /Expected a numeric SQL operand/);
+  assert.throws(() => bindWriteExpressions({ minReaderVersion: 1, minWriterVersion: 7, writerFeatures: ['invariants'] },
+    { configuration: {} }, struct(field('id', 'integer', true, { 'delta.invariants': 1 }))),
+  /Invalid Delta invariant expression/);
+  assert.throws(() => bindWriteExpressions({ minReaderVersion: 1, minWriterVersion: 7, writerFeatures: [] },
+    { configuration: {} }, struct(field('id', 'integer', true, { 'delta.invariants': 'id > 0' }))),
+  /does not enable column invariant/);
+
   assert.throws(() => checkConstraint('  ', schema, 'empty'), /Expected a SQL expression/);
   assert.throws(() => checkConstraint('id = 1 -- comment', schema, 'comment'), /Unsupported SQL comment/);
   assert.throws(() => checkConstraint('coalesce(id, ) = 1', schema, 'missing-call-argument'), /Expected a SQL column or literal/);

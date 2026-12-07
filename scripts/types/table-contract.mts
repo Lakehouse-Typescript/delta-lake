@@ -1,0 +1,82 @@
+import { createTable, DEFAULT, inferSchema, openTable, s } from '../../src/index.js';
+import type { DeltaField, DeltaSchema, DeltaStorage } from '../../src/index.js';
+import { openTable as openBrowserTable } from '../../src/browser.js';
+
+function literalSchema<const Schema extends DeltaSchema>(schema: Schema): Schema {return schema;}
+
+function first<Value>(rows: readonly Value[]): Value {
+  const [row] = rows;
+  if (row === undefined) {throw new Error('Expected a row');}
+  return row;
+}
+
+function expectType<Value>(_value: Value): void {}
+
+export async function checkTableContract(storage: DeltaStorage, dynamicColumn: string, dynamicFields: readonly DeltaField[]): Promise<void> {
+  const layout = s.struct({ id: s.integer(), label: s.string().nullable(), at: s.timestamp() });
+  const table = await createTable(storage, layout, { rows: [{ id: 1, at: new Date() }] });
+  expectType<{ id: number; label: string | null; at: bigint }>(first(await table.read()));
+  await table.merge([{ id: 1, at: '2024-01-01T00:00:00Z' }], { keys: ['id'] });
+  // @ts-expect-error Merge keys must name a table column.
+  await table.merge([{ id: 1, at: 0n }], { keys: ['unknownKey'] });
+  // @ts-expect-error A required insert field must be supplied.
+  await table.append([{ id: 1 }]);
+
+  const renamed = await table.renameColumn(['id'], 'eventId');
+  const renamedRow = first(await renamed.read());
+  expectType<number>(renamedRow.eventId);
+  // @ts-expect-error The old name is no longer present.
+  expectType<number>(renamedRow.id);
+  const dropped = await renamed.dropColumn('label');
+  // @ts-expect-error The dropped column is no longer present.
+  expectType<string | null>(first(await dropped.read()).label);
+  expectType<bigint>(first(await (await dropped.widenColumn('eventId', 'long')).read()).eventId);
+  const added = await table.addColumns([{ name: 'count', type: 'integer', nullable: true, metadata: {} }]);
+  expectType<number | null>(first(await added.read()).count);
+  await added.append([{ id: 1, at: 0n }]);
+  // @ts-expect-error A dynamic edit cannot guarantee the previous row shape.
+  expectType<number>(first(await (await table.renameColumn(dynamicColumn, 'changed')).read()).id);
+  // @ts-expect-error Dynamically supplied fields cannot guarantee a column type.
+  expectType<number>(first(await (await table.addColumns(dynamicFields)).read()).id);
+  // @ts-expect-error A new snapshot without a schema check has generic rows.
+  expectType<number>(first(await (await table.latest()).read()).id);
+
+  expectType<number>(first(await (await table.atVersion(0n, { schema: layout })).read()).id);
+  expectType<number>(first(await (await table.atTimestamp(new Date(), { schema: layout })).read()).id);
+  expectType<number>(first(await (await openTable(storage, { schema: layout })).read()).id);
+  expectType<number>(first(await (await openBrowserTable(storage, { schema: layout })).read()).id);
+  expectType<number>(first(await (await openTable<{ id: number }>(storage)).read()).id);
+  // @ts-expect-error A supplied schema determines the row type.
+  await openTable<{ id: string }>(storage, { schema: layout });
+
+  const identity = literalSchema({ type: 'struct', fields: [
+    { name: 'id', type: 'long', nullable: false, metadata: {
+      'delta.identity.start': 1, 'delta.identity.step': 1, 'delta.identity.allowExplicitInsert': false,
+    } },
+    { name: 'count', type: 'integer', nullable: false, metadata: { CURRENT_DEFAULT: '0' } },
+  ] });
+  const generated = await createTable(storage, identity, { rows: [{}, { id: DEFAULT }] });
+  expectType<{ id: bigint; count: number }>(first(await generated.read()));
+  // @ts-expect-error The table always generates this identity column.
+  await generated.append([{ id: 1n }]);
+  const withoutDefault = await generated.setColumnDefault('count', null);
+  // @ts-expect-error Removing the default makes the insert field required.
+  await withoutDefault.append([{}]);
+  await withoutDefault.append([{ count: 2 }]);
+
+  const replacement = s.struct({ status: s.string() });
+  const overwritten = await table.overwrite([{ status: 'ready' }], { schema: replacement });
+  expectType<string>(first(await overwritten.read()).status);
+  // @ts-expect-error Overwrite values must follow the replacement schema.
+  await table.overwrite([{ id: 1, at: 0n }], { schema: replacement });
+
+  const evolved = await table.append([{ id: 1, at: new Date(), score: 3 }], {
+    sourceSchema: s.struct({ id: s.integer(), at: s.timestamp(), score: s.integer() }),
+  });
+  // @ts-expect-error Source schema evolution can change the table's row shape.
+  expectType<number>(first(await evolved.read()).score);
+
+  const samples = [{ label: 'first', at: new Date() }];
+  const inferred = await createTable(storage, inferSchema(samples), { rows: samples });
+  expectType<bigint>(first(await inferred.read()).at);
+}

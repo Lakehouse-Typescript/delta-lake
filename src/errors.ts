@@ -36,6 +36,10 @@ export function requireDefined<T>(value: T): NonNullable<T> {
   return value;
 }
 
+export function hasErrorCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
 export class DeltaVersionError extends DeltaError<'VERSION_ERROR'> {
   constructor(message: string, options?: ErrorOptions) {
     super('VERSION_ERROR', message, options);

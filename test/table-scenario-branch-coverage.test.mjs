@@ -1,18 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
+
 import { createTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type = 'integer', nullable = true) => ({ name, type, nullable, metadata: {} });
 const schema = (...fields) => ({ type: 'struct', fields });
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-table-scenarios-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-table-scenarios-');
 
 test('walks nested invariant types when a reader feature requires a feature protocol', async (t) => {
   const layout = schema(
