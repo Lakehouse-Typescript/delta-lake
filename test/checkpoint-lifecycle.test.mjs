@@ -1,26 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
+import { editJsonLines } from './edit-json-lines.mjs';
 
 const field = (name, type, nullable = false) => ({ name, type, nullable, metadata: {} });
 const schema = { type: 'struct', fields: [field('id', 'integer')] };
 const logKey = (version) => `_delta_log/${String(version).padStart(20, '0')}.json`;
 
-async function tableDirectory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-checkpoint-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const tableDirectory = (t) => tempDirectory(t, 'delta-checkpoint-');
 
-async function editCommit(root, version, edit) {
-  const path = join(root, logKey(version));
-  const rows = (await readFile(path, 'utf8')).trimEnd().split('\n').map(JSON.parse);
-  edit(rows);
-  await writeFile(path, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
-}
+const editCommit = (root, version, edit) =>
+  editJsonLines(join(root, logKey(version)), edit, { trimEnd: true });
 
 test('automatic checkpoints publish usable hints and latest only reads new commits', async (t) => {
   const root = await tableDirectory(t);

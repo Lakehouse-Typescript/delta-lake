@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import packageMetadata from '../package.json' with { type: 'json' };
 import { FileStorage, stageFile, stageFiles, syncPublishedDirectories } from './fs-storage.js';
 import type { StagedFile } from './fs-storage.js';
-import { DeltaError, DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, requireDefined } from './errors.js';
-import { isConditionalRequestConflict } from './cloud-storage-utils.js';
-import { encodeCommit, publish, readCommit } from './log.js';
+import { DeltaError, requireDefined } from './errors.js';
+import { encodeCommit } from './log.js';
 import { writeDataRows } from './parquet.js';
 import { json } from './protocol.js';
 import type { Action, AddFile, ChangeFile } from './protocol.js';
@@ -13,12 +13,14 @@ import type { DeltaStorage } from './storage.js';
 import { changeField } from './writer-schema.js';
 import { getRowTrackingValues, preserveRowTracking } from './writer-row-tracking.js';
 import { rowsFromColumns, prepareColumnarFiles, prepareFlatFiles } from './writer-files.js';
-import type { CompactionBatch, PreparedFile } from './writer-files.js';
-import { assertCurrentVersion, byPartition, cleanup, clusteringStatisticsForRows, fileRowCount, isMissingFile, preparedFileArray, removeActions, rowTrackingLong, sameBytes, withoutRowTracking } from './writer-commit-utils.js';
+import type { CompactionBatch, PreparedFile, RewriteEvent } from './writer-files.js';
+import { assertCurrentVersion, byPartition, cleanup, clusteringStatisticsForRows, isMissingFile, preparedFileArray, removeActions, sameBytes } from './writer-commit-utils.js';
 import type { Plan } from './writer-commit-utils.js';
 import { prepareCommitSettings } from './writer-commit-settings.js';
 import type { CommitSettings } from './writer-commit-settings.js';
 import { fileStatistics } from './writer-statistics.js';
+import { initializeCommitActions } from './writer-commit-initialization.js';
+import { publishPlannedCommit } from './writer-commit-publication.js';
 
 const batchSize = 4;
 const maxGroupedFiles = 8;
@@ -45,6 +47,7 @@ class CommitPlanWriter {
   private rowIdHighWaterMark: bigint;
   private actions: Action[];
   private stagedCommit: StagedFile | undefined;
+  private rewriteMutation = false;
 
   constructor(private readonly storage: DeltaStorage, private readonly plan: Plan) {
     const create = storage.create?.bind(storage);
@@ -72,6 +75,10 @@ class CommitPlanWriter {
     await assertCurrentVersion(this.storage, this.plan);
     try {
       await this.stagePlanFiles();
+      if (this.plan.rewriteEvents && !this.hasRewriteMutation()) {
+        await cleanup(this.storage, this.created);
+        return [];
+      }
       await assertCurrentVersion(this.storage, this.plan);
     } catch (error) {
       await this.stagedCommit?.discard();
@@ -83,44 +90,11 @@ class CommitPlanWriter {
   }
 
   private async initializeActions(): Promise<void> {
-    if (this.settings.rowTrackingSuspended) {
-      this.actions = this.actions.map(withoutRowTracking);
-      return;
-    }
-    if (!this.settings.rowTrackingSupported) {return;}
-    for (let index = 0; index < this.actions.length; index++) {
-      const action = requireDefined(this.actions[index]);
-      if (action.add) {this.actions[index] = await this.withRowTracking(action);}
-    }
-  }
-
-  private async withRowTracking(action: Action): Promise<Action> {
-    const add = requireDefined(action.add);
-    const count = await fileRowCount(this.storage, add);
-    const existingBaseRowId = rowTrackingLong(add.baseRowId, 'base row ID');
-    const defaultRowCommitVersion = rowTrackingLong(add.defaultRowCommitVersion, 'default row commit version');
-    let baseRowId: bigint;
-    if (existingBaseRowId === undefined) {
-      baseRowId = this.rowIdHighWaterMark + 1n;
-      if (baseRowId > maxLong) {throw new DeltaError('INVALID_OPERATION', 'Delta row IDs are exhausted');}
-      const high = this.rowIdHighWaterMark + count;
-      if (high > maxLong) {throw new DeltaError('INVALID_OPERATION', 'Delta row IDs are exhausted');}
-      this.rowIdHighWaterMark = high;
-    } else {
-      baseRowId = existingBaseRowId;
-      if (count > 0n) {
-        const high = baseRowId + count - 1n;
-        if (high > maxLong) {throw new DeltaError('INVALID_OPERATION', 'Delta row IDs are exhausted');}
-        if (high > this.rowIdHighWaterMark && !this.plan.allowRowTrackingHighWaterMarkAdvance) {
-          throw new DeltaError('INVALID_METADATA', 'Delta row ID high-water mark does not cover an existing file row range');
-        }
-        if (high > this.rowIdHighWaterMark) {this.rowIdHighWaterMark = high;}
-      }
-    }
-    return { ...action, add: {
-      ...add, baseRowId,
-      defaultRowCommitVersion: defaultRowCommitVersion ?? this.plan.version,
-    } };
+    const initialized = await initializeCommitActions(
+      this.storage, this.actions, this.plan, this.settings, this.rowIdHighWaterMark,
+    );
+    this.actions = initialized.actions;
+    this.rowIdHighWaterMark = initialized.rowIdHighWaterMark;
   }
 
   private finishActions(): void {
@@ -154,7 +128,7 @@ class CommitPlanWriter {
       ...(this.plan.version > 0n ? { readVersion: this.plan.version - 1n } : {}),
       isBlindAppend: this.plan.operation === 'WRITE' && this.plan.parameters?.mode === 'Append' && !this.plan.actions?.length,
       ...(this.settings.rowTrackingEnabled ? { tags: { 'delta.rowTracking.preserved': 'true' } } : {}),
-      engineInfo: 'delta-lake/0.1.0',
+      engineInfo: `delta-lake/${packageMetadata.version}`,
     } });
   }
 
@@ -408,8 +382,13 @@ class CommitPlanWriter {
     const files = this.preparedFiles(flat);
     if (this.plan.beforeStage) {await this.plan.beforeStage();}
     await this.stageSidecars();
-    await this.stage(files, false, !this.plan.changes?.length);
-    if (this.plan.changes?.length) {await this.stage(this.rowFiles(this.plan.changes, true), true, true);}
+    if (this.plan.rewriteEvents) {
+      await this.stageRewriteEvents(this.plan.rewriteEvents);
+      if (!this.hasRewriteMutation()) {return;}
+    } else {
+      await this.stage(files, false, !this.plan.changes?.length);
+      if (this.plan.changes?.length) {await this.stage(this.rowFiles(this.plan.changes, true), true, true);}
+    }
     if (this.local) {
       if (!this.stagedCommit) {
         this.finishActions();
@@ -443,50 +422,66 @@ class CommitPlanWriter {
 
   private async stageSidecars(): Promise<void> {
     for (const { key, bytes } of this.plan.sidecars ?? []) {
-      const published = await this.publishFile(key, bytes, async () => this.local
-        ? (await this.local[stageFile](key, bytes)).publish()
-        : this.create(key, bytes));
-      if (!published) {throw new DeltaError('FILE_ALREADY_EXISTS', 'Delta deletion vector file path collision');}
-      this.created.push(key);
+      await this.stageSidecar(key, bytes);
     }
   }
 
-  private async publishCommit(): Promise<Action[]> {
-    let published: boolean;
-    try {
-      if (this.stagedCommit && this.local) {
-        published = await this.stagedCommit.publish();
-        if (published) {await this.local[syncPublishedDirectories]([this.stagedCommit.key]);}
+  private async stageSidecar(key: string, bytes: Uint8Array): Promise<void> {
+    const published = await this.publishFile(key, bytes, async () => this.local
+      ? (await this.local[stageFile](key, bytes)).publish()
+      : this.create(key, bytes));
+    if (!published) {throw new DeltaError('FILE_ALREADY_EXISTS', 'Delta deletion vector file path collision');}
+    this.created.push(key);
+  }
+
+  private hasRewriteMutation(): boolean {
+    return this.rewriteMutation || Boolean(
+      this.plan.remove?.length || this.plan.actions?.length || this.plan.transaction
+      || this.plan.rows.length || this.plan.columnar?.rowCount || this.plan.changes?.length || this.plan.sidecars?.length,
+    );
+  }
+
+  private async stageRewriteEvents(events: AsyncIterable<RewriteEvent, void, unknown>): Promise<void> {
+    let active: { file: AddFile; created: number; actions: number; rowIdHighWaterMark: bigint } | undefined;
+    for await (const event of events) {
+      if (event.type === 'begin') {
+        if (active) {throw new DeltaError('INTERNAL_ERROR', 'Nested Delta rewrite batches are invalid');}
+        active = {
+          file: event.file, created: this.created.length, actions: this.actions.length,
+          rowIdHighWaterMark: this.rowIdHighWaterMark,
+        };
+      } else if (event.type === 'rows') {
+        await this.stage(this.rowFiles(event.rows, false), false, false);
+        if (!active && event.rows.length) {this.rewriteMutation = true;}
+      } else if (event.type === 'changes') {
+        await this.stage(this.rowFiles(event.rows, true), true, false);
+        if (!active && event.rows.length) {this.rewriteMutation = true;}
       } else {
-        published = await publish(this.storage, this.plan.version, this.actions);
-      }
-    } catch (error) {
-      if (isConditionalRequestConflict(error)) {
-        let transactionId: unknown;
-        try {
-          const existing = await readCommit(this.storage, this.plan.version);
-          transactionId = existing.find(({ commitInfo }) => commitInfo)?.commitInfo?.txnId;
-        } catch (readError) {
-          throw new DeltaCommitOutcomeUnknownError(this.plan.version, this.commitId, { cause: readError });
+        if (!active || active.file.path !== event.file.path) {
+          throw new DeltaError('INTERNAL_ERROR', 'Delta rewrite batch boundaries do not match');
         }
-        if (transactionId === this.commitId) {return this.actions;}
-        await cleanup(this.storage, this.created);
-        throw new DeltaCommitConflictError(this.plan.version);
+        if (event.touched) {
+          this.actions.push(...removeActions(
+            [event.file], this.settings.dataChange, this.now,
+            this.settings.rowTrackingSupported, this.settings.rowTrackingSuspended,
+          ), ...(event.actions ?? []));
+          for (const { key, bytes } of event.sidecars ?? []) {await this.stageSidecar(key, bytes);}
+          this.rewriteMutation = true;
+        } else {
+          await cleanup(this.storage, this.created.splice(active.created));
+          this.actions.splice(active.actions);
+          this.rowIdHighWaterMark = active.rowIdHighWaterMark;
+        }
+        active = undefined;
       }
-      throw new DeltaCommitOutcomeUnknownError(this.plan.version, this.commitId, { cause: error });
     }
-    if (!published) {
-      let transactionId: unknown;
-      try {
-        const existing = await readCommit(this.storage, this.plan.version);
-        transactionId = existing.find(({ commitInfo }) => commitInfo)?.commitInfo?.txnId;
-      } catch (error) {
-        throw new DeltaCommitOutcomeUnknownError(this.plan.version, this.commitId, { cause: error });
-      }
-      if (transactionId === this.commitId) {return this.actions;}
-      await cleanup(this.storage, this.created);
-      throw new DeltaCommitConflictError(this.plan.version);
-    }
-    return this.actions;
+    if (active) {throw new DeltaError('INTERNAL_ERROR', 'Delta rewrite batch ended before its file was finalized');}
+  }
+
+  private async publishCommit(): Promise<Action[]> {
+    return publishPlannedCommit(
+      this.storage, this.plan, this.commitId, this.actions, this.created,
+      this.stagedCommit, this.local,
+    );
   }
 }

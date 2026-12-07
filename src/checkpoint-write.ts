@@ -1,3 +1,4 @@
+import { decimalStatsText, jsonStats, StatsNumber, timestampStatsText } from './statistics-format.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { randomUUID } from 'node:crypto';
 import { publishLastCheckpoint } from './checkpoint.js';
@@ -9,7 +10,7 @@ import { writeCheckpointParquet } from './parquet-sparse-write.js';
 import { parquetWriteOptions } from './parquet-write-options.js';
 import { checkWriter, columnMapping, json, physicalName, versionName, UnsupportedDeltaFeatureError } from './protocol.js';
 import type { AddFile, ColumnMappingMode, Metadata, RemoveFile } from './protocol.js';
-import { dateToEpochDays, decimalType, decimalUnscaled, isRecord, normalizeValue, own, parsePartition, serializePartition } from './schema.js';
+import { dateToEpochDays, decimalType, decimalUnscaled, isRecord, normalizeValue, own, parsePartition } from './schema.js';
 import type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 
@@ -102,44 +103,19 @@ function statsFields(fields: readonly DeltaField[], mapping: ColumnMappingMode, 
   });
 }
 
-class StatsNumber {
-  constructor(readonly value: number, readonly source: string) {}
-}
-
-function jsonStats(text: string): unknown {
-  try {
-    return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) =>
-      typeof value === 'number' && context?.source ? new StatsNumber(value, context.source) : value);
-  } catch {
-    return undefined;
-  }
-}
-
-function decimalStatsText(value: string, scale: number): string | undefined {
-  const parts = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(value);
-  if (!parts) {return;}
-  const [, sign, integer, fraction = '', exponent = '0'] = parts;
-  const digits = (requireDefined(integer) + fraction).replace(/^0+/, '') || '0';
-  const shift = Number(exponent) + scale - fraction.length;
-  if (digits === '0') {return '0';}
-  if (Math.abs(shift) > digits.length + 38) {return;}
-  let unscaled: string;
-  if (shift >= 0) {
-    unscaled = digits + '0'.repeat(shift);
-  } else {
-    const excess = -shift;
-    if (excess > digits.length || !/^0*$/.test(digits.slice(-excess))) {return;}
-    unscaled = digits.slice(0, -excess);
-  }
-  const padded = unscaled.padStart(scale + 1, '0');
-  return scale ? sign + padded.slice(0, -scale) + '.' + padded.slice(-scale) : sign + padded;
+function projectStructFields(
+  value: Row,
+  type: Extract<DeltaType, { type: 'struct' }>,
+  project: (value: unknown, type: DeltaType) => unknown,
+): Row {
+  return Object.fromEntries(type.fields.map(({ name, type }) => [name, project(own(value, name), type)]));
 }
 
 function statValue(value: unknown, type: DeltaType): unknown {
   if (value == null) {return null;}
   if (typeof type !== 'string' && type.type === 'struct') {
     if (!isRecord(value)) {return null;}
-    return Object.fromEntries(type.fields.map(({ name, type }) => [name, statValue(own(value, name), type)]));
+    return projectStructFields(value, type, statValue);
   }
   try {
     if (value instanceof StatsNumber) {
@@ -161,10 +137,10 @@ function jsonStatValue(value: unknown, type: DeltaType): unknown {
   if (value == null) {return;}
   if (typeof type !== 'string') {
     if (type.type !== 'struct' || !isRecord(value)) {return;}
-    return Object.fromEntries(type.fields.map(({ name, type }) => [name, jsonStatValue(own(value, name), type)]));
+    return projectStructFields(value, type, jsonStatValue);
   }
   if (type === 'timestamp' || type === 'timestamp_ntz') {
-    return serializePartition(value, field('', type));
+    return timestampStatsText(value, type);
   }
   if (decimalType(type) && typeof value === 'string') {
     const { rawJSON } = JSON;

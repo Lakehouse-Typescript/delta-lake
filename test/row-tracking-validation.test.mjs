@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
 import { json } from '../dist/protocol.js';
 import { readDataRows, writeDataRows } from '../dist/parquet.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-row-tracking-validation-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-row-tracking-validation-');
 
 const logPath = (root) => join(root, '_delta_log', '00000000000000000000.json');
 const readActions = async (path) => (await readFile(path, 'utf8')).trimEnd().split('\n').map(JSON.parse);

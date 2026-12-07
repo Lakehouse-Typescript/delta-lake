@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
+
 import { createTable, FileStorage } from '../dist/index.js';
 import { UnityCatalogClient } from '../dist/unity-catalog.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 
 async function storageFor(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-unity-coverage-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
+  const path = await tempDirectory(t, 'delta-unity-coverage-');
+
   await createTable(path, schema, { rows: [{ id: 7 }] });
   return { path, storage: new FileStorage(path) };
 }
@@ -65,6 +64,17 @@ test('validates Unity Catalog requests, credentials, responses, and errors', asy
   await assert.rejects(emptyFailure.getTable('main.default.items'), /Unity Catalog request failed \(500\):/);
 });
 
+test('rejects non-Delta Unity Catalog tables before creating storage', async () => {
+  const client = new UnityCatalogClient({
+    endpoint: 'https://catalog.example.test',
+    fetch: async (input) => new URL(input).pathname.endsWith('/tables/main.default.items')
+      ? Response.json(tablePayload({ data_source_format: 'CSV' })) : Response.json({}),
+  });
+  await assert.rejects(client.openTable('main.default.items', {
+    storage: () => assert.fail('storage must not be opened for non-Delta tables'),
+  }), { deltaCode: 'INVALID_OPERATION' });
+});
+
 test('refreshes expiring credentials and forwards storage operations', async (t) => {
   const { path, storage } = await storageFor(t);
   const requests = [];
@@ -82,6 +92,7 @@ test('refreshes expiring credentials and forwards storage operations', async (t)
   const factories = [];
   const table = await client.openTable('main.default.items', {
     operation: 'READ_WRITE',
+    table: { schema },
     storage: (metadata, credentials) => {factories.push([metadata.table_id, credentials.token]); return storage;},
   });
   assert.deepEqual(await table.read(), [{ id: 7 }]);
@@ -90,6 +101,12 @@ test('refreshes expiring credentials and forwards storage operations', async (t)
   assert.deepEqual(JSON.parse(requests.find(({ url }) => url.pathname.endsWith('temporary-table-credentials')).init.body), {
     table_id: 'table-id', operation: 'READ_WRITE',
   });
+  const visited = [];
+  assert.deepEqual(await Array.fromAsync(table._storage.walk('_delta_log', (key, isDirectory) => {
+    visited.push({ key, isDirectory });
+    return false;
+  }, true)), []);
+  assert.ok(visited.some(({ key, isDirectory }) => key.endsWith('.json') && !isDirectory));
   assert.deepEqual(await table.vacuumDryRun(), []);
 });
 
@@ -147,4 +164,29 @@ test('surfaces expired credential failures and refreshed storage capability chan
   await assert.rejects(changedStorage.openTable('main.default.items', {
     storage: (_table, creds) => creds.expiration_time === 1 ? storage : storageWithMissingRead,
   }), { deltaCode: 'INTERNAL_ERROR' });
+});
+
+test('reports a storage factory that loses walk support after credential refresh', async (t) => {
+  const { path, storage } = await storageFor(t);
+  let credentialCalls = 0;
+  const noWalk = new Proxy(storage, {
+    get(target, property, receiver) {
+      if (property === 'walk') {return undefined;}
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const client = new UnityCatalogClient({
+    endpoint: 'https://catalog.example.test',
+    fetch: async (input) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/tables/main.default.items')) {return Response.json(tablePayload({ storage_location: path }));}
+      credentialCalls++;
+      return Response.json({ expiration_time: credentialCalls === 1 ? 1 : Date.now() + 60_000 });
+    },
+  });
+  const table = await client.openTable('main.default.items', {
+    storage: (_metadata, credentials) => credentials.expiration_time === 1 ? storage : noWalk,
+  });
+  await assert.rejects(Array.fromAsync(table._storage.walk('_delta_log')), { deltaCode: 'UNSUPPORTED_FEATURE' });
 });

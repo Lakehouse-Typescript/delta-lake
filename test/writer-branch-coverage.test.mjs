@@ -6,6 +6,7 @@ import {
   partitionValuesFor, preserveRowTracking, rowTrackingSymbol,
 } from '../dist/writer.js';
 import { S3Storage } from '../dist/s3-storage.js';
+import { prepareCommitSettings } from '../dist/writer-commit-settings.js';
 
 const field = (name, type = 'integer', nullable = true, metadata = {}) => ({ name, type, nullable, metadata });
 const schema = (...fields) => ({ type: 'struct', fields });
@@ -93,6 +94,7 @@ test('validates schema helpers and maps nested fields while preserving existing 
   const partition = field('region', 'string', true, { 'delta.columnMapping.physicalName': 'col-region' });
   assert.deepEqual(partitionValuesFor({ region: 'west' }, [partition], 'name'), { 'col-region': 'west' });
   assert.deepEqual(partitionValuesFor({}, [], 'none'), {});
+  assert.deepEqual(partitionValuesFor({ id: 7 }, [field('id')], 'none'), { id: '7' });
 });
 
 test('captures typed and generic column inputs once and validates their shape', () => {
@@ -145,6 +147,28 @@ test('commits writer plans and rejects unsupported metadata before writing files
     metadata: { ...plan().metadata, configuration: { 'delta.enableRowTracking': 'true',
       'delta.rowTracking.materializedRowIdColumnName': 'id', 'delta.rowTracking.materializedRowCommitVersionColumnName': 'version' } },
   })), /distinct from table columns/);
+  assert.throws(() => prepareCommitSettings(plan({
+    metadata: { ...plan().metadata, configuration: { 'delta.dataSkippingNumIndexedCols': 'many' } },
+  })), /greater than or equal to -1/);
+  assert.throws(() => prepareCommitSettings(plan({
+    protocol: { minReaderVersion: 1, minWriterVersion: 7, writerFeatures: ['clustering', 'domainMetadata'] },
+  })), /clustering metadata/);
+  const statisticsSchema = schema(field('id'), field('label', 'string'));
+  const unlimitedStatistics = prepareCommitSettings(plan({
+    schema: statisticsSchema,
+    metadata: { ...plan().metadata, schemaString: JSON.stringify(statisticsSchema),
+      configuration: { 'delta.dataSkippingNumIndexedCols': '-1' } },
+  }));
+  assert.deepEqual(unlimitedStatistics.indexedNames, ['id', 'label']);
+  const unknownStatistics = prepareCommitSettings(plan({
+    metadata: { ...plan().metadata, configuration: { 'delta.dataSkippingStatsColumns': 'missing' } },
+  }));
+  assert.deepEqual(unknownStatistics.indexedNames, []);
+  assert.throws(() => prepareCommitSettings(plan({
+    protocol: { minReaderVersion: 1, minWriterVersion: 7, writerFeatures: ['clustering', 'domainMetadata'] },
+    metadata: { ...plan().metadata, partitionColumns: ['id'] },
+    clusteringColumns: [],
+  })), /cannot be combined with partition columns/);
 });
 
 test('handles partitions, row tracking ranges, and invalid or unavailable file counts', async () => {
@@ -185,9 +209,37 @@ test('handles partitions, row tracking ranges, and invalid or unavailable file c
   await assert.rejects(commitPlan({ async create() { return true; }, async list() { return []; }, async read() { throw new Error('read failed'); } }, plan({
     protocol: trackedProtocol, metadata: trackedMetadata, actions: [{ add: invalidCount }],
   })), /read failed/);
+
+  const exhaustedPlan = (rowIdHighWaterMark, count) => plan({
+    protocol: trackedProtocol,
+    metadata: { ...plan().metadata, id: 'coverage-row-id-limit' },
+    rowIdHighWaterMark,
+    actions: [{ add: {
+      path: 'existing.parquet', size: 1, dataChange: false, partitionValues: {},
+      stats: JSON.stringify({ numRecords: count }),
+    } }],
+  });
+  await assert.rejects(commitPlan(storage(), exhaustedPlan(9_223_372_036_854_775_807n, 1)), /row IDs are exhausted/);
+  await assert.rejects(commitPlan(storage(), exhaustedPlan(9_223_372_036_854_775_806n, 2)), /row IDs are exhausted/);
+
+  const domainFiles = new Map();
+  const domainActions = await commitPlan({
+    async list() { return []; },
+    async create(key, bytes) { domainFiles.set(key, Uint8Array.from(bytes)); return true; },
+  }, plan({
+    protocol: trackedProtocol,
+    metadata: { ...plan().metadata, id: 'stale-row-tracking-domain' },
+    actions: [{ domainMetadata: {
+      domain: 'delta.rowTracking', configuration: '{"rowIdHighWaterMark":-1}', removed: false,
+    } }],
+    rowIdHighWaterMark: -1n,
+    rowTrackingDomainMetadataPresent: true,
+  }));
+  assert.equal(domainActions.some(({ domainMetadata: domain }) => domain?.domain === 'delta.rowTracking'), false);
+  assert.equal(domainFiles.size, 1);
 });
 
-test('supports columnar plan validation and retains data when publication outcome is unknown', async () => {
+test('supports columnar plans, sidecar collisions, and unknown publication outcomes', async () => {
   await assert.rejects(commitPlan(storage(), plan({ columnar: { rowCount: -1, columns: {} } })), /columnar row count/);
   await assert.rejects(commitPlan(storage(), plan({ columnar: { rowCount: 1, columns: { other: [1] } } })), /Unknown Delta column/);
   await assert.rejects(commitPlan(storage(), plan({ columnar: { rowCount: 1, columns: { id: [1, 2] } } })), /invalid vector length/);
@@ -196,6 +248,18 @@ test('supports columnar plan validation and retains data when publication outcom
   assert.equal([...failed.files.keys()].some((key) => key.endsWith('.parquet')), true);
   const unsupported = plan({ columnar: { rowCount: 1, columns: { id: new Int32Array([1]) } }, changes: [{ id: 1 }] });
   await assert.rejects(commitPlan(storage(), unsupported), /Columnar append currently supports tables without change data feed/);
+
+  const sidecarStorage = {
+    async list() { return []; },
+    async create() { return false; },
+    async stat(key) {
+      if (key === 'sidecar.dv') {return { size: 20 };}
+      throw Object.assign(new Error(`missing ${key}`), { code: 'ENOENT' });
+    },
+    async read() { assert.fail('size mismatch should short circuit the content read'); },
+  };
+  await assert.rejects(commitPlan(sidecarStorage, plan({ sidecars: [{ key: 'sidecar.dv', bytes: Uint8Array.of(1) }] })),
+    /deletion vector file path collision/);
 });
 
 test('accepts identical data-file bytes when create reports a lost upload response', async () => {
@@ -252,7 +316,15 @@ test('retries an S3 conditional conflict and reports a concurrent Delta commit',
         error.$metadata = { httpStatusCode: 409 };
         throw error;
       }
-      if (command instanceof HeadObjectCommand) {return { ContentLength: conflictingCommit.byteLength };}
+      if (command instanceof HeadObjectCommand) {
+        if (puts < 3) {
+          const error = new Error('not found');
+          error.name = 'NotFound';
+          error.$metadata = { httpStatusCode: 404 };
+          throw error;
+        }
+        return { ContentLength: conflictingCommit.byteLength };
+      }
       if (command instanceof GetObjectCommand) {
         return { Body: { async transformToByteArray() { return conflictingCommit; } } };
       }

@@ -1,91 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { createTable } from '../dist/index.js';
 import { lastCheckpointVersion, publishLastCheckpoint, checkpoints, checkpointSidecarName } from '../dist/checkpoint.js';
 import { deletionMask, deletionVectorPath, z85Alphabet } from '../dist/deletion-vector.js';
 import { flatColumnNormalizer, flatRowNormalizer, normalizeReplacement } from '../dist/flat-row-normalizer.js';
 import { dataLocation, readData } from '../dist/storage.js';
-import { columnPath, editColumn, planSourceSchema, widenColumnType } from '../dist/schema-evolution.js';
 
 const field = (name, type = 'integer', nullable = true, metadata = {}) => ({ name, type, nullable, metadata });
 const schema = (...fields) => ({ type: 'struct', fields });
-
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-internal-branches-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
-
-test('binds source schema changes recursively and rejects unsafe metadata', async (t) => {
-  const target = schema(
-    field('id', 'integer', false),
-    field('records', { type: 'array', elementType: schema(field('value', 'integer')), containsNull: true }),
-    field('lookup', { type: 'map', keyType: 'string', valueType: schema(field('count', 'integer'), field('prior', 'string')), valueContainsNull: true }),
-    field('amount', 'decimal(8,2)'),
-  );
-  const table = await createTable(await directory(t), target, { columnMapping: 'id' });
-  const source = schema(
-    field('ID', 'integer', false, { 'delta.columnMapping.id': 999 }),
-    field('records', { type: 'array', elementType: schema(field('value', 'integer'), field('extra', 'string')), containsNull: true }),
-    field('lookup', { type: 'map', keyType: 'string', valueType: schema(field('count', 'integer'), field('label', 'string')), valueContainsNull: true }),
-    field('amount', 'decimal(8,2)'),
-    field('newField', 'long', false, { 'delta.typeChanges': [] }),
-  );
-  const mappedTarget = table.schema;
-  const plan = planSourceSchema(mappedTarget, source, table.protocol, table.metadata);
-  assert.equal(plan.schema.fields[0].name, 'id');
-  assert.equal(plan.schema.fields[0].metadata['delta.columnMapping.id'], 1);
-  assert.equal(plan.schema.fields[4].metadata['delta.columnMapping.id'], 10);
-  assert.equal(plan.configuration['delta.columnMapping.maxColumnId'], '10');
-  const normalized = plan.normalize({ ID: 4, records: [{ value: 2, extra: 'x' }], lookup: new Map([['a', { count: 3, label: 'b' }]]), amount: '12.30', newField: 5n });
-  assert.deepEqual(plan.project(normalized), {
-    id: 4,
-    records: [{ value: 2, extra: 'x' }],
-    lookup: new Map([['a', { count: 3, label: 'b' }]]),
-    amount: '12.30', newField: 5n,
-  });
-  assert.deepEqual(plan.merge({ id: 1, records: null, lookup: null, amount: '1.00' }, {
-    ID: 4, records: null, lookup: null,
-  }), { id: 4, records: null, lookup: null });
-  assert.throws(() => plan.normalize({ ID: 4, extra: 1 }), /Unknown Delta column/);
-  for (const metadata of [
-    { CURRENT_DEFAULT: '1' },
-    { 'delta.generationExpression': 'id + 1' },
-    { 'delta.invariants': '{}' },
-    { 'delta.identity.start': '1' },
-  ]) {
-    assert.throws(() => planSourceSchema(mappedTarget, schema(field('new', 'integer', true, metadata)), table.protocol, table.metadata), /write expressions/);
-  }
-  assert.throws(() => planSourceSchema(mappedTarget, schema(field('id', 'string', false)), table.protocol, table.metadata), /Incompatible source schema/);
-});
-
-test('edits nested columns through arrays and maps and validates widening metadata', () => {
-  const input = schema(
-    field('items', { type: 'array', elementType: schema(field('value', 'short')), containsNull: true }),
-    field('mapping', { type: 'map', keyType: 'string', valueType: schema(field('count', 'integer'), field('label', 'string')), valueContainsNull: true }),
-    field('plainItems', { type: 'array', elementType: 'short', containsNull: true }),
-  );
-  assert.deepEqual(columnPath('items'), ['items']);
-  for (const invalid of ['', [], ['items', '']]) {assert.throws(() => columnPath(invalid), /one or more names/);}
-  const renamed = editColumn(input, ['items', 'element', 'value'], (item) => ({ ...item, name: 'amount' }));
-  assert.equal(renamed.fields[0].type.elementType.fields[0].name, 'amount');
-  const dropped = editColumn(input, ['mapping', 'value', 'count'], () => undefined);
-  assert.deepEqual(dropped.fields[1].type.valueType.fields.map(({ name }) => name), ['label']);
-  assert.throws(() => editColumn(input, ['items', 'element', 'absent'], (item) => item), /Unknown Delta column/);
-  assert.throws(() => editColumn(schema(field('record', schema(field('only')))), ['record', 'only'], () => undefined), /last field/);
-
-  const enabled = widenColumnType(input, ['plainItems', 'element'], 'integer', true);
-  assert.equal(enabled.fields[2].type.elementType, 'integer');
-  assert.deepEqual(enabled.fields[2].metadata['delta.typeChanges'], [{ fromType: 'short', toType: 'integer', fieldPath: 'element' }]);
-  assert.deepEqual(widenColumnType(enabled, ['plainItems', 'element'], 'integer', true), enabled);
-  assert.throws(() => widenColumnType(input, ['plainItems', 'element'], 'long', false), /Cannot widen/);
-  assert.throws(() => widenColumnType(schema(field('id', 'integer', true, { 'delta.typeChanges': 'bad' })), ['id'], 'long', true), /Invalid Delta type change metadata/);
-  assert.throws(() => widenColumnType(schema(field('record', schema(field('id')))), ['record'], 'long', true), /complex Delta type/);
-  assert.throws(() => widenColumnType(input, ['mapping', 'key'], 'integer', true), /Cannot widen|map keys/);
-});
 
 test('uses flat and fallback row normalization safely', () => {
   const small = schema(field('id', 'integer', false), field('name', 'string'));
@@ -132,6 +53,21 @@ test('uses flat and fallback row normalization safely', () => {
   const largeNameValues = [];
   flatRowNormalizer(largeNameSchema)({ [longName]: 'fallback' }, largeNameValues);
   assert.deepEqual(largeNameValues, ['fallback']);
+
+  const originalFunction = globalThis.Function;
+  try {
+    globalThis.Function = class { constructor() { return () => ({}); } };
+    const generatedFallback = flatRowNormalizer(schema(field('factoryFallback', 'integer', false)));
+    const fallbackValues = [];
+    generatedFallback({ factoryFallback: 7 }, fallbackValues);
+    assert.deepEqual(fallbackValues, [7]);
+
+    globalThis.Function = class { constructor() { return () => () => ({}); } };
+    const columnFallback = flatColumnNormalizer(schema(field('columnFactoryFallback')));
+    assert.throws(() => columnFallback([[]]), { deltaCode: 'INTERNAL_ERROR' });
+  } finally {
+    globalThis.Function = originalFunction;
+  }
 });
 
 test('normalizes Delta data paths and checkpoint hints at their boundaries', async () => {

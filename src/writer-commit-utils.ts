@@ -1,15 +1,15 @@
-import { DeltaCommitConflictError, DeltaError, requireDefined } from './errors.js';
+import { DeltaCommitConflictError, DeltaError, hasErrorCode, requireDefined } from './errors.js';
 import { listLog } from './log.js';
 import type { DeltaStorage } from './storage.js';
 import type { ClusteringColumn, ClusteringStatistics } from './clustering.js';
 import { ClusteringStatisticsCollector } from './clustering.js';
-import { dataFileRowCount } from './parquet.js';
-import { parseJson, physicalName } from './protocol.js';
+export { fileRowCount } from './parquet-file.js';
+import { physicalName, versionName } from './protocol.js';
 import type { Action, AddFile, ColumnMappingMode, Metadata, Protocol, TransactionId } from './protocol.js';
-import { isRecord, maxLong, serializePartition } from './schema.js';
+import { serializePartition, signedLongValue } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import type { WriteExpressions } from './expressions.js';
-import type { ColumnarAppend, CompactionBatch, PreparedFile } from './writer-files.js';
+import type { ColumnarAppend, CompactionBatch, PreparedFile, RewriteEvent } from './writer-files.js';
 import { partitionValuesFor } from './writer-schema.js';
 
 export interface Plan {
@@ -21,6 +21,7 @@ export interface Plan {
   readonly schema: DeltaSchema;
   readonly rows: readonly Row[];
   readonly compaction?: AsyncIterable<CompactionBatch, void, unknown> | undefined;
+  readonly rewriteEvents?: AsyncIterable<RewriteEvent, void, unknown> | undefined;
   readonly columnar?: ColumnarAppend | undefined;
   readonly changes?: readonly Row[] | undefined;
   readonly remove?: readonly AddFile[] | undefined;
@@ -40,7 +41,7 @@ export interface Plan {
 }
 
 export function isMissingFile(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+  return hasErrorCode(error, 'ENOENT');
 }
 
 export function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -52,10 +53,17 @@ export function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 export async function assertCurrentVersion(storage: DeltaStorage, plan: Plan): Promise<void> {
-  const index = await listLog(storage);
-  const latest = index.latest ?? -1n;
-  const baseVersion = plan.version - 1n;
-  if (latest === baseVersion || latest === plan.version && index.commits.has(plan.version)) {return;}
+  if (storage.stat) {
+    try {
+      await storage.stat(`_delta_log/${versionName(plan.version)}.json`);
+      throw new DeltaCommitConflictError(plan.version);
+    } catch (error) {
+      if (!isMissingFile(error)) {throw error;}
+    }
+  }
+  const index = await listLog(storage, plan.version);
+  const latest = index.latest;
+  if (latest === undefined || latest < plan.version) {return;}
   throw new DeltaCommitConflictError(plan.version);
 }
 
@@ -98,10 +106,8 @@ export function removeActions(
 
 export function rowTrackingLong(value: number | bigint | null | undefined, name: string): bigint | undefined {
   if (value == null) {return;}
-  let result: bigint | undefined;
-  if (typeof value === 'bigint') {result = value;}
-  else if (Number.isSafeInteger(value)) {result = BigInt(value);}
-  if (result === undefined || result < 0n || result > maxLong) {
+  const result = signedLongValue(value);
+  if (result === undefined || result < 0n) {
     throw new DeltaError('INVALID_METADATA', `Invalid Delta row-tracking ${name}`);
   }
   return result;
@@ -140,20 +146,6 @@ export function clusteringStatisticsForRows(rows: readonly Row[], columns: reado
 export async function cleanup(storage: DeltaStorage, created: readonly string[]): Promise<void> {
   const remove = storage.remove?.bind(storage);
   if (remove) {await Promise.allSettled(created.map(remove));}
-}
-
-export async function fileRowCount(storage: DeltaStorage, file: AddFile): Promise<bigint> {
-  if (typeof file.stats === 'string') {
-    try {
-      const stats = parseJson(file.stats);
-      if (isRecord(stats)) {
-        const value = stats.numRecords;
-        if (typeof value === 'bigint' && value >= 0n) {return value;}
-        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {return BigInt(value);}
-      }
-    } catch { /* Count the file directly when its statistics are unavailable. */ }
-  }
-  return dataFileRowCount(storage, file);
 }
 
 export function withoutRowTracking(action: Action): Action {

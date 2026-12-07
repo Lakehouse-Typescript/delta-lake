@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, openTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const schema = {
   type: 'struct',
@@ -11,11 +11,7 @@ const schema = {
 };
 const versionName = (version) => String(version).padStart(20, '0');
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-transaction-versions-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-transaction-versions-');
 
 async function setTransactionTimestamp(path, version, appId, lastUpdated) {
   const filename = join(path, '_delta_log', `${versionName(version)}.json`);

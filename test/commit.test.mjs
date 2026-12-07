@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, DeltaCommitOutcomeUnknownError, FileStorage } from '../dist/index.js';
 import { stageFile, syncPublishedDirectories } from '../dist/fs-storage.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 
-async function storageFor(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-commit-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return new FileStorage(join(path, 'new', 'table'));
-}
+const storageFor = async (t) => new FileStorage(join(await tempDirectory(t, 'delta-commit-'), 'new', 'table'));
 
 test('links data and change files before the log and syncs the log before returning', async (t) => {
   const storage = await storageFor(t);
@@ -29,7 +25,7 @@ test('links data and change files before the log and syncs the log before return
     }
     await sync(keys);
   };
-  table = await table.update(() => true, { id: 2 });
+  table = await table.update({ where: () => true, values: { id: 2 } });
   assert.equal(table.version, 1n);
   assert.equal(barriers.length, 2);
   assert.equal(barriers[0].some((key) => key.startsWith('part-')), true);
@@ -68,7 +64,7 @@ test('a failure after log publication preserves the commit and its files', async
   });
   const latest = await table.latest();
   assert.equal(latest.version, 1n);
-  assert.equal((await latest.history(1))[0].txnId, commitId);
+  assert.equal((await latest.history({ limit: 1 }))[0].txnId, commitId);
   assert.deepEqual(await latest.read(), [{ id: 1 }, { id: 2 }]);
 });
 

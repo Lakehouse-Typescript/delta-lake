@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -8,6 +7,8 @@ import { createTable, FileStorage, openTable } from '../dist/index.js';
 import { prepareDeletionVector } from '../dist/deletion-vector-write.js';
 import { syncPublishedDirectories } from '../dist/fs-storage.js';
 import { UnityCatalogClient } from '../dist/unity-catalog.js';
+import { tempDirectory } from './temp-directory.mjs';
+import { editJsonLines } from './edit-json-lines.mjs';
 
 const field = (name) => ({ name, type: 'integer', nullable: false, metadata: {} });
 const schema = { type: 'struct', fields: [field('id')] };
@@ -15,29 +16,20 @@ const versionName = (version) => String(version).padStart(20, '0');
 const commit = (version) => `_delta_log/${versionName(version)}.json`;
 const oldTime = new Date('2000-01-01T00:00:00Z');
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-maintenance-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-maintenance-');
 
 async function makeOld(root, ...files) {
   await Promise.all(files.map((key) => utimes(join(root, key), oldTime, oldTime)));
 }
 
-async function editCommit(root, version, edit) {
-  const path = join(root, commit(version));
-  const actions = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse);
-  edit(actions);
-  await writeFile(path, actions.map((action) => JSON.stringify(action)).join('\n') + '\n');
-}
+const editCommit = (root, version, edit) => editJsonLines(join(root, commit(version)), edit);
 
 test('vacuum deletes expired orphans, protects recent archived CDC, and syncs successful removals', async (t) => {
   const root = await directory(t);
   const storage = new FileStorage(root);
   let table = await createTable(storage, schema, { changeDataFeed: true, rows: [{ id: 1 }] });
   const tombstone = table.files()[0].path;
-  table = await table.update(() => true, { id: 2 });
+  table = await table.update({ where: () => true, values: { id: 2 } });
   const active = table.files()[0].path;
   const [name] = await readdir(join(root, '_change_data'));
   const cdc = `_change_data/${name}`;
@@ -113,7 +105,7 @@ test('vacuum protects a shared on-disk vector and an absolute alias, even with a
   assert.ok((await stat(join(root, commit(0)))).isFile());
 });
 
-test('destructive vacuum checks current writer features and a stable table head', async (t) => {
+test('checks a stable table head for vacuum and metadata cleanup', async (t) => {
   const root = await directory(t);
   let advance;
   class RacingStorage extends FileStorage {
@@ -139,6 +131,16 @@ test('destructive vacuum checks current writer features and a stable table head'
   } }));
   await assert.rejects(table.vacuum(), /Unsupported Delta writer feature: unknownWriterFeature/);
   assert.ok((await stat(join(root, 'orphan.parquet'))).isFile());
+
+  const cleanupTable = await createTable(await directory(t), schema);
+  const baseLatest = cleanupTable._latestSnapshot.bind(cleanupTable);
+  let latestCalls = 0;
+  cleanupTable._latestSnapshot = async () => {
+    const latest = await baseLatest();
+    latestCalls++;
+    return latestCalls === 2 ? { ...latest, version: latest.version + 1n } : latest;
+  };
+  await assert.rejects(cleanupTable.metadataCleanup(), /advanced while planning metadata cleanup/);
 });
 
 test('a pinned handle cannot vacuum a replacement table at the same version', async (t) => {
@@ -193,7 +195,6 @@ test('metadata cleanup preserves the checkpoint anchor, its JSON, and referenced
   await makeOld(root, commit(0), commit(1), ...sidecars);
   const oldSidecar = `${sidecarDirectory}/${olderReference}`;
   const candidates = [commit(0), earlier, obsoleteCRC, oldCompact, oldSidecar, stagedCandidate].sort();
-  assert.deepEqual(await table.metadataCleanupPreview(), candidates);
   assert.deepEqual(await table.metadataCleanupDryRun(), candidates);
   for (const key of candidates) {assert.ok((await stat(join(root, key))).isFile());}
   assert.deepEqual(await table.metadataCleanup(), candidates);
@@ -284,4 +285,27 @@ test('metadata cleanup skips corrupt checkpoints and ignores a disappeared sidec
   assert.equal(candidates.includes('_delta_log/_sidecars/disappeared.parquet'), false);
   storage.failMissingSidecarStat = true;
   await assert.rejects(table.metadataCleanupDryRun(), /sidecar stat failed/);
+});
+
+test('keeps metadata candidates when a retained checkpoint cannot prove sidecar references', async (t) => {
+  const root = await directory(t);
+  class CheckpointReadFailureStorage extends FileStorage {
+    checkpointPath;
+    checkpointReads = 0;
+    async read(key, range, signal) {
+      if (key === this.checkpointPath && ++this.checkpointReads > 1) {
+        throw new Error('checkpoint reference read failed');
+      }
+      return super.read(key, range, signal);
+    }
+  }
+  const storage = new CheckpointReadFailureStorage(root);
+  let table = await createTable(storage, schema, { checkpointPolicy: 'v2', rows: [{ id: 1 }] });
+  storage.checkpointPath = await table.checkpoint({ format: 'v2', sidecarMaxRows: 1 });
+  table = await table.setProperties({ 'delta.logRetentionDuration': 'interval 0 days' });
+  await editCommit(root, 0, (actions) => {
+    actions.find(({ commitInfo }) => commitInfo).commitInfo.timestamp = oldTime.getTime();
+  });
+  await makeOld(root, commit(0));
+  assert.deepEqual(await table.metadataCleanupDryRun(), []);
 });

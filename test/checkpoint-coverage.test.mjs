@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
 import { checkpoints, lastCheckpointVersion, publishLastCheckpoint } from '../dist/checkpoint.js';
 import { readParquetRecords } from '../dist/parquet.js';
 import { writeCheckpoint } from '../dist/checkpoint-write.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
 const schema = (...fields) => ({ type: 'struct', fields });
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-checkpoint-coverage-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-checkpoint-coverage-');
 
 test('serializes structured V2 checkpoint statistics and nested values', async (t) => {
   const root = await directory(t);
@@ -127,6 +123,42 @@ test('serializes pre-parsed checkpoint statistics for timestamps and exact decim
   assert.equal(add.stats.includes('"Infinity"'), true);
 });
 
+test('writes null date partition values in structured checkpoints', async (t) => {
+  const root = await directory(t);
+  let table = await createTable(root, schema(field('id', 'integer', false), field('day', 'date')), {
+    rows: [{ id: 1, day: null }], partitionBy: ['day'],
+  });
+  table = await table.setProperties({
+    'delta.checkpoint.writeStatsAsStruct': 'true', 'delta.checkpoint.writeStatsAsJson': 'false',
+  });
+  const path = await table.checkpoint();
+  const rows = await readParquetRecords(new FileStorage(root), path);
+  assert.equal(rows.find(({ add }) => add)?.add.partitionValues_parsed.day, null);
+});
+
+test('handles malformed JSON statistics for nested and void checkpoint fields', async (t) => {
+  const root = await directory(t);
+  const storage = new FileStorage(root);
+  const layout = schema(
+    field('id', 'integer'), field('record', schema(field('child', 'integer'))), field('empty', 'void'),
+  );
+  const metadata = {
+    id: 'table', format: { provider: 'parquet', options: {} }, schemaString: JSON.stringify(layout),
+    partitionColumns: [], configuration: { 'delta.checkpoint.writeStatsAsStruct': 'true' },
+  };
+  const state = {
+    version: 0n, protocol: { minReaderVersion: 1, minWriterVersion: 2 }, metadata, schema: layout,
+    transactions: new Map(), domainMetadata: new Map(), removed: new Map(),
+    active: new Map([['part.parquet', {
+      path: 'part.parquet', size: 1, modificationTime: 1, dataChange: true, partitionValues: {}, stats: '{bad',
+      stats_parsed: { numRecords: 1n, tightBounds: true, minValues: 7, maxValues: 7, nullCount: 0 },
+    }]]),
+  };
+  const path = await writeCheckpoint(storage, state, {});
+  const rows = await readParquetRecords(storage, path);
+  assert.equal(rows.find(({ add }) => add)?.add.stats_parsed.minValues, null);
+});
+
 test('ignores invalid or incomplete multipart checkpoint groups and malformed hints', async () => {
   const entries = [
     { name: '00000000000000000007.checkpoint.0000000000.0000000001.parquet' },
@@ -135,6 +167,9 @@ test('ignores invalid or incomplete multipart checkpoint groups and malformed hi
   ];
   assert.deepEqual(checkpoints(entries), []);
   assert.equal(await lastCheckpointVersion({ read: async () => new TextEncoder().encode('{bad json') }), undefined);
+  assert.equal(await lastCheckpointVersion({ read: async () => new TextEncoder().encode('{"version":"1"}') }), undefined);
+  const duplicate = '00000000000000000007.checkpoint.parquet';
+  assert.equal(checkpoints([{ name: duplicate }, { name: duplicate }]).length, 2);
 
   let marker;
   const storage = {

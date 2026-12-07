@@ -1,4 +1,5 @@
-import { DeltaError, requireDefined } from './errors.js';
+import { mapInBatches } from './async-batches.js';
+import { DeltaError, hasErrorCode, requireDefined } from './errors.js';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +7,7 @@ import { checkpointSidecarName } from './checkpoint.js';
 import type { Checkpoint } from './checkpoint.js';
 import { deletionVectorPath } from './deletion-vector.js';
 import { FileStorage, syncPublishedDirectories } from './fs-storage.js';
-import { commitTimestamp, decodeActions, DeltaVersionError, listLog, loadSnapshot, readCommitBatches } from './log.js';
+import { commitTimestamp, decodeActions, DeltaVersionError, inCommitTimestampStart, listLog, loadSnapshot, readCommit, readCommitBatches } from './log.js';
 import type { LogIndex, SnapshotState } from './log.js';
 import { readParquetRecords } from './parquet.js';
 import { columnMapping, physicalName } from './protocol.js';
@@ -40,10 +41,6 @@ function vacuumRetention(state: SnapshotState, options: VacuumOptions): { retent
     throw new DeltaError('INVALID_ARGUMENT', 'Delta vacuum retention is shorter than the configured deleted-file retention');
   }
   return { retention, minimum };
-}
-
-function missing(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
 function localKey(root: string, path: string): string | undefined {
@@ -82,7 +79,7 @@ function protectedPaths(storage: DeltaStorage) {
           const physical = localKey(root, await realpath(path));
           if (physical !== undefined) {keys.add(physical);}
         } catch (error) {
-          if (!missing(error)) {throw error;}
+          if (!hasErrorCode(error, 'ENOENT')) {throw error;}
         }
       }
       external.clear();
@@ -111,17 +108,40 @@ function firstContiguousCommit(index: LogIndex, head: bigint): bigint {
   return version + 1n;
 }
 
-async function* datedCommits(storage: DeltaStorage, state: SnapshotState, index: LogIndex) {
-  const versions = [...index.commits.keys()].filter((version) => version <= state.version).sort((a, b) => a < b ? -1 : 1);
+async function recentCommitStart(
+  storage: DeltaStorage, state: SnapshotState, index: LogIndex, versions: readonly bigint[], cutoff: number,
+): Promise<number | undefined> {
+  const ictStart = inCommitTimestampStart(state);
+  const ictIndex = ictStart === undefined ? versions.length : versions.findIndex((version) => version >= ictStart.version);
+  const legacyEnd = ictIndex === -1 ? versions.length : ictIndex;
   let previous = -Infinity;
-  for await (const batch of readCommitBatches(storage, versions)) {
-    for (const { version, actions } of batch) {
-      const time = await logTimestamp(storage, state, version, actions, index.modificationTimes.get(version));
-      // Legacy file clocks can go backwards. Use the same ordering as timestamp time travel.
-      previous = time === undefined ? Infinity : Math.max(time, previous + 1);
-      yield { version, actions, time: Number.isSafeInteger(previous) ? previous : undefined };
+  for await (const times of mapInBatches(versions, 16, async (version) => ({
+      version,
+      time: await logTimestamp(storage, state, version, [], index.modificationTimes.get(version)),
+  }), legacyEnd)) {
+    for (const { version, time } of times) {
+      if (time === undefined) {return versions.indexOf(version);}
+      previous = Math.max(time, previous + 1);
+      if (!Number.isSafeInteger(previous) || previous >= cutoff) {return versions.indexOf(version);}
     }
   }
+  if (legacyEnd === versions.length) {return;}
+  if (previous + 1 >= cutoff) {return legacyEnd;}
+
+  let low = legacyEnd;
+  let high = versions.length;
+  while (low < high) {
+    const middle = low + ((high - low) >>> 1);
+    const version = requireDefined(versions[middle]);
+    const actions = await readCommit(storage, version);
+    const time = await logTimestamp(storage, state, version, actions, index.modificationTimes.get(version));
+    if (time === undefined) {return legacyEnd;}
+    const effective = Math.max(time, previous + middle - legacyEnd + 1);
+    if (!Number.isSafeInteger(effective)) {return legacyEnd;}
+    if (effective >= cutoff) {high = middle;}
+    else {low = middle + 1;}
+  }
+  return low < versions.length ? low : undefined;
 }
 
 async function protectRecentLogFiles(
@@ -129,12 +149,17 @@ async function protectRecentLogFiles(
 ): Promise<boolean> {
   const index = await listLog(storage);
   const first = firstContiguousCommit(index, state.version);
-  let coversCutoff = first === 0n;
-  for await (const { version, actions, time } of datedCommits(storage, state, index)) {
-    if (version >= first && time !== undefined && time < cutoff) {coversCutoff = true;}
-    for (const { cdc, remove } of actions) {
-      if (cdc && (time === undefined || time >= cutoff)) {references.protect(cdc.path);}
-      if (remove && retainedRemoval(remove.deletionTimestamp, cutoff)) {references.protectFile(remove);}
+  const versions = [...index.commits.keys()].filter((version) => version <= state.version).sort((a, b) => a < b ? -1 : 1);
+  const recent = await recentCommitStart(storage, state, index, versions, cutoff);
+  const firstIndex = versions.indexOf(first);
+  const coversCutoff = first === 0n || firstIndex >= 0 && (recent === undefined || firstIndex < recent);
+  if (recent === undefined) {return coversCutoff;}
+  for await (const batch of readCommitBatches(storage, versions.slice(recent))) {
+    for (const { actions } of batch) {
+      for (const { cdc, remove } of actions) {
+        if (cdc) {references.protect(cdc.path);}
+        if (remove && retainedRemoval(remove.deletionTimestamp, cutoff)) {references.protectFile(remove);}
+      }
     }
   }
   return coversCutoff;
@@ -169,7 +194,7 @@ export async function vacuumCandidates(storage: DeltaStorage, state: SnapshotSta
     });
   };
   const candidates: StorageFile[] = [];
-  const files = storage instanceof FileStorage ? storage.walk('', include, storage.constructor === FileStorage) : storage.walk('');
+  const files = storage.walk('', include, storage.constructor === FileStorage);
   let filesProcessed = 0;
   for await (const file of files) {
     throwIfAborted(options.signal);
@@ -202,7 +227,7 @@ export async function removeVacuumCandidates(
         await storage.remove(key);
         removed.push(key);
       } catch (error) {
-        if (!missing(error)) {throw error;}
+        if (!hasErrorCode(error, 'ENOENT')) {throw error;}
       }
       filesProcessed++;
       options.onProgress?.({ operation: 'vacuum', phase: 'removing', filesProcessed, filesTotal: candidates.length });
@@ -277,7 +302,7 @@ async function staleLogTemporaryFiles(
       const time = modifiedAt ?? (await storage.stat?.(key))?.modifiedAt;
       if (time !== undefined && time < cutoff) {candidates.push(key);}
     } catch (error) {
-      if (!missing(error)) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT')) {throw error;}
     }
   }
   return candidates;
@@ -301,7 +326,7 @@ async function orphanSidecarPaths(
       const time = modifiedAt ?? (await storage.stat?.(key))?.modifiedAt;
       if (time !== undefined && time < oldest) {candidates.push(key);}
     } catch (error) {
-      if (!missing(error)) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT')) {throw error;}
     }
   }
   return candidates;
@@ -313,11 +338,11 @@ export async function metadataCleanupCandidates(storage: DeltaStorage, state: Sn
   const cutoff = Math.floor((now - retention) / dayMillis) * dayMillis;
   const [index, entries] = await Promise.all([listLog(storage), storage.list('_delta_log')]);
   const candidates = await staleLogTemporaryFiles(storage, entries, cutoff);
+  const versions = [...index.commits.keys()].filter((version) => version <= state.version).sort((a, b) => a < b ? -1 : 1);
+  const recent = await recentCommitStart(storage, state, index, versions, cutoff);
   let cutoffVersion: bigint | undefined;
-  for await (const { version, time } of datedCommits(storage, state, index)) {
-    if (time === undefined || time > cutoff) {break;}
-    cutoffVersion = version;
-  }
+  if (recent === undefined) {cutoffVersion = versions.at(-1);}
+  else if (recent > 0) {cutoffVersion = versions[recent - 1];}
   if (cutoffVersion === undefined) {return candidates.sort();}
 
   const firstContiguous = firstContiguousCommit(index, state.version);
@@ -352,7 +377,7 @@ export async function removeMetadataCleanupCandidates(storage: DeltaStorage, can
       const info = await storage.stat(key);
       observed.push({ key, size: info.size, modifiedAt: info.modifiedAt ?? 0 });
     } catch (error) {
-      if (!missing(error)) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT')) {throw error;}
     }
   }
   const removed: string[] = [];
@@ -364,7 +389,7 @@ export async function removeMetadataCleanupCandidates(storage: DeltaStorage, can
       await storage.remove(file.key);
       removed.push(file.key);
     } catch (error) {
-      if (!missing(error)) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT')) {throw error;}
     }
   }
   if (storage instanceof FileStorage && removed.length) {await storage[syncPublishedDirectories](removed);}

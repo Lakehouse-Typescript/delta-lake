@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, openTable } from 'delta-typescript';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type = 'integer', nullable = false) => ({ name, type, nullable, metadata: {} });
 const schema = (...fields) => ({ type: 'struct', fields });
@@ -12,11 +12,7 @@ const logPath = (root, version) => join(root, '_delta_log', `${String(version).p
 const log = async (root, version) => (await readFile(logPath(root, version), 'utf8')).trimEnd().split('\n').map(JSON.parse);
 const writeLog = (root, version, actions) => writeFile(logPath(root, version), actions.map(JSON.stringify).join('\n') + '\n');
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-features-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-features-');
 
 test('supports ordinary commits on a vacuumProtocolCheck table', async (t) => {
   const root = await directory(t);
@@ -57,7 +53,7 @@ test('enables in-commit timestamps over legacy history and increments them after
   assert.equal((await openTable(root, { timestamp: first - 1 })).version, 0n);
   assert.equal((await openTable(root, { timestamp: second })).version, 2n);
   const latest = await pinned.latest();
-  assert.deepEqual((await latest.history(3)).map(({ timestamp }) => timestamp), [third, second, first]);
+  assert.deepEqual((await latest.history({ limit: 3 })).map(({ timestamp }) => timestamp), [third, second, first]);
   const changes = await Array.fromAsync(latest.changes(2n));
   assert.deepEqual(changes.map(({ _commit_timestamp }) => _commit_timestamp.getTime()), [second, third]);
 });
@@ -115,14 +111,14 @@ test('writes inline and file-backed masks, and change replay diffs repeated mask
     deletionVectors: true, changeDataFeed: true, rows: Array.from({ length: 12_000 }, (_, id) => ({ id })),
   });
   const path = table.files()[0].path;
-  table = await table.delete({ op: 'eq', column: 'id', value: 5 });
+  table = await table.delete({ where: { op: 'eq', column: 'id', value: 5 } });
   assert.equal(table.files()[0].path, path);
   assert.equal(table.files()[0].deletionVector.storageType, 'i');
   assert.equal(JSON.parse(table.files()[0].stats).numRecords, 12_000);
   assert.equal(JSON.parse(table.files()[0].stats).maxValues.id, 11_999);
   assert.equal(JSON.parse(table.files()[0].stats).tightBounds, false);
 
-  table = await table.delete({ op: 'lt', column: 'id', value: 5_000 });
+  table = await table.delete({ where: { op: 'lt', column: 'id', value: 5_000 } });
   assert.equal(table.files()[0].path, path);
   assert.equal(table.files()[0].deletionVector.storageType, 'u');
   assert.equal(Number(table.files()[0].deletionVector.cardinality), 5_000);
@@ -143,7 +139,7 @@ test('removes a staged deletion-vector sidecar when a pinned write loses the log
     deletionVectors: true, rows: Array.from({ length: 12_000 }, (_, id) => ({ id })),
   });
   const winner = await stale.append([{ id: 20_000 }]);
-  await assert.rejects(stale.delete({ op: 'lt', column: 'id', value: 5_000 }), /commit version 1 already exists/);
+  await assert.rejects(stale.delete({ where: { op: 'lt', column: 'id', value: 5_000 } }), /commit version 1 already exists/);
   assert.ok(!(await readdir(root)).some((name) => name.startsWith('deletion_vector_')));
   assert.equal((await winner.read()).length, 12_001);
 });
@@ -154,9 +150,9 @@ test('restores physical row count from a stats-free checkpoint and infers restor
     deletionVectors: true, changeDataFeed: true, rows: [{ id: 1 }, { id: 2 }, { id: 3 }],
   });
   table = await table.setProperties({ 'delta.checkpoint.writeStatsAsJson': 'false' });
-  table = await table.delete({ op: 'eq', column: 'id', value: 2 });
+  table = await table.delete({ where: { op: 'eq', column: 'id', value: 2 } });
   await table.checkpoint();
-  table = await table.delete({ op: 'eq', column: 'id', value: 3 });
+  table = await table.delete({ where: { op: 'eq', column: 'id', value: 3 } });
   table = await table.restore(2n);
 
   const restoredAdd = (await log(root, 4)).find(({ add }) => add).add;

@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import { test } from 'node:test';
 import { FileStorage, syncPublishedDirectories } from '../dist/fs-storage.js';
-import { ensureDataExists, metadataCleanupCandidates, removeVacuumCandidates, vacuumCandidates } from '../dist/maintenance.js';
+import { ensureDataExists, metadataCleanupCandidates, removeMetadataCleanupCandidates, removeVacuumCandidates, vacuumCandidates } from '../dist/maintenance.js';
 import { encodeCommit } from '../dist/log.js';
-
-async function directory(t, prefix) {
-  const root = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+import { tempDirectory } from './temp-directory.mjs';
 
 test('removes only unchanged in-root candidates and tolerates missing entries', async (t) => {
-  const root = await directory(t, 'delta-vacuum-remove-');
-  const outside = await directory(t, 'delta-vacuum-outside-');
+  const root = await tempDirectory(t, 'delta-vacuum-remove-');
+  const outside = await tempDirectory(t, 'delta-vacuum-outside-');
   const storage = new FileStorage(root);
   await writeFile(join(root, 'safe.parquet'), 'safe');
   await writeFile(join(root, 'changed.parquet'), 'changed');
@@ -37,7 +32,7 @@ test('removes only unchanged in-root candidates and tolerates missing entries', 
 });
 
 test('reports removal and directory sync failures together', async (t) => {
-  const root = await directory(t, 'delta-vacuum-failures-');
+  const root = await tempDirectory(t, 'delta-vacuum-failures-');
   const storage = new FileStorage(root, { syncWrites: false });
   await writeFile(join(root, 'first.parquet'), 'first');
   await writeFile(join(root, 'second.parquet'), 'second');
@@ -59,7 +54,7 @@ test('reports removal and directory sync failures together', async (t) => {
 });
 
 test('rethrows a standalone removal failure', async (t) => {
-  const root = await directory(t, 'delta-vacuum-single-failure-');
+  const root = await tempDirectory(t, 'delta-vacuum-single-failure-');
   const storage = new FileStorage(root);
   await writeFile(join(root, 'blocked.parquet'), 'blocked');
   const modifiedAt = (await storage.stat('blocked.parquet')).modifiedAt;
@@ -79,6 +74,39 @@ test('removes matching files through a non-filesystem storage backend', async ()
     { key: 'same.parquet', modifiedAt: 5 }, { key: 'changed.parquet', modifiedAt: 5 },
   ]), ['same.parquet']);
   assert.deepEqual(removed, ['same.parquet']);
+});
+
+test('rechecks metadata candidates before removal and tolerates files disappearing', async () => {
+  const counts = new Map();
+  const removed = [];
+  const storage = {
+    async stat(key) {
+      const count = counts.get(key) ?? 0;
+      counts.set(key, count + 1);
+      if (key === 'missing-first' || key === 'missing-second' && count > 0) {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+      if (key === 'changed-size' && count > 0) {return { size: 2, modifiedAt: 5 };}
+      if (key === 'changed-time' && count > 0) {return { size: 1, modifiedAt: 6 };}
+      return { size: 1, modifiedAt: key === 'missing-time' ? undefined : 5 };
+    },
+    async remove(key) {
+      if (key === 'missing-remove') {throw Object.assign(new Error('missing'), { code: 'ENOENT' });}
+      removed.push(key);
+    },
+  };
+  const candidates = ['missing-first', 'missing-second', 'changed-size', 'changed-time', 'missing-time', 'missing-remove', 'kept']
+    .sort();
+  assert.deepEqual(await removeMetadataCleanupCandidates(storage, candidates), ['kept', 'missing-time']);
+  assert.deepEqual(removed, ['kept', 'missing-time']);
+  await assert.rejects(removeMetadataCleanupCandidates({}, []), /does not support safe metadata cleanup/);
+
+  await assert.rejects(removeMetadataCleanupCandidates({
+    async stat() {throw new Error('metadata stat failed');}, async remove() {},
+  }, ['broken']), /metadata stat failed/);
+  await assert.rejects(removeMetadataCleanupCandidates({
+    async stat() {return { size: 1 };}, async remove() {throw new Error('metadata remove failed');},
+  }, ['remove-failed']), /metadata remove failed/);
 });
 
 test('checks local and external data through stat or a one-byte read fallback', async () => {
@@ -145,4 +173,106 @@ test('skips external vacuum aliases on non-filesystem storage and handles undate
   assert.deepEqual(await metadataCleanupCandidates(undated, {
     ...state, active: new Map(), metadata: { ...state.metadata, configuration: {} },
   }), []);
+});
+
+test('binary-searches in-commit timestamps across the retention cutoff', async () => {
+  const day = 86_400_000;
+  const cutoff = Math.floor(Date.now() / day) * day;
+  const versions = [0n, 1n, 2n, 3n];
+  const paths = new Map();
+  const entries = versions.map((version) => {
+    const name = `${version.toString().padStart(20, '0')}.json`;
+    const info = version === 0n
+      ? { timestamp: cutoff - 4 * day }
+      : { timestamp: cutoff - day, inCommitTimestamp: version === 3n ? cutoff + 1 : cutoff - Number(4n - version) * day };
+    paths.set(`_delta_log/${name}`, encodeCommit(version, [{ commitInfo: info }])[1]);
+    return { name, modifiedAt: cutoff - 4 * day };
+  });
+  const reads = [];
+  const storage = {
+    async list(directory) { return directory === '_delta_log' ? entries : []; },
+    async read(key) { reads.push(key); return paths.get(key); },
+  };
+  const state = {
+    version: 3n,
+    protocol: { minReaderVersion: 1, minWriterVersion: 7, writerFeatures: ['inCommitTimestamp'] },
+    metadata: { configuration: {
+      'delta.logRetentionDuration': 'interval 0 days',
+      'delta.enableInCommitTimestamps': 'true',
+      'delta.inCommitTimestampEnablementVersion': '1',
+      'delta.inCommitTimestampEnablementTimestamp': String(cutoff - 4 * day),
+    }, partitionColumns: [] },
+    schema: { type: 'struct', fields: [] },
+    active: new Map(), removed: new Map(),
+  };
+
+  assert.deepEqual(await metadataCleanupCandidates(storage, state), []);
+  assert.deepEqual(reads, [
+    `_delta_log/${versions[2].toString().padStart(20, '0')}.json`,
+    `_delta_log/${versions[3].toString().padStart(20, '0')}.json`,
+  ]);
+});
+
+test('handles a missing staged log file and refuses uncovered extended-retention vacuum', async () => {
+  const state = {
+    version: 0n,
+    protocol: { minReaderVersion: 1, minWriterVersion: 2 },
+    metadata: { configuration: { 'delta.logRetentionDuration': 'interval 0 days',
+      'delta.deletedFileRetentionDuration': 'interval 0 hours' }, partitionColumns: [] },
+    schema: { type: 'struct', fields: [] }, active: new Map(), removed: new Map(),
+  };
+  const staged = '.delta-123e4567-e89b-12d3-a456-426614174000.tmp';
+  const missing = Object.assign(new Error('missing'), { code: 'ENOENT' });
+  const storage = {
+    async list(directory) { return directory === '_delta_log' ? [{ name: staged }] : []; },
+    async stat() { throw missing; },
+  };
+  assert.deepEqual(await metadataCleanupCandidates(storage, state), []);
+
+  const orphanStorage = {
+    async list() { return []; },
+    async *walk() { yield { key: 'old.parquet', modifiedAt: 0 }; },
+  };
+  assert.deepEqual(await vacuumCandidates(orphanStorage, state, { retentionHours: 1 }), []);
+});
+
+test('rethrows staged-file stat failures that are not missing-file errors', async () => {
+  const state = {
+    version: 0n,
+    protocol: { minReaderVersion: 1, minWriterVersion: 2 },
+    metadata: { configuration: { 'delta.logRetentionDuration': 'interval 0 days' }, partitionColumns: [] },
+    schema: { type: 'struct', fields: [] }, active: new Map(), removed: new Map(),
+  };
+  const failure = new Error('staged file stat failed');
+  await assert.rejects(metadataCleanupCandidates({
+    async list(directory) {
+      return directory === '_delta_log' ? [{ name: '.delta-123e4567-e89b-12d3-a456-426614174000.tmp' }] : [];
+    },
+    async stat() { throw failure; },
+  }, state), (error) => error === failure);
+});
+
+test('resolves absolute filesystem aliases and skips missing and remote references', async (t) => {
+  const root = await tempDirectory(t, 'delta-vacuum-aliases-');
+  await mkdir(join(root, '_delta_log'));
+  await writeFile(join(root, 'protected.parquet'), 'protected');
+  const storage = new FileStorage(root);
+  storage.walk = async function* () {
+    yield { key: 'protected.parquet', modifiedAt: 0 };
+    yield { key: 'orphan.parquet', modifiedAt: 0 };
+  };
+  const state = {
+    version: 0n,
+    protocol: { minReaderVersion: 1, minWriterVersion: 2 },
+    metadata: { configuration: {}, partitionColumns: [] },
+    schema: { type: 'struct', fields: [] },
+    active: new Map([
+      ['absolute', { path: join(root, 'protected.parquet') }],
+      ['missing', { path: `file://${join(root, 'missing.parquet')}` }],
+      ['remote', { path: 's3://bucket/object.parquet' }],
+    ]),
+    removed: new Map(),
+  };
+  assert.deepEqual((await vacuumCandidates(storage, state, { retentionHours: 0, enforceRetention: false }))
+    .map(({ key }) => key), ['orphan.parquet']);
 });

@@ -1,7 +1,8 @@
 import { DeltaError, requireDefined } from './errors.js';
-import { asRecord, parseJson } from './protocol.js';
+import { asRecord, isStringList, parseJson, versionName } from './protocol.js';
 import type { Action, AddFile, DomainMetadata, Metadata, Protocol, RemoveFile, TransactionId } from './protocol.js';
-import { isRecord } from './schema.js';
+import { isNumberOrBigint, isRecord } from './schema.js';
+import type { DeltaStorage } from './storage.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -11,16 +12,14 @@ function stringMap(value: unknown, nullable: boolean): Record<string, string | n
   const wrapper = isRecord(value) ? Object.values(value) : [];
   const source: unknown = wrapper.length === 1 && Array.isArray(wrapper[0]) ? wrapper[0] : value;
   const record = asRecord(source);
-  const strings: Record<string, string> = {};
-  const nullableStrings: Record<string, string | null> = {};
+  const entries: [string, string | null][] = [];
   for (const [key, entry] of Object.entries(record)) {
     if (typeof entry === 'string') {
-      strings[key] = entry;
-      nullableStrings[key] = entry;
-    } else if (nullable && entry === null) {nullableStrings[key] = null;}
+      entries.push([key, entry]);
+    } else if (nullable && entry === null) {entries.push([key, null]);}
     else {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta string map');}
   }
-  return nullable ? nullableStrings : strings;
+  return Object.fromEntries(entries);
 }
 
 export function action(row: unknown): Action {
@@ -28,10 +27,6 @@ export function action(row: unknown): Action {
   const entries = Object.entries(row).filter(([, part]) => part != null);
   if (entries.length !== 1) {throw new DeltaError('INVALID_METADATA', 'Multiple actions in one Delta log row');}
   return normalizeAction(Object.fromEntries(entries));
-}
-
-function isNumberOrBigint(value: unknown): value is number | bigint {
-  return typeof value === 'number' || typeof value === 'bigint';
 }
 
 function optionalNumberOrBigint(value: unknown): boolean {
@@ -57,20 +52,15 @@ function isDeletionVector(value: unknown): boolean {
     && (value.offset === undefined || value.offset === null || typeof value.offset === 'number');
 }
 
-function validStringMap(value: unknown, nullable: boolean): boolean {
+function validStringMap(value: unknown): boolean {
   try {
-    if (nullable) {stringMap(value, true);}
-    else {stringMap(value, false);}
+    stringMap(value, false);
     return true;
   } catch {return false;}
 }
 
 function optionalStringList(value: unknown): boolean {
-  return value == null || stringList(value);
-}
-
-function stringList(value: unknown): value is string[] {
-  return Array.isArray(value) && Array.from<unknown>(value).every((entry) => typeof entry === 'string');
+  return value == null || isStringList(value);
 }
 
 function isProtocol(value: unknown): value is Protocol {
@@ -80,7 +70,7 @@ function isProtocol(value: unknown): value is Protocol {
 
 function isMetadata(value: unknown): value is Metadata {
   return isRecord(value) && typeof value.id === 'string' && typeof value.schemaString === 'string'
-    && isRecord(value.format) && typeof value.format.provider === 'string' && stringList(value.partitionColumns)
+    && isRecord(value.format) && typeof value.format.provider === 'string' && isStringList(value.partitionColumns)
     && optionalString(value.name) && optionalString(value.description) && optionalNumberOrBigint(value.createdTime);
 }
 
@@ -90,7 +80,7 @@ function isAddFile(value: unknown): value is AddFile {
     && optionalString(value.stats) && optionalString(value.clusteringProvider)
     && (value.stats_parsed === undefined || value.stats_parsed === null || isRecord(value.stats_parsed))
     && nullableNumberOrBigint(value.baseRowId) && nullableNumberOrBigint(value.defaultRowCommitVersion)
-    && isDeletionVector(value.deletionVector) && validStringMap(value.tags ?? {}, false);
+    && isDeletionVector(value.deletionVector) && validStringMap(value.tags ?? {});
 }
 
 function isRemoveFile(value: unknown): value is RemoveFile {
@@ -98,7 +88,7 @@ function isRemoveFile(value: unknown): value is RemoveFile {
     && nullableNumberOrBigint(value.deletionTimestamp) && nullableNumberOrBigint(value.size)
     && optionalBoolean(value.extendedFileMetadata) && optionalString(value.stats)
     && nullableNumberOrBigint(value.baseRowId) && nullableNumberOrBigint(value.defaultRowCommitVersion)
-    && isDeletionVector(value.deletionVector) && validStringMap(value.tags ?? {}, false);
+    && isDeletionVector(value.deletionVector) && validStringMap(value.tags ?? {});
 }
 
 function isTransaction(value: unknown): value is TransactionId {
@@ -240,3 +230,8 @@ export function decodeActions(bytes: Uint8Array, filename: string): Action[] {
   return actions;
 }
 
+
+export async function readCommit(storage: DeltaStorage, version: bigint): Promise<Action[]> {
+  const filename = `_delta_log/${versionName(version)}.json`;
+  return decodeActions(await storage.read(filename), filename);
+}

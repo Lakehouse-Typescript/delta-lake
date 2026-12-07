@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
+
 import { createTable, FileStorage, openTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 
@@ -16,11 +15,7 @@ class TrackLogReads extends FileStorage {
   }
 }
 
-async function storageFor(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-changes-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return new TrackLogReads(path);
-}
+const storageFor = async (t) => new TrackLogReads(await tempDirectory(t, 'delta-changes-'));
 
 test('a change feed visits each commit once as its range grows', async (t) => {
   const storage = await storageFor(t);
@@ -39,7 +34,7 @@ test('a change feed visits each commit once as its range grows', async (t) => {
 test('a change feed can start at a retained checkpoint when preimages are available', async (t) => {
   const storage = await storageFor(t);
   let table = await createTable(storage, schema, { changeDataFeed: true, rows: [{ id: 1 }] });
-  table = await table.update(() => true, { id: 2 });
+  table = await table.update({ where: () => true, values: { id: 2 } });
   await table.checkpoint();
   await storage.remove('_delta_log/00000000000000000000.json');
   table = await table.append([{ id: 3 }]);
@@ -54,6 +49,8 @@ test('the change feed resolves a remove against the preceding snapshot', async (
   const storage = await storageFor(t);
   let table = await createTable(storage, schema, { changeDataFeed: true, rows: [{ id: 1 }] });
   table = await table.append([{ id: 2 }]);
+  const changesSince = await Array.fromAsync(table.changesSince(0n));
+  assert.ok(changesSince.some(({ id, _change_type }) => id === 2 && _change_type === 'insert'));
   table = await table.restore(0);
   const changes = await Array.fromAsync(table.changes(2, 2));
   assert.deepEqual(changes.map(({ id, _change_type, _commit_version }) => [id, _change_type, _commit_version]), [

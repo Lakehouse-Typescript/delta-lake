@@ -1,8 +1,11 @@
+import { timestampStatsText } from './statistics-format.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { compareUtf8 } from './byte-order.js';
 import { json, parseJson, physicalName } from './protocol.js';
 import type { AddFile, ColumnMappingMode, DomainMetadata } from './protocol.js';
-import { dateToEpochDays, decimalType, decimalUnscaled, isRecord, own, serializePartition, setRowValue } from './schema.js';
+import {
+  dateToEpochDays, decimalString, decimalType, decimalUnscaled, isNumberOrBigint, isRecord, own, setRowValue,
+} from './schema.js';
 import type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 import type { ColumnPath } from './schema-evolution.js';
 
@@ -23,6 +26,11 @@ export interface ClusteringStatistics {
 
 function isUnknownArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
+}
+
+function isStringPath(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0
+    && Array.from<unknown>(value).every((name) => typeof name === 'string' && name.length > 0);
 }
 
 function pathSegments(path: unknown): string[] {
@@ -153,17 +161,11 @@ export function parseClusteringColumns(
   if (!isRecord(decoded) || !Array.isArray(decoded.clusteringColumns)) {
     throw new DeltaError('INVALID_METADATA', 'Invalid Delta clustering metadata');
   }
-  const paths = Array.from<unknown>(decoded.clusteringColumns);
-  if (paths.some((path) => !Array.isArray(path)
-    || Array.from<unknown>(path).length === 0
-    || Array.from<unknown>(path).some((name) => typeof name !== 'string' || name.length === 0))) {
-    throw new DeltaError('INVALID_METADATA', 'Invalid Delta clustering metadata');
-  }
-  const columns = paths.map((path) => {
-    if (!Array.isArray(path)) {throw new DeltaError('INVALID_METADATA', 'Invalid Delta clustering metadata');}
-    const segments = Array.from<unknown>(path);
-    return resolvePhysicalPath(schema, segments.map((name) => String(name)), mode);
+  const paths = Array.from<unknown>(decoded.clusteringColumns).map((path) => {
+    if (!isStringPath(path)) {throw new DeltaError('INVALID_METADATA', 'Invalid Delta clustering metadata');}
+    return path;
   });
+  const columns = paths.map((path) => resolvePhysicalPath(schema, path, mode));
   validateUnique(columns);
   return columns;
 }
@@ -225,7 +227,7 @@ function compareValues(left: unknown, right: unknown, field: DeltaField): number
 }
 
 function integerValue(value: unknown): number | bigint {
-  if (typeof value !== 'number' && typeof value !== 'bigint') {
+  if (!isNumberOrBigint(value)) {
     throw new DeltaError('INVALID_METADATA', 'Expected a numeric Delta clustering value');
   }
   return value;
@@ -288,7 +290,9 @@ function deleteNestedValue(target: Record<string, unknown>, path: readonly strin
 }
 
 function statBound(value: unknown, field: DeltaField): unknown {
-  if (field.type === 'timestamp' || field.type === 'timestamp_ntz') {return serializePartition(value, field);}
+  if (field.type === 'timestamp' || field.type === 'timestamp_ntz') {return timestampStatsText(value, field.type);}
+  const decimal = typeof field.type === 'string' ? decimalType(field.type) : undefined;
+  if (decimal) {return JSON.rawJSON(decimalString(decimalUnscaled(value, decimal.precision, decimal.scale), decimal.scale));}
   return value;
 }
 
@@ -350,13 +354,19 @@ export class ClusteringStatisticsCollector {
   }
 }
 
+function copyStatistics(value: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [
+    key, isRecord(child) && !JSON.isRawJSON(child) ? copyStatistics(child) : child,
+  ]));
+}
+
 export function mergeClusteringStatistics(
   baseValue: unknown, numRecords: number | bigint, columns: readonly ClusteringColumn[], additions: ClusteringStatistics,
 ): Record<string, unknown> {
-  const base = isRecord(baseValue) ? structuredClone(baseValue) : {};
-  const nullCount = isRecord(base.nullCount) ? structuredClone(base.nullCount) : {};
-  const minValues = isRecord(base.minValues) ? structuredClone(base.minValues) : {};
-  const maxValues = isRecord(base.maxValues) ? structuredClone(base.maxValues) : {};
+  const base = isRecord(baseValue) ? { ...baseValue } : {};
+  const nullCount = isRecord(base.nullCount) ? copyStatistics(base.nullCount) : {};
+  const minValues = isRecord(base.minValues) ? copyStatistics(base.minValues) : {};
+  const maxValues = isRecord(base.maxValues) ? copyStatistics(base.maxValues) : {};
   for (const column of columns) {
     const path = column.physicalPath;
     const nulls = nestedValue(additions.nullCount, path);

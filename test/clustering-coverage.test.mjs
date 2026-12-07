@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { createTable } from '../dist/index.js';
 import {
   ClusteringStatisticsCollector,
   clusteringDomainMetadata,
@@ -8,7 +12,9 @@ import {
   mergeClusteringStatistics,
   parseClusteringColumns,
   resolveClusteringColumns,
+  resolveStatisticsColumns,
 } from '../dist/clustering.js';
+import { clusteringFileIsSorted, clusterStatisticsForFile } from '../dist/table-support.js';
 
 const field = (name, type, metadata = {}) => ({ name, type, nullable: true, metadata });
 const struct = (...fields) => ({ type: 'struct', fields });
@@ -86,7 +92,7 @@ test('orders nulls, nested values, decimals, strings, booleans, and non-finite n
   assert.equal(compareRowsByClusteringColumns({ time: 1n }, { time: 2n }, timestamps), -1);
 });
 
-test('collects, merges, and validates clustering statistics', () => {
+test('collects, merges, and validates clustering statistics', async (t) => {
   const columns = resolveClusteringColumns(schema, [
     ['profile', 'age'], 'score', 'time',
   ], 'name');
@@ -141,6 +147,36 @@ test('collects, merges, and validates clustering statistics', () => {
     assert.deepEqual(result.minValues, expected);
     assert.deepEqual(result.maxValues, expected);
   }
+
+  const id = field('id', 'integer');
+  const simpleSchema = struct(id);
+  const simpleColumn = { path: ['id'], physicalPath: ['id'], field: id };
+  assert.throws(() => resolveClusteringColumns(simpleSchema, [123], 'none'), /one or more names/);
+  assert.throws(() => resolveClusteringColumns(simpleSchema, [['missing']], 'none'), /Unknown Delta clustering column/);
+  assert.throws(() => resolveStatisticsColumns([id], [123], 'none'), /one or more names/);
+  assert.deepEqual(resolveStatisticsColumns([id], [['missing'], ['id', 'nested']], 'none'), []);
+  assert.throws(() => compareRowsByClusteringColumns({ id: 'one' }, { id: 'two' }, [
+    { ...simpleColumn, field: field('id', 'long') },
+  ]), /numeric Delta clustering value/);
+  assert.throws(() => compareRowsByClusteringColumns({ id: 1 }, { id: 2 }, [
+    { ...simpleColumn, field: field('id', simpleSchema) },
+  ]), /scalar Delta clustering column/);
+  assert.equal(hasClusteringStatistics({
+    path: 'part.parquet', size: 1, dataChange: true, partitionValues: {},
+    stats_parsed: { numRecords: 9_007_199_254_740_993n, nullCount: { id: 0n }, minValues: { id: 1 }, maxValues: { id: 1 } },
+  }, [simpleColumn]), true);
+  assert.deepEqual(mergeClusteringStatistics({ minValues: { parent: 5 }, maxValues: { parent: 5 } }, 1,
+    [{ ...simpleColumn, path: ['parent', 'id'], physicalPath: ['parent', 'id'] }],
+    { nullCount: {}, minValues: {}, maxValues: {} }).minValues, { parent: 5 });
+
+  const root = await mkdtemp(join(tmpdir(), 'delta-clustering-statistics-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const table = await createTable(root, simpleSchema, { rows: [{ id: 2 }, { id: 1 }] });
+  const [file] = table.files();
+  const columnsForFile = [simpleColumn];
+  assert.equal(await clusteringFileIsSorted(table._storage, file, simpleSchema, table.metadata, table.protocol, columnsForFile), false);
+  assert.match((await clusterStatisticsForFile(table._storage, { ...file, stats: 'bad stats' },
+    simpleSchema, table.metadata, table.protocol, columnsForFile)).stats, /"numRecords":2/);
 });
 
 test('covers equal-prefix clustering order and sparse statistics cleanup', () => {

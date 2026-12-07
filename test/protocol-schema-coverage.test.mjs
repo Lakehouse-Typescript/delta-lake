@@ -10,6 +10,7 @@ import {
   normalizeField, normalizeRow, normalizeValue, own, parsePartition, rowNormalizer, serializePartition,
   setRowValue, timestampParsers, validateSchema,
 } from '../dist/schema.js';
+import { s } from '../dist/schema-builder.js';
 
 const field = (name, type, nullable = true, metadata = {}) => ({ name, type, nullable, metadata });
 const struct = (...fields) => ({ type: 'struct', fields });
@@ -130,6 +131,16 @@ test('checks widening, writer support, table features, and checkpoint maps', () 
     ...baseMetadata, configuration: { 'delta.appendOnly': 'true' },
   }, simpleSchema, true), /append-only/);
   assert.throws(() => checkWriter({ minReaderVersion: 1, minWriterVersion: 1 }, baseMetadata, struct(), false), /empty Delta schema/);
+
+  assert.throws(() => checkWriter({
+    minReaderVersion: 3, minWriterVersion: 7, readerFeatures: [],
+    writerFeatures: ['clustering', 'domainMetadata'],
+  }, { ...baseMetadata, partitionColumns: ['id'] }, simpleSchema, false), /cannot be combined with partition columns/);
+  assert.throws(() => asRecord(new Map([[1, 'value']])), /Invalid Delta map key/);
+  assert.throws(() => readSchema({
+    minReaderVersion: 3, minWriterVersion: 7, readerFeatures: ['typeWidening'], writerFeatures: ['typeWidening'],
+  }, metadata(struct(field('id', 'integer', true, { 'delta.typeChanges': [{}] })))), /Unsupported Delta type change/);
+  assert.throws(() => s.decimal(0, -1), /Invalid Delta decimal precision or scale/);
 });
 
 test('normalizes nested and primitive values and validates boundary cases', () => {
@@ -213,6 +224,7 @@ test('normalizes rows and partition values while rejecting malformed schemas', (
   assert.equal(serializePartition(0n, field('time', 'timestamp')), '1970-01-01T00:00:00.000000Z');
   assert.equal(serializePartition(0n, field('local', 'timestamp_ntz')), '1970-01-01 00:00:00.000000');
   assert.equal(serializePartition(Uint8Array.of(65, 66), field('binary', 'binary')), 'AB');
-  assert.throws(() => serializePartition(new Uint8Array(), field('binary', 'binary')), /empty binary partition/);
+  assert.equal(serializePartition(new Uint8Array(), field('binary', 'binary')), null);
+  assert.equal(parsePartition('', field('binary', 'binary')), null);
   assert.throws(() => serializePartition('', field('text', 'string')), /cannot distinguish an empty partition/);
 });

@@ -1,3 +1,4 @@
+import { mapInBatches } from './async-batches.js';
 import { DeltaError } from './errors.js';
 import { clusteringDomain, parseClusteringColumns, type ClusteringColumn } from './clustering.js';
 import { deletionMask } from './deletion-vector.js';
@@ -115,10 +116,8 @@ async function restoredFileActions(
   const files = [...previous.active];
   const batchSize = clusteringColumns?.length ? clusteringBackfillConcurrency : 16;
   const actions: Action[] = [];
-  for (let start = 0; start < files.length; start += batchSize) {
-    const batch = files.slice(start, start + batchSize);
-    const restored = await Promise.all(batch.map(([key, file]) =>
-      restoredFileAction(storage, active, key, file, schema, metadata, protocol, clusteringColumns)));
+  for await (const restored of mapInBatches(files, batchSize, ([key, file]) =>
+    restoredFileAction(storage, active, key, file, schema, metadata, protocol, clusteringColumns))) {
     for (const action of restored) {if (action) {actions.push(action);}}
   }
   return actions;
@@ -136,11 +135,14 @@ async function* cdcChanges(
     }
   }
 }
-export abstract class DeltaTableMaintenance<Self extends DeltaTableMaintenance<Self, RowType>, RowType extends Row = Row> extends DeltaTableSchema<Self, RowType> {
-async restore(version: number | bigint): Promise<Self> {
+export abstract class DeltaTableMaintenance<
+  Self extends DeltaTableMaintenance<Self, RowType, WriteRow>, RowType extends Row = Row, WriteRow extends Row = RowType,
+> extends DeltaTableSchema<Self, RowType, WriteRow> {
+/** @internal */
+protected async _restore(version: number | bigint): Promise<Self> {
     const targetVersion = versionNumber(version);
     if (targetVersion >= this.version) {throw new DeltaError('INVALID_OPERATION', 'Restore requires a version older than the current snapshot');}
-    const previous = (await this.atVersion(targetVersion))._state;
+    const previous = await this._snapshotAtVersion(targetVersion);
     const { active, protocol } = this._state;
     const { schema, metadata, clusteringColumns } = prepareRestoreSnapshot(this._state, previous);
     const remove = [...active].flatMap(([key, file]) => previous.active.has(key) ? [] : [file]);
@@ -156,48 +158,43 @@ async restore(version: number | bigint): Promise<Self> {
   }
 
 async vacuumDryRun(options: VacuumOptions = {}): Promise<string[]> {
-    const latest = await this.latest();
-    return (await vacuumCandidates(this._storage, latest._state, options)).map(({ key }) => key).sort();
+    const latest = await this._latestSnapshot();
+    return (await vacuumCandidates(this._storage, latest, options)).map(({ key }) => key).sort();
   }
 
 async vacuum(options: VacuumOptions = {}): Promise<string[]> {
     throwIfAborted(options.signal);
     await assertSnapshotIdentity(this._storage, this._state);
-    const latest = await this.latest();
-    const { metadata, protocol, schema, version } = latest._state;
+    const latest = await this._latestSnapshot();
+    const { metadata, protocol, schema, version } = latest;
     if (metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table changed identity before vacuum');}
     checkWriter(protocol, metadata, schema, false);
     checkWriteDurability(this._storage, metadata);
 
-    const candidates = await vacuumCandidates(this._storage, latest._state, options);
+    const candidates = await vacuumCandidates(this._storage, latest, options);
     throwIfAborted(options.signal);
     if (!candidates.length) {return [];}
-    await assertSnapshotIdentity(this._storage, latest._state);
-    const confirmed = await this.latest();
-    if (confirmed.version !== version || confirmed._state.metadata.id !== metadata.id) {
+    await assertSnapshotIdentity(this._storage, latest);
+    const confirmed = await this._latestSnapshot();
+    if (confirmed.version !== version || confirmed.metadata.id !== metadata.id) {
       throw new DeltaError('COMMIT_CONFLICT', 'Delta table advanced while planning vacuum. Reopen the table and retry.');
     }
     return removeVacuumCandidates(this._storage, candidates, options);
   }
 
-async metadataCleanupPreview(): Promise<string[]> {
-    const latest = await this.latest();
-    return metadataCleanupCandidates(this._storage, latest._state);
-  }
-
 async metadataCleanupDryRun(): Promise<string[]> {
-    return this.metadataCleanupPreview();
+    return metadataCleanupCandidates(this._storage, await this._latestSnapshot());
   }
 
 async metadataCleanup(): Promise<string[]> {
     await assertSnapshotIdentity(this._storage, this._state);
-    const latest = await this.latest();
-    const { metadata, protocol, schema, version } = latest._state;
+    const latest = await this._latestSnapshot();
+    const { metadata, protocol, schema, version } = latest;
     checkWriter(protocol, metadata, schema, false);
-    const candidates = await metadataCleanupCandidates(this._storage, latest._state);
-    await assertSnapshotIdentity(this._storage, latest._state);
-    const confirmed = await this.latest();
-    if (confirmed.version !== version || confirmed._state.metadata.id !== metadata.id) {
+    const candidates = await metadataCleanupCandidates(this._storage, latest);
+    await assertSnapshotIdentity(this._storage, latest);
+    const confirmed = await this._latestSnapshot();
+    if (confirmed.version !== version || confirmed.metadata.id !== metadata.id) {
       throw new DeltaError('COMMIT_CONFLICT', 'Delta table advanced while planning metadata cleanup. Reopen the table and retry.');
     }
     return removeMetadataCleanupCandidates(this._storage, candidates);

@@ -1,25 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, FileStorage } from '../dist/index.js';
+import { failingWrites } from './failing-writes.mjs';
+import {
+  assertDisjointRowIdRanges, defaultRowId, rowTrackingBackfillFiles, trackingLong,
+  trackingNonNegativeLong, usesInvariants,
+} from '../dist/table-support.js';
+import { tempDirectory } from './temp-directory.mjs';
+import { editJsonLines } from './edit-json-lines.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 const versionName = (version) => String(version).padStart(20, '0');
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-row-tracking-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-row-tracking-');
 
-async function editCommit(root, version, edit) {
-  const path = join(root, '_delta_log', `${versionName(version)}.json`);
-  const actions = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse);
-  edit(actions);
-  await writeFile(path, `${actions.map(JSON.stringify).join('\n')}\n`);
-}
+const editCommit = (root, version, edit) =>
+  editJsonLines(join(root, '_delta_log', `${versionName(version)}.json`), edit);
 
 class ConflictingStorage extends FileStorage {
   armed = false;
@@ -46,6 +44,24 @@ class ConflictingStorage extends FileStorage {
 }
 
 test('backfills row IDs for existing files and continues them on later appends', async (t) => {
+  assert.equal(usesInvariants({
+    type: 'map', keyType: 'string',
+    valueType: { type: 'struct', fields: [{ name: 'required', type: 'integer', nullable: false, metadata: {} }] },
+    valueContainsNull: true,
+  }), true);
+  const state = {
+    version: 3n,
+    active: new Map([
+      ['complete', { path: 'complete', baseRowId: 1n, defaultRowCommitVersion: 2n }],
+      ['incomplete', { path: 'incomplete', defaultRowCommitVersion: 2n }],
+    ]),
+  };
+  assert.deepEqual([...rowTrackingBackfillFiles(state)].map(({ file }) => file.path), ['incomplete']);
+  assert.throws(() => trackingLong('one', 'row ID'), /Invalid Delta row tracking/);
+  assert.throws(() => trackingNonNegativeLong(-1, 'row ID'), /Invalid Delta row tracking/);
+  assert.throws(() => defaultRowId(9_223_372_036_854_775_807n, 1), /signed 64-bit range/);
+  assert.doesNotThrow(() => assertDisjointRowIdRanges([[2n, 2n], [1n, 1n]]));
+
   const path = await directory(t);
   let table = await createTable(path, schema, {
     rows: [{ id: 10 }, { id: 20 }, { id: 30 }],
@@ -74,6 +90,10 @@ test('backfills row IDs for existing files and continues them on later appends',
   assert.deepEqual((await table.read({ includeRowTracking: true })).map(({ id, _metadata }) => [
     id, _metadata.row_id, _metadata.row_commit_version,
   ]), [[10, 0n, 1n], [20, 1n, 1n], [30, 2n, 1n], [40, 3n, 2n]]);
+
+  const failing = await createTable(await directory(t), schema, { rows: [{ id: 1 }] });
+  failing._storage = failingWrites(failing._storage);
+  await assert.rejects(failing.setProperties({ 'delta.enableRowTracking': 'true' }), /may have been published/);
 });
 
 test('uses bounded protocol-upgrade and backfill commits for large tables', async (t) => {
@@ -96,13 +116,26 @@ test('uses bounded protocol-upgrade and backfill commits for large tables', asyn
   assert.ok(rowsWithMetadata.every(({ _metadata }) => _metadata.row_commit_version <= tracked.version));
 });
 
-test('can disable and re-enable tracking when every active file is already backfilled', async (t) => {
+test('can disable and re-enable tracking with preexisting and suspended files', async (t) => {
   const path = await directory(t);
   let table = await createTable(path, schema, { rows: [{ id: 1 }, { id: 2 }], rowTracking: true, maxRowsPerFile: 1 });
   table = await table.setProperties({ 'delta.enableRowTracking': 'false' });
   await assert.rejects(table.read({ includeRowTracking: true }), /delta.enableRowTracking to be true/);
   table = await table.setProperties({ 'delta.enableRowTracking': 'true' });
   assert.deepEqual((await table.read({ includeRowTracking: true })).map(({ _metadata }) => _metadata.row_id), [0n, 1n]);
+
+  let suspended = await createTable(await directory(t), schema, { rowTracking: true });
+  suspended._state.metadata = { ...suspended._state.metadata, configuration: {
+    ...suspended._state.metadata.configuration,
+    'delta.enableRowTracking': 'false', 'delta.rowTrackingSuspended': 'true',
+  } };
+  suspended = await suspended.append([{ id: 1 }, { id: 2 }], { maxRowsPerFile: 1 });
+  assert.ok(suspended.files().every(({ baseRowId }) => baseRowId === undefined));
+  suspended._state.metadata = { ...suspended._state.metadata, configuration: {
+    ...suspended._state.metadata.configuration, 'delta.rowTrackingSuspended': 'false',
+  } };
+  suspended = await suspended.setProperties({ 'delta.enableRowTracking': 'true' });
+  assert.deepEqual(suspended.files().map(({ baseRowId }) => baseRowId), [0n, 1n]);
 });
 
 test('replans a row tracking backfill after a concurrent append wins the first commit', async (t) => {

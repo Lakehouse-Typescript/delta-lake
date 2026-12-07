@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { crc32 } from 'node:zlib';
 import { createTable, openTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type = 'integer', nullable = false) => ({ name, type, nullable, metadata: {} });
 const struct = (...fields) => ({ type: 'struct', fields });
 const schema = struct(field('id'));
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-restore-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-restore-');
 
 test('restore preserves mapped column names and the column ID high-water mark', async (t) => {
   for (const columnMapping of ['name', 'id']) {

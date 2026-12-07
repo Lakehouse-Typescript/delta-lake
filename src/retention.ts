@@ -4,13 +4,14 @@ const minute = 60 * second;
 export const hourMillis = 60 * minute;
 export const dayMillis = 24 * hourMillis;
 
+const unitMicros: Readonly<Record<string, bigint>> = {
+  microsecond: 1n, millisecond: 1_000n, second: 1_000_000n, minute: 60_000_000n,
+  hour: 3_600_000_000n, day: 86_400_000_000n, week: 604_800_000_000n,
+};
+
 export function retentionMillis(value: string): number {
   const text = value.trim().replace(/^interval\s+/i, '');
   const parts = [...text.matchAll(/\s*(\d+)\s+(microseconds?|milliseconds?|seconds?|minutes?|hours?|days?|weeks?)\b/gi)];
-  const unitMicros: Readonly<Record<string, bigint>> = {
-    microsecond: 1n, millisecond: 1_000n, second: 1_000_000n, minute: 60_000_000n,
-    hour: 3_600_000_000n, day: 86_400_000_000n, week: 604_800_000_000n,
-  };
   let totalMicros = 0n;
   let end = 0;
   for (const part of parts) {

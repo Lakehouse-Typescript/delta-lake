@@ -1,7 +1,7 @@
 import { DeltaError } from './errors.js';
 import { randomUUID } from 'node:crypto';
 import { maximumColumnId, physicalName } from './protocol.js';
-import { own, serializePartition } from './schema.js';
+import { own, serializePartition, visitSchemaFields } from './schema.js';
 import type { AddFile, ColumnMappingMode } from './protocol.js';
 import type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 
@@ -38,22 +38,11 @@ export function assignMapping(schema: DeltaSchema, maxId: number): { schema: Del
 }
 
 export function checkFieldNames(schema: DeltaSchema, mapped: boolean): void {
-  const visit = (type: DeltaType): void => {
-    if (typeof type === 'string') {return;}
-    if (type.type === 'array') {visit(type.elementType);}
-    else if (type.type === 'map') {
-      visit(type.keyType);
-      visit(type.valueType);
-    } else {
-      for (const field of type.fields) {
-        if (/[\0]/.test(field.name) || !mapped && /[ ,;{}()\n\t=]/.test(field.name) || !mapped && field.name === '__proto__') {
-          throw new DeltaError('INVALID_OPERATION', `Invalid Delta write column name: ${field.name}`);
-        }
-        visit(field.type);
-      }
+  visitSchemaFields(schema, (field) => {
+    if (/[\0]/.test(field.name) || !mapped && /[ ,;{}()\n\t=]/.test(field.name) || !mapped && field.name === '__proto__') {
+      throw new DeltaError('INVALID_OPERATION', `Invalid Delta write column name: ${field.name}`);
     }
-  };
-  visit(schema);
+  });
 }
 
 export function partitionValuesFor(

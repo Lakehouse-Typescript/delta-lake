@@ -1,4 +1,5 @@
-import { json, parseJson, physicalName } from './protocol.js';
+import { decimalStatsText, jsonStats, rawJsonStatistics, StatsNumber } from './statistics-format.js';
+import { json, physicalName } from './protocol.js';
 import type { AddFile, ColumnMappingMode } from './protocol.js';
 import { dateToEpochDays, decimalType, decimalUnscaled, isRecord, maxLong, normalizeValue, own } from './schema.js';
 import type { DeltaField, DeltaType } from './schema.js';
@@ -17,18 +18,26 @@ function statistics(file: AddFile): unknown {
   if (parsed.has(file)) {return parsed.get(file);}
   let stats: unknown = file.stats_parsed ?? undefined;
   if (typeof file.stats === 'string') {
-    try {
-      const decoded = parseJson(file.stats);
-      if (isRecord(decoded)) {stats = { ...file.stats_parsed, ...decoded };}
-    } catch {
-      // Missing or unusable optional statistics cannot rule out a file.
-    }
+    const decoded = jsonStats(file.stats);
+    if (isRecord(decoded)) {stats = { ...file.stats_parsed, ...decoded };}
   }
   parsed.set(file, stats);
   return stats;
 }
 
+function jsonInteger(value: unknown): unknown {
+  if (!(value instanceof StatsNumber)) {return value;}
+  if (/^-?\d+$/.test(value.source)) {
+    return Number.isSafeInteger(value.value) ? value.value : BigInt(value.source);
+  }
+  const exact = decimalStatsText(value.source, 0);
+  if (exact === undefined) {return;}
+  const number = Number(exact);
+  return Number.isSafeInteger(number) ? number : BigInt(exact);
+}
+
 function recordCount(value: unknown): bigint | undefined {
+  value = jsonInteger(value);
   if (typeof value === 'bigint' && value >= 0n) {return value;}
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {return BigInt(value);}
 }
@@ -38,6 +47,7 @@ export function fileRecordCount(file: AddFile): bigint | undefined {
 }
 
 function integerBound(value: unknown, type: string): number | bigint | undefined {
+  value = jsonInteger(value);
   if (typeof value !== 'number' && typeof value !== 'bigint') {return;}
   try {
     const normalized = normalizeValue(value, type, false);
@@ -47,28 +57,46 @@ function integerBound(value: unknown, type: string): number | bigint | undefined
   }
 }
 
+function floatingBound(value: unknown, type: 'float' | 'double'): number | undefined {
+  if (value instanceof StatsNumber) {value = Number(value.source);}
+  if (typeof value !== 'number' || !Number.isFinite(value)) {return;}
+  const normalized = type === 'float' ? Math.fround(value) : value;
+  return Number.isFinite(normalized) ? normalized : undefined;
+}
+
+function dateBound(value: unknown): number | undefined {
+  if (typeof value !== 'string') {return;}
+  try {return dateToEpochDays(value);} catch {return;}
+}
+
+function decimalBound(value: unknown, type: string): bigint | undefined {
+  const decimal = decimalType(type);
+  if (!decimal) {return;}
+  if (value instanceof StatsNumber) {value = decimalStatsText(value.source, decimal.scale);}
+  else if (typeof value === 'bigint' || typeof value === 'number' && Number.isSafeInteger(value)) {
+    value = String(value);
+  }
+  try {return decimalUnscaled(value, decimal.precision, decimal.scale);} catch {return;}
+}
+
+function timestampBound(value: unknown, type: 'timestamp' | 'timestamp_ntz'): bigint | undefined {
+  try {
+    const normalized = normalizeValue(jsonInteger(value), type, false);
+    return typeof normalized === 'bigint' ? normalized : undefined;
+  } catch {return;}
+}
+
 function typedBound(value: unknown, type: DeltaType): string | number | bigint | boolean | undefined {
   if (typeof type !== 'string') {return;}
   if (type === 'string') {return typeof value === 'string' ? value : undefined;}
   if (type === 'boolean') {return typeof value === 'boolean' ? value : undefined;}
-  if (type === 'date') {
-    if (typeof value !== 'string') {return;}
-    try {return dateToEpochDays(value);} catch {return;}
-  }
-  const decimal = decimalType(type);
-  if (decimal) {
-    if (typeof value !== 'string') {return;}
-    try {return decimalUnscaled(value, decimal.precision, decimal.scale);} catch {return;}
-  }
-  if (type === 'timestamp' || type === 'timestamp_ntz') {
-    try {
-      const normalized = normalizeValue(value, type, false);
-      return typeof normalized === 'bigint' ? normalized : undefined;
-    } catch {return;}
-  }
+  if (type === 'float' || type === 'double') {return floatingBound(value, type);}
+  if (type === 'date') {return dateBound(value);}
+  if (type === 'timestamp' || type === 'timestamp_ntz') {return timestampBound(value, type);}
   if (type === 'long' || type === 'integer' || type === 'short' || type === 'byte') {
     return integerBound(value, type);
   }
+  return decimalBound(value, type);
 }
 
 export function columnStatistics(file: AddFile, field: DeltaField, mode: ColumnMappingMode): ColumnStatistics | undefined {
@@ -112,9 +140,7 @@ export function statsForDeletionVector(file: AddFile, physicalCount: bigint, mas
   if (typeof file.stats === 'string') {
     if (!maskChanged && fileRecordCount(file) === physicalCount) {return file.stats;}
     try {
-      const { rawJSON } = JSON;
-      const prior: unknown = JSON.parse(file.stats, (_key, value: unknown, context?: { source?: string }) =>
-        typeof value === 'number' && context?.source !== undefined ? rawJSON(context.source) : value);
+      const prior = rawJsonStatistics(file.stats);
       if (prior !== null && typeof prior === 'object' && !Array.isArray(prior)) {
         return json({ ...prior, numRecords: physicalCount, tightBounds: false });
       }

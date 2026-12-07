@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
+
 import { createTable, FileStorage, openTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-checkpoint-boundary-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-checkpoint-boundary-');
 
 test('handles duplicate classic checkpoints and read-only checkpoint storage', async (t) => {
   const root = await directory(t);

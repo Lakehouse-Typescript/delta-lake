@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parquetMetadata } from './parquet-utils.mjs';
+import { fastCompactionBatch } from '../dist/compaction.js';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const schema = { type: 'struct', fields: [{ name: 'id', type: 'integer', nullable: false, metadata: {} }] };
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-compaction-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-compaction-');
 
 test('compaction leaves full files and the current version in place', async (t) => {
   const options = { maxRowsPerFile: 2 };
@@ -66,4 +63,19 @@ test('compaction falls back to Parquet counts and copies compatible row groups',
   assert.deepEqual(await compacted.read(), rows);
   const bytes = await readFile(join(path, compacted.files()[0].path));
   assert.deepEqual(parquetMetadata(bytes).row_groups.map(({ num_rows }) => num_rows), [1n, 1n]);
+
+  const [file] = compacted.files();
+  await assert.rejects(fastCompactionBatch(compacted._storage, [file], compacted.schema.fields,
+    undefined, true, false, 1, {}), /Compaction input exceeds the planned row limit/);
+
+  const nestedSchema = { type: 'struct', fields: [{
+    name: 'profile', type: { type: 'struct', fields: [{ name: 'name', type: 'string', nullable: true, metadata: {} }] },
+    nullable: true, metadata: {},
+  }] };
+  const nested = await createTable(await directory(t), nestedSchema, { rows: [
+    { profile: { name: 'Ada' } }, { profile: { name: 'Lin' } },
+  ] });
+  const [nestedFile] = nested.files();
+  await assert.rejects(Array.fromAsync(nested._compactionBatches([[nestedFile]], false, 1)),
+    /Compaction input exceeds the planned row limit/);
 });

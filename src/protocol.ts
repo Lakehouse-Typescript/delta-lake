@@ -1,8 +1,12 @@
 import { bindWriteExpressions } from './expressions.js';
 import { DeltaError, UnsupportedDeltaFeatureError, requireDefined } from './errors.js';
+import { parseJsonNumberSource } from './json-number-source.js';
 export { UnsupportedDeltaFeatureError } from './errors.js';
 import type { WriteExpressions } from './expressions.js';
-import { containsType, decimalType, isRecord, maxLong, validateSchema, type DeltaField, type DeltaSchema, type DeltaType } from './schema.js';
+import {
+  containsType, decimalType, isNumberOrBigint, isRecord, signedLongValue, validateSchema, visitSchemaFields,
+  type DeltaField, type DeltaSchema, type DeltaType,
+} from './schema.js';
 
 export interface Protocol {
   readonly minReaderVersion: number;
@@ -103,12 +107,8 @@ export interface Action {
 export function parseJson(text: string): unknown {
   // Unsafe integral JSON numbers contain at least sixteen decimal digits.
   if (!/\d{16}/.test(text)) {return JSON.parse(text);}
-  return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
-    if (typeof value === 'number' && !Number.isSafeInteger(value) && context?.source && /^-?\d+$/.test(context.source)) {
-      return BigInt(context.source);
-    }
-    return value;
-  });
+  return parseJsonNumberSource(text, (value, source) =>
+    !Number.isSafeInteger(value) && /^-?\d+$/.test(source) ? BigInt(source) : value);
 }
 
 export function json(value: unknown): string {
@@ -117,11 +117,11 @@ export function json(value: unknown): string {
 }
 
 export function versionNumber(value: number | bigint): bigint {
-  if (typeof value !== 'bigint' && (typeof value !== 'number' || !Number.isSafeInteger(value))) {
+  if (!isNumberOrBigint(value) || typeof value === 'number' && !Number.isSafeInteger(value)) {
     throw new DeltaError('VERSION_ERROR', 'Delta version must be a safe integer or bigint');
   }
-  const version = BigInt(value);
-  if (version < 0n || version > maxLong) {throw new DeltaError('VERSION_ERROR', 'Delta version is outside its valid range');}
+  const version = signedLongValue(value);
+  if (version === undefined || version < 0n) {throw new DeltaError('VERSION_ERROR', 'Delta version is outside its valid range');}
   return version;
 }
 
@@ -176,7 +176,7 @@ export function protocolWithFeatures(
   };
 }
 
-function stringList(value: unknown): value is string[] {
+export function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && Array.from<unknown>(value).every((feature) => typeof feature === 'string');
 }
 
@@ -209,12 +209,12 @@ export function checkReader(protocol: Protocol): void {
     throw new DeltaError('INVALID_METADATA', 'Invalid Delta writer protocol version');
   }
   if (protocol.minReaderVersion === 3
-    && (protocol.minWriterVersion !== 7 || !stringList(protocol.readerFeatures) || !stringList(protocol.writerFeatures))) {
+    && (protocol.minWriterVersion !== 7 || !isStringList(protocol.readerFeatures) || !isStringList(protocol.writerFeatures))) {
     throw new DeltaError('UNSUPPORTED_FEATURE', 'Invalid Delta protocol: reader version 3 requires reader and writer feature lists');
   }
   const hasWriterFeatures = protocol.writerFeatures !== undefined && protocol.writerFeatures !== null;
   const hasReaderFeatures = protocol.readerFeatures !== undefined && protocol.readerFeatures !== null;
-  if (protocol.minWriterVersion === 7 && !stringList(protocol.writerFeatures)
+  if (protocol.minWriterVersion === 7 && !isStringList(protocol.writerFeatures)
     || protocol.minWriterVersion < 7 && hasWriterFeatures) {
     throw new DeltaError('INVALID_METADATA', 'Invalid Delta protocol: writer features require writer version 7');
   }
@@ -255,20 +255,7 @@ export function columnMappingMaxId(metadata: Metadata, schema: DeltaSchema): num
   if (!Number.isInteger(maximum) || maximum < 0 || maximum > maximumColumnId) {
     throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta maximum column ID');
   }
-  const visit = (type: DeltaType): void => {
-    if (typeof type === 'string') {return;}
-    if (type.type === 'array') {visit(type.elementType);}
-    else if (type.type === 'map') {
-      visit(type.keyType);
-      visit(type.valueType);
-    } else {
-      for (const field of type.fields) {
-        maximum = Math.max(maximum, fieldId(field));
-        visit(field.type);
-      }
-    }
-  };
-  visit(schema);
+  visitSchemaFields(schema, (field) => {maximum = Math.max(maximum, fieldId(field));});
   return maximum;
 }
 
@@ -323,25 +310,16 @@ export function canWiden(from: string, to: string, preview: boolean): boolean {
 }
 
 function checkTypeChanges(type: DeltaType, preview: boolean): void {
-  if (typeof type === 'string') {return;}
-  if (type.type === 'array') {
-    checkTypeChanges(type.elementType, preview);
-  } else if (type.type === 'map') {
-    checkTypeChanges(type.keyType, preview);
-    checkTypeChanges(type.valueType, preview);
-  } else {
-    for (const field of type.fields) {
-      const changes = field.metadata['delta.typeChanges'];
-      if (changes !== undefined) {
-        if (!Array.isArray(changes) || changes.some((change: unknown) => !isRecord(change)
-          || typeof change.fromType !== 'string' || typeof change.toType !== 'string'
-          || !canWiden(change.fromType, change.toType, preview))) {
-          throw new UnsupportedDeltaFeatureError(`Unsupported Delta type change on column ${field.name}`);
-        }
+  visitSchemaFields(type, (field) => {
+    const changes = field.metadata['delta.typeChanges'];
+    if (changes !== undefined) {
+      if (!Array.isArray(changes) || changes.some((change: unknown) => !isRecord(change)
+        || typeof change.fromType !== 'string' || typeof change.toType !== 'string'
+        || !canWiden(change.fromType, change.toType, preview))) {
+        throw new UnsupportedDeltaFeatureError(`Unsupported Delta type change on column ${field.name}`);
       }
-      checkTypeChanges(field.type, preview);
     }
-  }
+  });
 }
 
 export function changeDataEnabled(protocol: Protocol, metadata: Metadata): boolean {
@@ -364,7 +342,7 @@ export function deletionVectorsEnabled(protocol: Protocol, metadata: Metadata): 
 export function checkWriter(protocol: Protocol, metadata: Metadata, schema: DeltaSchema, removesFiles: boolean): WriteExpressions | undefined {
   checkReader(protocol);
   if (protocol.minWriterVersion > 7) {throw new UnsupportedDeltaFeatureError(`Unsupported Delta writer version ${protocol.minWriterVersion}`);}
-  if (protocol.minWriterVersion === 7 && !stringList(protocol.writerFeatures)) {
+  if (protocol.minWriterVersion === 7 && !isStringList(protocol.writerFeatures)) {
     throw new DeltaError('UNSUPPORTED_FEATURE', 'Writer version 7 requires a Delta writer feature list');
   }
   checkWriterFeatures(protocol, metadata, schema);

@@ -12,12 +12,18 @@ function jsonValue(_key: string, value: unknown): unknown {
 }
 
 export async function main(args = process.argv.slice(2)): Promise<void> {
-  const [command, location] = args;
-  if (command !== 'inspect' || !location) {
-    throw new DeltaError('INVALID_ARGUMENT', 'Usage: delta-lake inspect <table-path>');
+  const [command, ...operands] = args;
+  const includeVacuumPreview = operands.includes('--vacuum-preview');
+  const positional = operands.filter((argument) => argument !== '--vacuum-preview');
+  const [location, ...unexpected] = positional;
+  if (command !== 'inspect' || !location || unexpected.length) {
+    throw new DeltaError('INVALID_ARGUMENT', 'Usage: delta-lake inspect <table-path> [--vacuum-preview]');
   }
   const table = await DeltaTable.open(location);
-  const [history, vacuumPreview] = await Promise.all([table.history(20), table.vacuumDryRun()]);
+  const [history, vacuumPreview] = await Promise.all([
+    table.history({ limit: 20 }),
+    includeVacuumPreview ? table.vacuumDryRun() : Promise.resolve(null),
+  ]);
   const report = {
     location,
     version: table.version,

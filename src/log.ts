@@ -1,3 +1,4 @@
+import { mapInBatches } from './async-batches.js';
 import { checkpoints, lastCheckpointVersion, loadCheckpoint } from './checkpoint.js';
 import type { Checkpoint } from './checkpoint.js';
 import { retentionMillis } from './retention.js';
@@ -5,12 +6,14 @@ import { parseClusteringColumns } from './clustering.js';
 import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
 export { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaVersionError } from './errors.js';
 import {
-  actionKey, checkReader, columnMapping, inCommitTimestampsEnabled, json, readSchema,
+  actionKey, checkReader, columnMapping, json, readSchema,
   versionName, versionNumber, UnsupportedDeltaFeatureError,
 } from './protocol.js';
 import type { Action, AddFile, CommitInfo, DomainMetadata, Metadata, Protocol, RemoveFile, TransactionId } from './protocol.js';
-import { action, decodeActions } from './log-actions.js';
-export { decodeActions } from './log-actions.js';
+import { action, decodeActions, readCommit } from './log-actions.js';
+export { decodeActions, readCommit } from './log-actions.js';
+import { commitTimestamp, commitTimestamps, inCommitTimestampStart, nextInCommitTimestamp, versionAtTimestamp } from './log-timestamps.js';
+export { commitTimestamp, commitTimestamps, inCommitTimestampStart, nextInCommitTimestamp, versionAtTimestamp };
 import { maxLong, minLong, type DeltaSchema } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 
@@ -37,6 +40,11 @@ export interface LogIndex {
   readonly latest: bigint | undefined;
 }
 
+export interface SnapshotOptions {
+  readonly version?: number | bigint;
+  readonly timestamp?: Date | number | string;
+}
+
 export async function listLog(storage: DeltaStorage, firstVersion?: bigint): Promise<LogIndex> {
   const entries = firstVersion !== undefined && storage.listFrom
     ? await storage.listFrom('_delta_log', versionName(firstVersion))
@@ -58,158 +66,10 @@ export async function listLog(storage: DeltaStorage, firstVersion?: bigint): Pro
 }
 
 
-export async function readCommit(storage: DeltaStorage, version: bigint): Promise<Action[]> {
-  const filename = `_delta_log/${versionName(version)}.json`;
-  return decodeActions(await storage.read(filename), filename);
-}
-
 export async function* readCommitBatches(
   storage: DeltaStorage, versions: readonly bigint[],
 ): AsyncGenerator<readonly { version: bigint; actions: Action[] }[], void, unknown> {
-  const batchSize = 16;
-  for (let start = 0; start < versions.length; start += batchSize) {
-    const batch = versions.slice(start, start + batchSize);
-    yield await Promise.all(batch.map(async (version) => ({ version, actions: await readCommit(storage, version) })));
-  }
-}
-
-type ClockState = Pick<SnapshotState, 'protocol' | 'metadata'>;
-
-function inCommitTimestampStart(state?: ClockState): { version: bigint; timestamp?: number } | undefined {
-  if (!state || !inCommitTimestampsEnabled(state.protocol, state.metadata)) {return;}
-  const config = state.metadata.configuration;
-  const version = config['delta.inCommitTimestampEnablementVersion'];
-  const timestamp = config['delta.inCommitTimestampEnablementTimestamp'];
-  if (version === undefined && timestamp === undefined) {return { version: 0n };}
-  if (version === undefined || !/^\d+$/.test(version) || timestamp === undefined || !/^\d+$/.test(timestamp)
-    || !Number.isSafeInteger(Number(timestamp))) {
-    throw new DeltaVersionError('Invalid Delta in-commit timestamp enablement metadata');
-  }
-  return { version: versionNumber(BigInt(version)), timestamp: Number(timestamp) };
-}
-
-export async function commitTimestamp(
-  storage: DeltaStorage, version: bigint, actions: readonly Action[], listedAt?: number, state?: ClockState,
-): Promise<number> {
-  const info = actions.find((action) => action.commitInfo)?.commitInfo;
-  const start = inCommitTimestampStart(state);
-  const useInCommit = state ? start !== undefined && version >= start.version : info?.inCommitTimestamp != null;
-  let timestamp: number | undefined;
-  if (useInCommit) {
-    timestamp = info?.inCommitTimestamp == null ? undefined : Number(info.inCommitTimestamp);
-  } else if (listedAt !== undefined) {
-    timestamp = listedAt;
-  } else {
-    const file = await storage.stat?.(
-      `_delta_log/${versionName(version)}.json`,
-    );
-    timestamp = file?.modifiedAt ?? (info?.timestamp == null ? undefined : Number(info.timestamp));
-  }
-  const time = Number(timestamp);
-  if (!Number.isSafeInteger(Math.trunc(time))) {
-    throw new DeltaVersionError(`Commit timestamp for Delta version ${version} is unavailable`);
-  }
-  return Math.trunc(time);
-}
-
-interface CommitTimestampDetails {
-  readonly timestamps: ReadonlyMap<bigint, number>;
-  readonly discoveredStart?: { readonly version: bigint; readonly timestamp: number };
-}
-
-async function readCommitTimestampDetails(
-  storage: DeltaStorage, index: LogIndex, state?: ClockState,
-  knownCommits: ReadonlyMap<bigint, CommitInfo> = new Map(),
-): Promise<CommitTimestampDetails> {
-  const start = inCommitTimestampStart(state);
-  const timestamps = new Map<bigint, number>();
-  const versions = [...index.commits.keys()].sort((left, right) => left < right ? -1 : Number(left > right));
-  let discoveredStart: CommitTimestampDetails['discoveredStart'];
-  for (const version of versions) {
-    let actions: Action[] | undefined;
-    const cached = knownCommits.get(version);
-    if (cached !== undefined) {actions = [{ commitInfo: cached }];}
-    else if (state === undefined || start !== undefined && version >= start.version) {
-      actions = await readCommit(storage, version);
-    }
-    const info = actions?.find((action) => action.commitInfo)?.commitInfo;
-    if (state === undefined && discoveredStart === undefined && info?.inCommitTimestamp != null) {
-      const timestamp = Number(info.inCommitTimestamp);
-      if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
-        throw new DeltaVersionError(`Invalid in-commit timestamp for Delta version ${version}`);
-      }
-      discoveredStart = { version, timestamp };
-    }
-    let time: number;
-    try {
-      time = await commitTimestamp(storage, version, actions ?? [], index.modificationTimes.get(version), state);
-    } catch (error) {
-      if (actions || !(error instanceof DeltaVersionError)) {throw error;}
-      actions = await readCommit(storage, version);
-      time = await commitTimestamp(storage, version, actions, index.modificationTimes.get(version), state);
-    }
-    timestamps.set(version, time);
-  }
-  return { timestamps, ...(discoveredStart === undefined ? {} : { discoveredStart }) };
-}
-
-export async function commitTimestamps(
-  storage: DeltaStorage, index: LogIndex, state?: ClockState,
-  knownCommits: ReadonlyMap<bigint, CommitInfo> = new Map(),
-): Promise<ReadonlyMap<bigint, number>> {
-  return (await readCommitTimestampDetails(storage, index, state, knownCommits)).timestamps;
-}
-
-export async function nextInCommitTimestamp(storage: DeltaStorage, base: SnapshotState): Promise<number> {
-  const active = inCommitTimestampsEnabled(base.protocol, base.metadata);
-  let previous: number;
-  if (active) {
-    const cached = base.recentCommits.get(base.version);
-    const actions = cached ? [{ commitInfo: cached }] : await readCommit(storage, base.version);
-    previous = await commitTimestamp(storage, base.version, actions, undefined, base);
-  } else {
-    const name = `${versionName(base.version)}.json`;
-    const modifiedAt = (await storage.stat?.(`_delta_log/${name}`))?.modifiedAt
-      ?? (await storage.list('_delta_log')).find((entry) => entry.name === name)?.modifiedAt;
-    if (modifiedAt === undefined || !Number.isSafeInteger(Math.floor(modifiedAt))) {
-      throw new DeltaVersionError('Enabling in-commit timestamps requires the preceding commit modification time');
-    }
-    previous = Math.floor(modifiedAt);
-  }
-  const timestamp = Math.max(Date.now(), previous + 1);
-  if (!Number.isSafeInteger(timestamp) || timestamp < 0) {throw new DeltaVersionError('Delta commit timestamp is out of range');}
-  return timestamp;
-}
-
-export async function versionAtTimestamp(
-  storage: DeltaStorage, index: LogIndex, timestamp: Date | number | string, state?: ClockState,
-): Promise<bigint> {
-  let when: number;
-  if (typeof timestamp === 'string') {when = Date.parse(timestamp);}
-  else if (timestamp instanceof Date) {when = timestamp.getTime();}
-  else {when = timestamp;}
-  if (!Number.isSafeInteger(when)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta timestamp');}
-  let selected: bigint | undefined;
-  let start = inCommitTimestampStart(state);
-  const details = await readCommitTimestampDetails(storage, index, state);
-  const timestamps = details.timestamps;
-  if (state === undefined && start === undefined) {
-    start = details.discoveredStart;
-  }
-  let latestEligibleTimestamp = -Infinity;
-  for (const version of [...index.commits.keys()].sort((left, right) => left < right ? -1 : Number(left > right))) {
-    if (start?.timestamp !== undefined && (version >= start.version) !== (when >= start.timestamp)) {continue;}
-    const commitTime = requireDefined(timestamps.get(version));
-    latestEligibleTimestamp = Math.max(latestEligibleTimestamp, commitTime);
-    if (commitTime <= when) {selected = version;}
-  }
-  if (selected === undefined || when > latestEligibleTimestamp && selected === index.latest) {
-    throw new DeltaVersionError('Timestamp is outside the available Delta commit history');
-  }
-  if (latestEligibleTimestamp <= when && !index.commits.has(requireDefined(index.latest))) {
-    throw new DeltaVersionError('The latest Delta commit timestamp is unavailable');
-  }
-  return selected;
+  yield* mapInBatches(versions, 16, async (version) => ({ version, actions: await readCommit(storage, version) }));
 }
 
 export function transactionRetentionCutoff(metadata: Metadata): bigint | undefined {
@@ -445,6 +305,34 @@ export async function loadSnapshot(
   throw new DeltaVersionError(`Delta version ${target} cannot be reconstructed`, { cause: lastError });
 }
 
+export async function loadSnapshotAtTimestamp(
+  storage: DeltaStorage, timestamp: Date | number | string,
+): Promise<SnapshotState> {
+  const index = await listLog(storage);
+  const latest = await loadSnapshot(storage, index).catch((error: unknown) => {
+    if (!(error instanceof UnsupportedDeltaFeatureError)) {throw error;}
+    return undefined;
+  });
+  const target = await versionAtTimestamp(storage, index, timestamp, latest);
+  return target === latest?.version ? requireDefined(latest) : loadSnapshot(storage, index, target);
+}
+
+export async function loadSnapshotAtVersion(storage: DeltaStorage, version: number | bigint): Promise<SnapshotState> {
+  const index = await listLog(storage);
+  return loadSnapshot(storage, index, versionNumber(version));
+}
+
+export async function loadOpenSnapshot(
+  storage: DeltaStorage,
+  options: SnapshotOptions = {},
+): Promise<SnapshotState> {
+  const { version, timestamp } = options;
+  if (version !== undefined && timestamp !== undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either a version or a timestamp');}
+  if (timestamp !== undefined) {return loadSnapshotAtTimestamp(storage, timestamp);}
+  if (version !== undefined) {return loadSnapshotAtVersion(storage, version);}
+  return loadLatestSnapshot(storage);
+}
+
 export async function* replayChangeCommits(
   storage: DeltaStorage, index: LogIndex, first: bigint, last: bigint,
 ) {
@@ -483,7 +371,12 @@ export async function* replayChangeCommits(
 
 export function encodeCommit(version: bigint, actions: readonly Action[]): readonly [string, Uint8Array] {
   const filename = `_delta_log/${versionName(version)}.json`;
-  return [filename, encoder.encode(`${actions.map(json).join('\n')}\n`)];
+  const logActions = actions.map((value) => {
+    if (!value.add || !('partitionValues_parsed' in value.add)) {return value;}
+    const { partitionValues_parsed: _partitionValuesParsed, ...add } = value.add;
+    return { ...value, add };
+  });
+  return [filename, encoder.encode(`${logActions.map(json).join('\n')}\n`)];
 }
 
 export async function publish(storage: DeltaStorage, version: bigint, actions: readonly Action[]): Promise<boolean> {

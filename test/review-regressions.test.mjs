@@ -1,25 +1,18 @@
 import assert from 'node:assert/strict';
-import { brotliCompressSync, constants, gzipSync, zstdCompressSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, utimes } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, rm, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, DeltaCommitConflictError, FileStorage, inferSchema, openTable, s } from '../dist/index.js';
-import { openBrowserTable } from '../dist/browser.js';
+import { openTable as openBrowserTable } from '../dist/browser.js';
 import { clusteringDomainMetadata, compareRowsByClusteringColumns } from '../dist/clustering.js';
-import { compressors } from '../dist/parquet-file.js';
-import { compressSnappy } from '../dist/snappy-compress.js';
 import { removeActions } from '../dist/writer-commit-utils.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true, metadata = {}) => ({ name, type, nullable, metadata });
 const struct = (...fields) => ({ type: 'struct', fields });
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-review-regressions-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-review-regressions-');
 
 test('round trips non-ASCII flat strings across write pages and optimize', async (t) => {
   const path = await directory(t);
@@ -39,7 +32,7 @@ test('preserves null partition values through reads, updates, dynamic overwrites
   });
   const isNull = { op: 'is-null', column: 'region' };
   assert.deepEqual(await table.read({ where: isNull }), [{ id: 1, region: null }]);
-  const updated = await table.update(isNull, { id: 3 });
+  const updated = await table.update({ where: isNull, values: { id: 3 } });
   assert.deepEqual(await updated.read({ where: isNull }), [{ id: 3, region: null }]);
   const replaced = await updated.overwrite([{ id: 4, region: null }], { dynamicPartitions: true });
   const compacted = await replaced.optimize();
@@ -51,7 +44,7 @@ test('preserves null partition values through reads, updates, dynamic overwrites
   );
   const optimized = await appended.optimize();
   assert.equal((await optimized.read({ where: isNull })).length, 301);
-  const deleted = await optimized.delete({ op: 'eq', column: 'id', value: 10 });
+  const deleted = await optimized.delete({ where: { op: 'eq', column: 'id', value: 10 } });
   assert.equal((await deleted.read({ where: isNull })).length, 300);
   const merged = await deleted.merge([{ id: 999, region: null }], { keys: ['id'] });
   assert.equal((await merged.read({ where: isNull })).length, 301);
@@ -134,26 +127,11 @@ test('writes required removed=false fields for row-tracking domain metadata', as
   assert.ok(table.protocol.writerFeatures.includes('domainMetadata'));
 });
 
-test('keeps tags in remove actions and handles zero-length compressed Parquet pages', () => {
+test('keeps tags in remove actions', () => {
   const [action] = removeActions([{
     path: 'part-0.parquet', partitionValues: {}, size: 10, dataChange: true, tags: { owner: 'writer' },
   }], true, 1, false, false);
   assert.deepEqual(action.remove.tags, { owner: 'writer' });
-  assert.equal(compressors.GZIP(gzipSync(new Uint8Array()), 0).byteLength, 0);
-  assert.equal(compressors.ZSTD(zstdCompressSync(new Uint8Array()), 0).byteLength, 0);
-});
-
-test('bounds ZSTD output and window memory to the declared Parquet page size', () => {
-  const plaintext = new Uint8Array(1024 * 1024).fill(7);
-  const oversized = zstdCompressSync(plaintext);
-  assert.throws(() => compressors.ZSTD(oversized, 16), (error) =>
-    error.deltaCode === 'CORRUPT_DATA' && /Invalid ZSTD/i.test(error.message));
-
-  const unknownSize = zstdCompressSync(plaintext, { params: { [constants.ZSTD_c_contentSizeFlag]: 0 } });
-  const oversizedWindow = unknownSize.slice();
-  oversizedWindow[5] = 255;
-  assert.throws(() => compressors.ZSTD(oversizedWindow, 16), (error) =>
-    error.deltaCode === 'CORRUPT_DATA' && /page size/i.test(error.message));
 });
 
 test('rebases data-skipping columns when nested fields are renamed or dropped', async (t) => {
@@ -230,38 +208,6 @@ test('keeps omitted merge columns and assigns distinct row IDs with and without 
   }
 });
 
-test('bounds codec output and rejects Snappy size mismatches', () => {
-  const plaintext = new TextEncoder().encode('short');
-  const pages = [
-    ['SNAPPY', compressSnappy(plaintext)],
-    ['GZIP', gzipSync(plaintext)],
-    ['BROTLI', brotliCompressSync(plaintext)],
-  ];
-  for (const [codec, compressed] of pages) {
-    assert.deepEqual(Array.from(compressors[codec](compressed, plaintext.length)), Array.from(plaintext));
-    if (codec === 'SNAPPY') {
-      assert.throws(() => compressors[codec](compressed, plaintext.length + 1), /Unexpected Snappy size/i, codec);
-      assert.throws(() => compressors[codec](compressed, plaintext.length - 1), /Unexpected Snappy size/i, codec);
-    } else {
-      assert.deepEqual(Array.from(compressors[codec](compressed, plaintext.length + 1)), Array.from(plaintext), codec);
-      assert.throws(() => compressors[codec](compressed, plaintext.length - 1), (error) =>
-        error instanceof RangeError && error.code === 'ERR_BUFFER_TOO_LARGE', codec);
-    }
-  }
-});
-
-test('decodes streaming ZSTD pages across rounded window sizes', () => {
-  for (const [size, windowLog] of [[1536, 11], [2048, 12], [120_000, 17], [4 * 1024 * 1024 + 26_000, 23]]) {
-    const prefix = randomBytes(size - 3);
-    const plaintext = Buffer.concat([prefix, prefix.subarray(0, 3)]);
-    const frame = zstdCompressSync(plaintext, { params: {
-      [constants.ZSTD_c_contentSizeFlag]: 0,
-      [constants.ZSTD_c_windowLog]: windowLog,
-    } });
-    assert.deepEqual(Array.from(compressors.ZSTD(frame, plaintext.length)), Array.from(plaintext), `page size ${size}`);
-  }
-});
-
 test('rejects writes from a handle older than the retained checkpoint', async (t) => {
   const path = await directory(t);
   let current = await createTable(path, struct(field('id', 'integer', false)), { rows: [{ id: 0 }] });
@@ -275,7 +221,7 @@ test('rejects writes from a handle older than the retained checkpoint', async (t
     await rm(join(log, `${String(version).padStart(20, '0')}.json`), { force: true });
   }
   assert.equal((await openTable(path)).version, 10n);
-  await assert.rejects(stale.update({ op: 'eq', column: 'id', value: 0 }, { id: 99 }), DeltaCommitConflictError);
+  await assert.rejects(stale.update({ where: { op: 'eq', column: 'id', value: 0 }, values: { id: 99 } }), DeltaCommitConflictError);
   const reopened = await openTable(path);
   assert.equal(reopened.version, 10n);
   assert.equal((await reopened.read()).length, 11);

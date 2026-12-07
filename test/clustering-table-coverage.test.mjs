@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createTable, openTable } from '../dist/index.js';
+import { createTable, DeltaCommitConflictError, openTable } from '../dist/index.js';
 import { clusteringProvider } from '../dist/clustering.js';
+import { failingWrites } from './failing-writes.mjs';
+import { tempDirectory } from './temp-directory.mjs';
+import { editJsonLines } from './edit-json-lines.mjs';
 
 const schema = { type: 'struct', fields: [
   { name: 'id', type: 'integer', nullable: false, metadata: {} },
@@ -12,18 +13,10 @@ const schema = { type: 'struct', fields: [
 ] };
 const versionName = (version) => String(version).padStart(20, '0');
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-clustering-table-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-clustering-table-');
 
-async function editCommit(root, version, edit) {
-  const path = join(root, '_delta_log', `${versionName(version)}.json`);
-  const actions = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse);
-  edit(actions);
-  await writeFile(path, `${actions.map(JSON.stringify).join('\n')}\n`);
-}
+const editCommit = (root, version, edit) =>
+  editJsonLines(join(root, '_delta_log', `${versionName(version)}.json`), edit);
 
 function physicalName(table, logicalName) {
   return table.schema.fields.find(({ name }) => name === logicalName).metadata['delta.columnMapping.physicalName'];
@@ -56,7 +49,7 @@ test('backfills and changes clustering columns, then optimizes and restores clus
   assert.ok(table.files().every(({ clusteringProvider: provider }) => provider === clusteringProvider));
 
   const optimizedVersion = table.version;
-  table = await table.update({ op: 'eq', column: 'id', value: 2 }, { label: 'B' });
+  table = await table.update({ where: { op: 'eq', column: 'id', value: 2 }, values: { label: 'B' } });
   table = await table.restore(optimizedVersion);
   assert.deepEqual((await table.read()).map(({ id: value }) => value), [1, 2, 3, 0]);
   assert.deepEqual(table.files().map(({ stats }) => {
@@ -125,7 +118,7 @@ test('recompacts unsorted provider files and skips files from other clustering p
   assert.strictEqual(await foreignProvider.optimize(), foreignProvider);
 });
 
-test('refreshes stale snapshots when clustering backfill or activation conflicts', async (t) => {
+test('refreshes stale snapshots and rejects identity changes during clustering conflicts', async (t) => {
   const backfillRoot = await directory(t);
   await createTable(backfillRoot, schema, { rows: [{ id: 1, label: 'a' }] });
   await editCommit(backfillRoot, 0n, (actions) => { actions.find(({ add }) => add).add.stats = '{}'; });
@@ -143,6 +136,32 @@ test('refreshes stale snapshots when clustering backfill or activation conflicts
   const activated = await staleActivation.setClusteringColumns(['id']);
   assert.deepEqual(activated.clusteringColumns, [['id']]);
   assert.equal(activated.files().length, 1);
+
+  const backfill = await createTable(await directory(t), schema);
+  const otherBackfill = await createTable(await directory(t), schema);
+  backfill._write = async () => { throw new DeltaCommitConflictError(backfill.version); };
+  backfill._latestSnapshot = async () => otherBackfill._state;
+  await assert.rejects(
+    backfill._commitClusteringBackfill(backfill, backfill._state.metadata.id, 0, [], [], 0),
+    /identity changed during clustering backfill/,
+  );
+
+  const activation = await createTable(await directory(t), schema);
+  const otherActivation = await createTable(await directory(t), schema);
+  activation._write = async () => { throw new DeltaCommitConflictError(activation.version); };
+  activation._latestSnapshot = async () => otherActivation._state;
+  await assert.rejects(activation.setClusteringColumns(['id']), /identity changed during clustering activation/);
+
+  const failedBackfill = await createTable(await directory(t), schema, { rows: [{ id: 1, label: 'a' }] });
+  const active = failedBackfill._state.active.values().next().value;
+  active.stats = '{}';
+  delete active.stats_parsed;
+  failedBackfill._storage = failingWrites(failedBackfill._storage);
+  await assert.rejects(failedBackfill.setClusteringColumns(['id']), /may have been published/);
+
+  const failedActivation = await createTable(await directory(t), schema);
+  failedActivation._storage = failingWrites(failedActivation._storage);
+  await assert.rejects(failedActivation.setClusteringColumns(['id']), /may have been published/);
 });
 
 test('wraps clustering metadata errors when restoring an incompatible snapshot', async (t) => {
