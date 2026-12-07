@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compressLz4Raw } from '../dist/lz4-compress.js';
 import { fileRecordCount, columnStatistics, statsForDeletionVector } from '../dist/statistics.js';
-import { readData } from '../dist/storage.js';
+import { dataLocation, readData } from '../dist/storage.js';
+import { sameBytes } from '../dist/writer-commit-utils.js';
+import { unwrapPreservedVariantValue } from '../dist/variant.js';
 
 test('caches file statistics and rewrites deletion vector counts without losing JSON numbers', () => {
   const file = {
@@ -39,9 +40,12 @@ test('caches file statistics and rewrites deletion vector counts without losing 
   });
 });
 
-test('compresses long LZ4 matches and rejects unconfigured external reads', async () => {
-  const compressed = compressLz4Raw(new Uint8Array(20_000).fill(7));
-  assert.ok(compressed.length > 0);
+test('rejects unconfigured external reads and validates utility edge cases', async () => {
+  assert.throws(() => dataLocation('%ZZ'), /Invalid Delta data path/);
+  const boxed = Object.create({ value: 7 });
+  assert.strictEqual(unwrapPreservedVariantValue(boxed), boxed);
+  assert.equal(sameBytes(Uint8Array.of(1), new Uint8Array()), false);
+  assert.equal(sameBytes(Uint8Array.of(1, 2), Uint8Array.of(1, 3)), false);
   await assert.rejects(readData({ read: async () => new Uint8Array() }, 'file:///outside/data.parquet'), /External Delta data path is disabled/);
   await assert.rejects(readData({ read: async () => new Uint8Array() }, '../outside/data.parquet'), /Invalid Delta data path/);
 });

@@ -1,26 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { parquetWriteBuffer, rewriteParquetMetadata } from './parquet-utils.mjs';
+
+import { parquetWriteBuffer, rewriteParquetMetadata, saveParquetFile as save } from './parquet-utils.mjs';
 import { FileStorage } from '../dist/fs-storage.js';
 import { prepareDeletionVector } from '../dist/deletion-vector-write.js';
 import { dataFileRowCount, prepareDataWriter, readDataBatches, readDataRows, readFlatColumns, readParquetRecords, writeDataRows } from '../dist/parquet.js';
 import { writeCheckpointParquet } from '../dist/parquet-sparse-write.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
 
-async function storageFor(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-parquet-api-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return new FileStorage(root);
-}
-
-async function save(storage, key, bytes) {
-  assert.equal(await storage.create(key, bytes), true);
-  return { path: key, size: bytes.length, partitionValues: {} };
-}
+const storageFor = async (t) => new FileStorage(await tempDirectory(t, 'delta-parquet-api-'));
 
 test('reads flat files through column, row, partition, filter, limit, and deletion paths', async (t) => {
   const storage = await storageFor(t);

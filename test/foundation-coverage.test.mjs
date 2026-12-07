@@ -122,7 +122,8 @@ test('normalizes cloud metadata, object errors, and range headers', () => {
     { key: 'elsewhere/c', modifiedAt: new Date(30) },
     { key: 'root/', modifiedAt: new Date(40) },
   ];
-  assert.deepEqual(directEntries(objects, 'root/', (file) => file.modifiedAt.getTime()), [
+  assert.deepEqual(directEntries(objects, 'root/', (file) => file.key,
+    (file) => file.modifiedAt.getTime()), [
     { name: 'a', modifiedAt: 10 },
   ]);
   assert.deepEqual(listFromEntries([{ name: '02' }, { name: '01' }, { name: '03' }], '02'), [
@@ -180,11 +181,12 @@ test('reads external HTTP objects with ranges and safe failures', async (t) => {
   let response;
   const ranges = [];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    ranges.push(init?.headers?.Range);
+    ranges.push(init.headers.get('range') ?? undefined);
     return response;
   });
   response = new Response('all bytes', { status: 200 });
-  assert.deepEqual(await readExternalHttp('https://user:secret@example.test/data?q=hidden', { start: 1, end: 4 }), Uint8Array.from([108, 108, 32]));
+  await assert.rejects(readExternalHttp('https://user:secret@example.test/data?q=hidden', { start: 1, end: 4 }), { deltaCode: 'INVALID_ARGUMENT' });
+  assert.deepEqual(await readExternalHttp('https://example.test/data?q=hidden', { start: 1, end: 4 }), Uint8Array.from([108, 108, 32]));
   response = new Response('abc', { status: 206 });
   assert.deepEqual(await readExternalHttp('https://example.test/data', { start: 1, end: 4 }), Uint8Array.from([97, 98, 99]));
   response = new Response(null, { status: 416 });
@@ -192,7 +194,7 @@ test('reads external HTTP objects with ranges and safe failures', async (t) => {
   response = new Response('a', { status: 206 });
   await assert.rejects(readExternalHttp('https://example.test/data', { start: 1, end: 4 }), { deltaCode: 'IO_FAILURE' });
   response = new Response(null, { status: 503 });
-  await assert.rejects(readExternalHttp('https://user:secret@example.test/data?q=hidden', { start: 1, end: 4 }), (error) => {
+  await assert.rejects(readExternalHttp('https://example.test/data?q=hidden', { start: 1, end: 4 }), (error) => {
     assert.equal(error.deltaCode, 'IO_FAILURE');
     assert.doesNotMatch(error.message, /secret|hidden/);
     return true;
@@ -364,7 +366,8 @@ test('gates external R2 reads and validates external HTTP metadata', async (t) =
   response = new Response(null, { status: 200, headers: { 'content-length': '4' } });
   assert.deepEqual(await allowed.statExternal('https://example.test/no-date'), { size: 4 });
   response = new Response(null, { status: 404 });
-  await assert.rejects(allowed.statExternal('https://user:secret@example.test/file?q=private'), (error) => {
+  await assert.rejects(allowed.statExternal('https://user:secret@example.test/file?q=private'), { deltaCode: 'INVALID_ARGUMENT' });
+  await assert.rejects(allowed.statExternal('https://example.test/file?q=private'), (error) => {
     assert.equal(error.code, 'ENOENT');
     assert.doesNotMatch(error.message, /secret|private/);
     return true;

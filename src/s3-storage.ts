@@ -1,10 +1,13 @@
-import { randomUUID } from 'node:crypto';
 import {
   DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
 } from '@aws-sdk/client-s3';
 import type { S3ClientConfig } from '@aws-sdk/client-s3';
 import { DeltaError } from './errors.js';
-import { assertExternalFilesAllowed, contentLength, errorStatus, isConditionalRequestConflict, isMissingObject, isPreconditionFailure, missingObjectError, modifiedAt, normalizePrefix, objectKey, readExternalHttp, rangeHeader, redactedUrl } from './cloud-storage-utils.js';
+import {
+  cloudObjectStat, createCloudObjectIfAbsent, directEntries, directoryKeyPrefix, isConditionalRequestConflict, isMissingObject,
+  isPreconditionFailure, missingObjectError, modifiedAt, normalizePrefix, objectKey, rangeHeader,
+  readExternalFile, relativeObjectKey, statExternalFile,
+} from './cloud-storage-utils.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 
 export interface S3StorageOptions {
@@ -16,14 +19,6 @@ export interface S3StorageOptions {
   readonly forcePathStyle?: boolean;
   readonly credentials?: S3ClientConfig['credentials'];
   readonly allowExternalFiles?: boolean;
-}
-
-function statusOf(error: unknown): number | undefined {
-  return errorStatus(error);
-}
-
-function notFound(error: unknown): boolean {
-  return isMissingObject(error) || statusOf(error) === 404;
 }
 
 export class S3Storage implements DeltaStorage {
@@ -64,36 +59,22 @@ export class S3Storage implements DeltaStorage {
   }
 
   async #probeConditionalWrites(): Promise<void> {
-    const key = this.#key(`_delta_log/.delta-lake-ts-condition-check-${randomUUID()}`);
-    const contents = Uint8Array.of(0x64, 0x65, 0x6c, 0x74, 0x61);
-    let created = false;
-    try {
-      await this.client.send(new PutObjectCommand({
-        Bucket: this.bucket, Key: key, Body: contents, IfNoneMatch: '*',
-      }));
-      created = true;
-      let rejected = false;
+    // A fixed marker lets append-only roles verify the endpoint without cleanup.
+    const key = this.#key('.delta-lake-ts-internal/.delta-lake-ts-condition-check-v1');
+    const input = { Bucket: this.bucket, Key: key, Body: Uint8Array.of(0x64, 0x65, 0x6c, 0x74, 0x61), IfNoneMatch: '*' };
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await this.client.send(new PutObjectCommand({
-          Bucket: this.bucket, Key: key, Body: contents, IfNoneMatch: '*',
-        }));
+        await this.client.send(new PutObjectCommand(input));
       } catch (error) {
-        if (!isPreconditionFailure(error)) {throw error;}
-        rejected = true;
-      }
-      if (!rejected) {
-        throw new DeltaError('UNSUPPORTED_FEATURE', 'S3 endpoint does not enforce If-None-Match conditional writes');
-      }
-    } finally {
-      if (created) {
-        await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+        if (isPreconditionFailure(error) || isConditionalRequestConflict(error)) {return;}
+        throw error;
       }
     }
+    throw new DeltaError('UNSUPPORTED_FEATURE', 'S3 endpoint does not enforce If-None-Match conditional writes');
   }
 
   #directoryPrefix(directory: string): string {
-    if (!directory) {return this.#prefix ? `${this.#prefix}/` : '';}
-    return `${this.#key(directory)}/`;
+    return directoryKeyPrefix(this.#prefix, directory);
   }
 
   async list(directory: string): Promise<readonly StorageEntry[]> {
@@ -111,13 +92,7 @@ export class S3Storage implements DeltaStorage {
       if (continuationToken) {request.ContinuationToken = continuationToken;}
       else if (startAfter !== undefined) {request.StartAfter = startAfter;}
       const response = await this.client.send(new ListObjectsV2Command(request));
-      for (const item of response.Contents ?? []) {
-        if (!item.Key || !item.Key.startsWith(prefix)) {continue;}
-        const name = item.Key.slice(prefix.length);
-        if (!name || name.includes('/')) {continue;}
-        const time = modifiedAt(item.LastModified);
-        entries.push({ name, ...(time === undefined ? {} : { modifiedAt: time }) });
-      }
+      entries.push(...directEntries(response.Contents ?? [], prefix, (item) => item.Key, (item) => modifiedAt(item.LastModified)));
       continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
     } while (continuationToken);
     return entries;
@@ -125,12 +100,13 @@ export class S3Storage implements DeltaStorage {
 
   async listFrom(directory: string, firstName: string): Promise<readonly StorageEntry[]> {
     const key = `${this.#directoryPrefix(directory)}${firstName}`;
+    if (directory === '_delta_log' && /^\d{20}$/.test(firstName)) {return this.#list(directory, key);}
     const [exact, after] = await Promise.all([
       this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key })).then((response) => {
         const time = modifiedAt(response.LastModified);
         return [{ name: firstName, ...(time === undefined ? {} : { modifiedAt: time }) }];
       }).catch((error: unknown) => {
-        if (notFound(error)) {return [];}
+        if (isMissingObject(error)) {return [];}
         throw error;
       }),
       this.#list(directory, key),
@@ -144,7 +120,7 @@ export class S3Storage implements DeltaStorage {
     const response = await this.client.send(new GetObjectCommand({
       Bucket: this.bucket, Key: this.#key(key), ...(header ? { Range: header } : {}),
     }), signal === undefined ? {} : { abortSignal: signal }).catch((error: unknown) => {
-      if (notFound(error)) {throw missingObjectError(error, key);}
+      if (isMissingObject(error)) {throw missingObjectError(error, key);}
       throw error;
     });
     if (!response.Body) {
@@ -159,18 +135,10 @@ export class S3Storage implements DeltaStorage {
   }
 
   async stat(key: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
-    try {
+    return cloudObjectStat('S3', key, async () => {
       const response = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: this.#key(key) }));
-      const size = response.ContentLength;
-      if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
-        throw new DeltaError('IO_FAILURE', `S3 returned an invalid object size: ${key}`);
-      }
-      const time = modifiedAt(response.LastModified);
-      return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
-    } catch (error) {
-      if (notFound(error)) {throw missingObjectError(error, key);}
-      throw error;
-    }
+      return { size: response.ContentLength, modifiedAt: response.LastModified };
+    });
   }
 
   async create(key: string, contents: Uint8Array): Promise<boolean> {
@@ -178,12 +146,10 @@ export class S3Storage implements DeltaStorage {
     let conflict: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        await this.client.send(new PutObjectCommand({
+        return await createCloudObjectIfAbsent(() => this.client.send(new PutObjectCommand({
           Bucket: this.bucket, Key: this.#key(key), Body: contents, ContentType: 'application/octet-stream', IfNoneMatch: '*',
-        }));
-        return true;
+        })));
       } catch (error) {
-        if (isPreconditionFailure(error)) {return false;}
         if (!isConditionalRequestConflict(error)) {throw error;}
         conflict = error;
         if (attempt < 2) {await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));}
@@ -193,7 +159,7 @@ export class S3Storage implements DeltaStorage {
       await this.stat(key);
       return false;
     } catch (error) {
-      if (notFound(error)) {throw conflict;}
+      if (isMissingObject(error)) {throw conflict;}
       throw error;
     }
   }
@@ -217,7 +183,7 @@ export class S3Storage implements DeltaStorage {
       }));
       for (const item of response.Contents ?? []) {
         if (!item.Key || item.Key === prefix || !item.Key.startsWith(prefix)) {continue;}
-        const key = item.Key.slice(this.#prefix ? this.#prefix.length + 1 : 0);
+        const key = relativeObjectKey(this.#prefix, item.Key);
         const time = modifiedAt(item.LastModified);
         if (time === undefined) {throw new DeltaError('IO_FAILURE', `S3 omitted modification time for ${key}`);}
         yield { key, modifiedAt: time };
@@ -227,22 +193,10 @@ export class S3Storage implements DeltaStorage {
   }
 
   readExternal(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
-    assertExternalFilesAllowed(this.#allowExternalFiles);
-    return readExternalHttp(uri, range, signal);
+    return readExternalFile(this.#allowExternalFiles, uri, range, signal);
   }
 
   async statExternal(uri: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
-    assertExternalFilesAllowed(this.#allowExternalFiles);
-    const url = new URL(uri);
-    const response = await fetch(url, { method: 'HEAD' });
-    if (!response.ok) {
-      const error = new DeltaError('IO_FAILURE', `External HTTP stat failed (${response.status}): ${redactedUrl(url)}`);
-      if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
-      throw error;
-    }
-    const size = contentLength(response.headers.get('content-length'));
-    if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `External HTTP response omitted content length: ${redactedUrl(url)}`);}
-    const time = modifiedAt(response.headers.get('last-modified') ?? undefined);
-    return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
+    return statExternalFile(this.#allowExternalFiles, uri);
   }
 }

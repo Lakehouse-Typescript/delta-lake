@@ -12,20 +12,17 @@ import { parsePartition } from './schema.js';
 import type { DeltaField, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 import { normalizeParquetError } from './parquet-limits.js';
+import { decodedValues } from './parquet-values.js';
 
 function isBigInt64Array(value: unknown): value is BigInt64Array {
   return value instanceof BigInt64Array;
 }
 
 function safeColumnValues(value: unknown): ArrayLike<unknown> {
-  if (Array.isArray(value)) {return Array.from<unknown>(value);}
-  if (value instanceof Uint8Array || value instanceof Uint32Array || value instanceof Int32Array
-    || value instanceof BigInt64Array || value instanceof BigUint64Array
-    || value instanceof Float32Array || value instanceof Float64Array) {return value;}
-  throw new DeltaError('CORRUPT_DATA', 'Invalid Parquet column values');
+  return decodedValues(value, 'Invalid Parquet column values');
 }
 
-function columnValues(chunks: readonly ColumnData[] | undefined, start: number, end: number): ArrayLike<unknown> {
+export function columnValues(chunks: readonly ColumnData[] | undefined, start: number, end: number): ArrayLike<unknown> {
   if (!chunks?.length) {return [];}
   const [first] = chunks;
   if (chunks.length === 1 && requireDefined(first).rowStart === start && requireDefined(first).rowEnd === end) {

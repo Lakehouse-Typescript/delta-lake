@@ -55,6 +55,45 @@ test('rejects mismatched bytes, magic, schema, and row-group layouts', async () 
   assert.equal(await copy(data, undefined, {}, [...fields, { name: 'extra', type: 'integer', nullable: true, metadata: {} }]), undefined);
 });
 
+test('rejects corrupt footers and validates auxiliary index ranges', async () => {
+  const badFooterMagic = Uint8Array.from(data);
+  new DataView(badFooterMagic.buffer).setUint32(badFooterMagic.length - 4, 0, true);
+  assert.equal(await copy(badFooterMagic), undefined);
+
+  const badFooterLength = Uint8Array.from(data);
+  new DataView(badFooterLength.buffer).setUint32(badFooterLength.length - 8, 0xffffffff, true);
+  assert.equal(await copy(badFooterLength), undefined);
+
+  const columnIndex = rewrite(data, (metadata) => {
+    const column = metadata.row_groups[0].columns[0];
+    column.column_index_offset = column.offset_index_offset;
+    column.column_index_length = column.offset_index_length;
+    column.offset_index_offset = undefined;
+    column.offset_index_length = undefined;
+  });
+  assert.ok(await copy(columnIndex));
+
+  const bloomIndex = rewrite(data, (metadata) => {
+    const column = metadata.row_groups[0].columns[0];
+    column.meta_data.bloom_filter_offset = column.offset_index_offset;
+    column.meta_data.bloom_filter_length = column.offset_index_length;
+    column.offset_index_offset = undefined;
+    column.offset_index_length = undefined;
+  });
+  assert.ok(await copy(bloomIndex));
+
+  const invalidRanges = [
+    (metadata) => { metadata.row_groups[0].columns[0].column_index_length = 0; },
+    (metadata) => { metadata.row_groups[0].columns[0].meta_data.bloom_filter_length = 8; },
+    (metadata) => {
+      metadata.row_groups[0].columns[1].offset_index_offset = metadata.row_groups[0].columns[0].offset_index_offset;
+    },
+  ];
+  for (const edit of invalidRanges) {
+    assert.equal(await copy(rewrite(data, edit)), undefined);
+  }
+});
+
 test('rejects row-group metadata that cannot be relocated or match the selected writer options', async () => {
   const edits = [
     (metadata) => { metadata.row_groups[0].columns[0].meta_data.type = 'INT64'; },
@@ -130,4 +169,20 @@ test('marks copied string bounds inexact when the footer truncates them', async 
   assert.deepEqual(stats.max_value, Buffer.from('z'.repeat(15) + '{', 'utf8'));
   assert.equal(stats.is_min_value_exact, false);
   assert.equal(stats.is_max_value_exact, false);
+});
+
+test('preserves supported optional statistics during relocation', async () => {
+  const expanded = rewrite(data, (metadata) => {
+    const stats = metadata.row_groups[0].columns[0].meta_data.statistics;
+    stats.distinct_count = 1n;
+    stats.nan_count = 0n;
+    stats.is_min_value_exact = true;
+    stats.is_max_value_exact = true;
+  });
+  const result = await copy(expanded);
+  const stats = parquetMetadata(result.encoded.bytes).row_groups[0].columns[0].meta_data.statistics;
+  assert.equal(stats.distinct_count, 1n);
+  assert.equal(stats.nan_count, 0n);
+  assert.equal(stats.is_min_value_exact, true);
+  assert.equal(stats.is_max_value_exact, true);
 });

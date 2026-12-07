@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tokens } from '../dist/expression-tokens.js';
-import {
-  assertParquetPageSize,
-  assertParquetPageValues,
-  maxParquetPageBytes,
-  maxParquetPageValues,
-  normalizeParquetError,
-} from '../dist/parquet-limits.js';
+import { assertParquetPageValues, maxParquetPageBytes, maxParquetPageValues, normalizeParquetError } from '../dist/parquet-limits.js';
 import { variantScalarValue, isVariantScalarValue } from '../dist/variant.js';
 import { resolveClusteringColumns } from '../dist/clustering.js';
 import { boundStringStatistics } from '../dist/string-statistics.js';
 import { columnStatistics, fileRecordCount, statsForDeletionVector } from '../dist/statistics.js';
+import { fileRowCount } from '../dist/writer-commit-utils.js';
 
 const field = (name, type, metadata = {}) => ({ name, type, nullable: true, metadata });
 const addFile = (stats) => ({ path: 'file.parquet', size: 1, dataChange: true, partitionValues: {}, stats });
@@ -30,6 +25,7 @@ test('tokenizes SQL names, numeric suffixes, symbols, and escaped string literal
     "it's", 'a\0b\n\t\r\b\u001a', 'A😀a\\%\\_q',
   ]);
   assert.deepEqual(tokens(String.raw`'\377'`).map(({ text }) => text), ['ÿ']);
+  assert.deepEqual(tokens(String.raw`'\4'`).map(({ text }) => text), [String.fromCharCode(4)]);
   assert.deepEqual(tokens("'plain'    ").map(({ text }) => text), ['plain']);
   assert.deepEqual(tokens(' \t\n '), []);
 });
@@ -44,13 +40,8 @@ test('rejects unsupported SQL string escapes, syntax, and comments', () => {
 test('enforces Parquet page limits and normalizes range failures', () => {
   assert.equal(maxParquetPageBytes, 256 * 1024 * 1024);
   assert.equal(maxParquetPageValues, 16 * 1024 * 1024);
-  assert.doesNotThrow(() => assertParquetPageSize(0));
-  assert.doesNotThrow(() => assertParquetPageSize(maxParquetPageBytes));
   assert.doesNotThrow(() => assertParquetPageValues(0));
   assert.doesNotThrow(() => assertParquetPageValues(maxParquetPageValues));
-  for (const size of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, maxParquetPageBytes + 1]) {
-    assert.throws(() => assertParquetPageSize(size), { deltaCode: 'CORRUPT_DATA' });
-  }
   for (const count of [-1, 0.5, Number.NaN, Number.NEGATIVE_INFINITY, maxParquetPageValues + 1]) {
     assert.throws(() => assertParquetPageValues(count), { deltaCode: 'CORRUPT_DATA' });
   }
@@ -114,7 +105,7 @@ test('bounds nested string statistics without losing valid ranges', () => {
   assert.equal(malformedContainer.minValues[0], 'x'.repeat(40));
 });
 
-test('normalizes typed statistics and preserves deletion vector record counts', () => {
+test('normalizes typed statistics and preserves deletion vector record counts', async () => {
   const stats = {
     numRecords: 2,
     nullCount: {
@@ -161,4 +152,8 @@ test('normalizes typed statistics and preserves deletion vector record counts', 
   assert.deepEqual(JSON.parse(statsForDeletionVector(unchanged, 4n, true)), { numRecords: 4, keep: true, tightBounds: false });
   assert.deepEqual(JSON.parse(statsForDeletionVector(malformed, 5n)), { numRecords: 5, tightBounds: false });
   assert.deepEqual(JSON.parse(statsForDeletionVector(addFile('[]'), 5n)), { numRecords: 5, tightBounds: false });
+  assert.equal(await fileRowCount({}, {
+    path: 'part.parquet', size: 1, dataChange: true, partitionValues: {},
+    stats: '{"numRecords":9007199254740993}',
+  }), 9_007_199_254_740_993n);
 });

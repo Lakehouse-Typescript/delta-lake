@@ -1,5 +1,6 @@
+import { discardBody, fetchWithSafeRedirects } from './http-redirect.js';
 import { DeltaError } from './errors.js';
-import type { ByteRange, StorageEntry, StorageFile } from './storage.js';
+import type { ByteRange, StorageEntry } from './storage.js';
 
 interface ErrorMetadata {
   readonly code?: unknown;
@@ -23,32 +24,55 @@ function errorMetadata(value: unknown): ErrorMetadata | undefined {
   };
 }
 
+export function isSafeRelativeKey(key: string): boolean {
+  return Boolean(key) && !key.startsWith('/')
+    && !key.split('/').some((part) => !part || part === '.' || part === '..' || /[\\\0]/.test(part));
+}
+
 export function objectKey(prefix: string, key: string): string {
-  const parts = key.split('/');
-  if (!key || key.startsWith('/') || parts.some((part) => !part || part === '.' || part === '..' || /[\\\0]/.test(part))) {
+  if (!isSafeRelativeKey(key)) {
     throw new DeltaError('INVALID_ARGUMENT', `Invalid cloud storage key: ${key}`);
   }
   return prefix ? `${prefix}/${key}` : key;
 }
 
+export function directoryKeyPrefix(prefix: string, directory: string): string {
+  if (!directory) {return prefix ? `${prefix}/` : '';}
+  return `${objectKey(prefix, directory)}/`;
+}
+
 export function normalizePrefix(prefix = ''): string {
   const normalized = prefix.replace(/^\/+|\/+$/g, '');
-  if (normalized && normalized.split('/').some((part) => !part || part === '.' || part === '..' || /[\\\0]/.test(part))) {
+  if (normalized && !isSafeRelativeKey(normalized)) {
     throw new DeltaError('INVALID_ARGUMENT', `Invalid cloud storage prefix: ${prefix}`);
   }
   return normalized;
 }
 
-export function directEntries(
-  objects: readonly StorageFile[], directoryPrefix: string, modifiedAtFor: (file: StorageFile) => number,
+export function relativeObjectKey(prefix: string, key: string): string {
+  return key.slice(prefix ? prefix.length + 1 : 0);
+}
+
+export function directEntry<T>(
+  file: T, directoryPrefix: string, keyFor: (file: T) => string | undefined,
+  modifiedAtFor: (file: T) => number | undefined,
+): StorageEntry | undefined {
+  const key = keyFor(file);
+  if (!key || !key.startsWith(directoryPrefix)) {return;}
+  const name = key.slice(directoryPrefix.length);
+  if (!name || name.includes('/')) {return;}
+  const time = modifiedAtFor(file);
+  return { name, ...(time === undefined ? {} : { modifiedAt: time }) };
+}
+
+export function directEntries<T>(
+  objects: readonly T[], directoryPrefix: string, keyFor: (file: T) => string | undefined,
+  modifiedAtFor: (file: T) => number | undefined,
 ): StorageEntry[] {
   const entries: StorageEntry[] = [];
   for (const file of objects) {
-    if (!file.key.startsWith(directoryPrefix)) {continue;}
-    const name = file.key.slice(directoryPrefix.length);
-    if (!name || name.includes('/')) {continue;}
-    const modifiedAt = modifiedAtFor(file);
-    entries.push({ name, modifiedAt });
+    const entry = directEntry(file, directoryPrefix, keyFor, modifiedAtFor);
+    if (entry) {entries.push(entry);}
   }
   return entries;
 }
@@ -72,6 +96,16 @@ export function isPreconditionFailure(error: unknown): boolean {
   const { name, code } = metadata;
   return name === 'PreconditionFailed' || name === 'PreconditionFailedException'
     || code === 'PreconditionFailed' || code === 'conditionNotMet' || code === 'BlobAlreadyExists';
+}
+
+export async function createCloudObjectIfAbsent(write: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await write();
+    return true;
+  } catch (error) {
+    if (isPreconditionFailure(error)) {return false;}
+    throw error;
+  }
 }
 
 export function isConditionalRequestConflict(error: unknown): boolean {
@@ -121,8 +155,51 @@ export function modifiedAt(value: unknown): number | undefined {
   }
 }
 
+export async function cloudObjectStat(
+  provider: string,
+  key: string,
+  getProperties: () => Promise<{ readonly size: unknown; readonly modifiedAt: unknown }>,
+): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
+  try {
+    const { size, modifiedAt: timestamp } = await getProperties();
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
+      throw new DeltaError('IO_FAILURE', `${provider} returned an invalid object size: ${key}`);
+    }
+    const time = modifiedAt(timestamp);
+    return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
+  } catch (error) {
+    if (isMissingObject(error)) {throw missingObjectError(error, key);}
+    throw error;
+  }
+}
+
 export function contentLength(value: string | null): number {
   return value === null ? Number.NaN : Number(value);
+}
+
+export function externalHttpUrl(uri: string, errorMessage = 'Unsupported external URI scheme'): URL {
+  const url = new URL(uri);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new DeltaError('INVALID_ARGUMENT', errorMessage);
+  }
+  return url;
+}
+
+export async function statExternalHttp(uri: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
+  const url = externalHttpUrl(uri);
+  const response = await fetchWithSafeRedirects(fetch, url, { method: 'HEAD' }, { crossOrigin: 'strip-headers' });
+  await discardBody(response);
+  if (!response.ok) {
+    const error = new DeltaError('IO_FAILURE', `External HTTP stat failed (${response.status}): ${redactedUrl(url)}`);
+    if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
+    throw error;
+  }
+  const size = contentLength(response.headers.get('content-length'));
+  if (!Number.isSafeInteger(size) || size < 0) {
+    throw new DeltaError('IO_FAILURE', `External HTTP response omitted content length: ${redactedUrl(url)}`);
+  }
+  const time = modifiedAt(response.headers.get('last-modified') ?? undefined);
+  return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
 }
 
 export function rangeHeader(range?: ByteRange): string | undefined {
@@ -137,12 +214,15 @@ export function rangeHeader(range?: ByteRange): string | undefined {
 export async function readExternalHttp(
   uri: string, range?: ByteRange, signal?: AbortSignal,
 ): Promise<Uint8Array> {
-  const url = new URL(uri);
-  if (!['http:', 'https:'].includes(url.protocol)) {throw new DeltaError('INVALID_ARGUMENT', 'Unsupported external URI scheme');}
+  const url = externalHttpUrl(uri);
   if (range && range.start === range.end) {return new Uint8Array();}
   const header = rangeHeader(range);
-  const response = await fetch(url, { ...(header ? { headers: { Range: header } } : {}), ...(signal ? { signal } : {}) });
-  if (!response.ok && response.status !== 416) {
+  const response = await fetchWithSafeRedirects(fetch, url,
+    { ...(header ? { headers: { Range: header } } : {}), ...(signal ? { signal } : {}) },
+    { crossOrigin: 'strip-headers', preserveHeaders: ['Range'] });
+  if (!response.ok) {
+    await discardBody(response);
+    if (range && response.status === 416) {return new Uint8Array();}
     const error = new DeltaError('IO_FAILURE', `External HTTP read failed (${response.status}): ${redactedUrl(url)}`);
     if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
     throw error;
@@ -153,7 +233,20 @@ export async function readExternalHttp(
     if (bytes.length !== range.end - range.start) {throw new DeltaError('IO_FAILURE', `External HTTP server returned an incomplete range: ${redactedUrl(url)}`);}
     return bytes;
   }
-  if (response.status === 416) {return new Uint8Array();}
   if (bytes.length >= range.end) {return bytes.subarray(range.start, range.end);}
   throw new DeltaError('IO_FAILURE', `External HTTP server returned an incomplete range: ${redactedUrl(url)}`);
+}
+
+export function readExternalFile(
+  allowed: boolean, uri: string, range?: ByteRange, signal?: AbortSignal,
+): Promise<Uint8Array> {
+  assertExternalFilesAllowed(allowed);
+  return readExternalHttp(uri, range, signal);
+}
+
+export async function statExternalFile(
+  allowed: boolean, uri: string,
+): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
+  assertExternalFilesAllowed(allowed);
+  return statExternalHttp(uri);
 }

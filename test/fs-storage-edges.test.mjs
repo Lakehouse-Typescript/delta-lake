@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { unlinkSync } from 'node:fs';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { FileStorage, stageFiles } from '../dist/fs-storage.js';
+import { FileStorage, stageFile, stageFiles } from '../dist/fs-storage.js';
+import { tempDirectory } from './temp-directory.mjs';
 
-async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'delta-storage-edges-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  return path;
-}
+const directory = (t) => tempDirectory(t, 'delta-storage-edges-');
 
 test('reads partial ranges, walks nested files, and resolves external file URLs', async (t) => {
   const root = await directory(t);
+  const urlRoot = new FileStorage(pathToFileURL(root));
+  assert.equal(urlRoot.root, root);
+  assert.throws(() => new FileStorage('https://example.test/table'), { deltaCode: 'INVALID_ARGUMENT' });
   assert.throws(() => new FileStorage(''), /must not be empty/);
   const storage = new FileStorage(root);
   assert.deepEqual(await storage.list('missing'), []);
@@ -22,9 +22,19 @@ test('reads partial ranges, walks nested files, and resolves external file URLs'
   const bytes = Uint8Array.from([1, 2, 3, 4, 5]);
   await storage.create('nested/value.bin', bytes);
   assert.equal(await storage.create('nested/value.bin', Uint8Array.of(8)), false);
+  assert.equal((await storage.stat('nested/value.bin')).size, bytes.length);
+  await assert.rejects(storage.directoryIdentity('nested/value.bin'), { code: 'ENOTDIR' });
   assert.deepEqual([...await storage.read('nested/value.bin', { start: 2, end: 20 })], [3, 4, 5]);
-  assert.deepEqual([...await storage.read('nested/value.bin', { start: 0, end: 9 * 1024 * 1024 })], [1, 2, 3, 4, 5]);
-  assert.equal((await storage.stat('nested/value.bin')).size, 5);
+  assert.deepEqual([...await storage.read('nested/value.bin', { start: 2, end: 2 })], []);
+  assert.deepEqual([...await storage.read('nested/value.bin', { start: 0, end: 9 * 1024 * 1024 })], [...bytes]);
+  await assert.rejects(storage.read('nested/value.bin/child'), { code: 'ENOTDIR' });
+  const abortWithReason = new AbortController();
+  abortWithReason.abort(new Error('file read cancelled'));
+  await assert.rejects(storage.read('nested/value.bin', undefined, abortWithReason.signal), /file read cancelled/);
+  const alreadyAborted = new AbortController();
+  alreadyAborted.abort();
+  await assert.rejects(storage.read('nested/value.bin', { start: 0, end: 1 }, alreadyAborted.signal),
+    (error) => error.name === 'AbortError');
   assert.deepEqual(await Array.fromAsync(storage.walk('missing-directory')), []);
 
   const walkRoot = join(root, 'walk');
@@ -35,12 +45,28 @@ test('reads partial ranges, walks nested files, and resolves external file URLs'
   assert.equal(walked.length, 9);
   assert.ok(walked.every(({ key, modifiedAt }) => key.startsWith('walk/') && Number.isFinite(modifiedAt)));
 
+  await storage.create('walk/race.bin', Uint8Array.of(7));
+  const raced = await Array.fromAsync(storage.walk('walk', (key) => {
+    if (key === 'walk/race.bin') {unlinkSync(join(root, key));}
+    return true;
+  }, true));
+  assert.equal(raced.some(({ key }) => key === 'walk/race.bin'), false);
+
   const externalRoot = await directory(t);
   const externalPath = join(externalRoot, 'external.bin');
   await writeFile(externalPath, bytes);
   assert.throws(() => storage.readExternal(pathToFileURL(externalPath).href), /External Delta data path is disabled/);
   const externalStorage = new FileStorage(root, { allowExternalFiles: true });
+  assert.deepEqual([...await externalStorage.readExternal(externalPath)], [...bytes]);
   assert.deepEqual([...await externalStorage.readExternal(pathToFileURL(externalPath).href, { start: 1, end: 3 })], [2, 3]);
+  assert.equal((await externalStorage.statExternal(pathToFileURL(externalPath).href)).size, bytes.length);
+
+  const batch = await storage[stageFiles]([
+    ['batch/one', Uint8Array.of(1)], ['batch/two', Uint8Array.of(2)],
+  ]);
+  assert.equal(await batch[0].publish(), true);
+  assert.equal(await batch[1].publish(), true);
+  assert.deepEqual([...await readFile(join(root, 'batch/one'))], [1]);
 });
 
 test('rejects storage paths that follow symlinks outside the table root', async (t) => {
@@ -74,4 +100,9 @@ test('stages batches atomically and discards opened temporary files after a batc
     ['../outside', Uint8Array.of(4)],
   ]), /Invalid storage key/);
   assert.deepEqual(await storage.list('failed'), []);
+
+  await assert.rejects(storage[stageFiles]([['bad/content', null]]));
+  const stagedFile = await storage[stageFile]('staged/file', Uint8Array.of(9));
+  await rm(join(root, 'staged'), { recursive: true });
+  await assert.rejects(stagedFile.publish(), { code: 'ENOENT' });
 });

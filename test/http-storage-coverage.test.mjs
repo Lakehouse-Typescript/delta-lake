@@ -62,6 +62,21 @@ test('handles redirect methods, absent locations, and cross-origin policy', asyn
   }), notRedirect);
   await assert.rejects(fetchWithSafeRedirects(async () => redirect(302, 'https://elsewhere.test/b'),
     new URL('https://data.example.test/a'), {}, { crossOrigin: 'reject' }), { deltaCode: 'IO_FAILURE' });
+
+  let bodylessRedirects = 0;
+  const bodyless = await fetchWithSafeRedirects(async () =>
+    ++bodylessRedirects === 1 ? redirect(302, '/next', null) : new Response('done'),
+  new URL('https://data.example.test/a'), {}, { crossOrigin: 'strip-headers' });
+  assert.equal(await bodyless.text(), 'done');
+
+  let lockedRedirects = 0;
+  const lockedBody = new ReadableStream({ start(controller) {controller.enqueue(Uint8Array.of(1));} });
+  const lockedResponse = redirect(302, '/next', lockedBody);
+  lockedResponse.body.getReader();
+  const locked = await fetchWithSafeRedirects(async () =>
+    ++lockedRedirects === 1 ? lockedResponse : new Response('done'),
+  new URL('https://data.example.test/a'), {}, { crossOrigin: 'strip-headers' });
+  assert.equal(await locked.text(), 'done');
 });
 
 test('rejects unsafe redirect targets, opaque redirects, and redirect loops', async () => {
@@ -92,6 +107,7 @@ test('validates HTTP storage keys and reads ranges, full bodies, and missing fil
     new Response(null, { status: 416 }),
     new Response('x', { status: 206 }),
     new Response(null, { status: 404, statusText: 'Not Found' }),
+    new Response('x', { status: 200 }),
   ];
   const storage = new HttpStorage({
     baseUrl: 'https://data.example.test/root',
@@ -115,6 +131,8 @@ test('validates HTTP storage keys and reads ranges, full bodies, and missing fil
     assert.doesNotMatch(error.message, /secret/);
     return true;
   });
+  await assert.rejects(storage.read('file.parquet', { start: -1, end: 2 }), { deltaCode: 'INVALID_ARGUMENT' });
+  await assert.rejects(storage.read('file.parquet', { start: 0, end: 2 }), /incomplete byte range/);
   const beforeEmpty = requests.length;
   assert.deepEqual(await storage.read('file.parquet', { start: 3, end: 3 }), new Uint8Array());
   assert.equal(requests.length, beforeEmpty);
@@ -144,6 +162,7 @@ test('stats HTTP objects and gates external reads', async () => {
   assert.deepEqual(await storage.readExternal('https://outside.example.test/file'), new TextEncoder().encode('bytes'));
   assert.equal(calls[1].init.headers.get('authorization'), null);
   await assert.rejects(storage.readExternal('file:///outside'), { deltaCode: 'INVALID_ARGUMENT' });
+  await assert.rejects(storage.statExternal('file:///outside'), { deltaCode: 'INVALID_ARGUMENT' });
   response = new Response(null, { status: 200 });
   await assert.rejects(storage.stat('missing-length'), { deltaCode: 'IO_FAILURE' });
   response = new Response(null, { status: 404 });

@@ -3,8 +3,8 @@ import { DeltaError } from './errors.js';
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const bodyHeaders = ['content-encoding', 'content-language', 'content-location', 'content-type'];
 
-async function discardBody(response: Response): Promise<void> {
-  try {await response.body?.cancel();} catch { /* The redirect response body is not needed. */ }
+export async function discardBody(response: Response): Promise<void> {
+  try {await response.body?.cancel();} catch { /* Preserve the outcome of the HTTP request. */ }
 }
 
 async function redirectTarget(response: Response, current: URL, redirects: number): Promise<URL | undefined> {

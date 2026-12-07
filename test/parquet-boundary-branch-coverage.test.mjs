@@ -1,29 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
+
 import { variantScalar } from 'parquet-typescript/internal';
-import { parquetMetadata, parquetSchema } from './parquet-utils.mjs';
+import { unwrapPreservedVariantValue } from '../dist/variant.js';
+import { parquetMetadata, parquetSchema, saveParquetFile as save } from './parquet-utils.mjs';
 import { FileStorage } from '../dist/fs-storage.js';
 import { dataFileRowCount, readDataBatches, readDataRows, readFlatColumns, readParquetRecords, writeDataRows } from '../dist/parquet.js';
 import { bindReadValue } from '../dist/parquet-read-schema.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
 const variantTimestamp = (value) => variantScalar.variantScalar({
   type: 'timestamp', value: BigInt(new Date(value).getTime()) * 1_000n,
 });
 
-async function storageFor(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-parquet-boundary-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return new FileStorage(root);
-}
-
-async function save(storage, key, bytes) {
-  assert.equal(await storage.create(key, bytes), true);
-  return { path: key, size: bytes.length, partitionValues: {} };
-}
+const storageFor = async (t) => new FileStorage(await tempDirectory(t, 'delta-parquet-boundary-'));
 
 test('decodes wide decimal byte arrays and projects columns absent from the file', async (t) => {
   const storage = await storageFor(t);
@@ -157,7 +148,8 @@ test('round trips shredded Variant values and raw LZ4 pages', async (t) => {
       variantShredding: true, codec: 'UNCOMPRESSED', pageVersion,
     }).bytes;
     const file = await save(storage, `variant-${pageVersion}.parquet`, bytes);
-    assert.deepEqual(await Array.fromAsync(readDataRows(storage, file, [variantField], [], 'none')), variantRows);
+    const actual = await Array.fromAsync(readDataRows(storage, file, [variantField], [], 'none'));
+    assert.deepEqual(actual.map((row) => ({ ...row, payload: unwrapPreservedVariantValue(row.payload) })), variantRows);
   }
 
   const textField = field('text', 'string');

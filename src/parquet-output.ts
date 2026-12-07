@@ -1,8 +1,11 @@
 import { DeltaError, requireDefined, UnsupportedDeltaFeatureError } from './errors.js';
+import { compareBytes, compareUtf8 } from './byte-order.js';
 import { parquetSchema, parquetWrite, variantEncode, variantScalar, variantShredding } from 'parquet-typescript/internal';
 import type { SchemaElement } from './parquet-engine.js';
 import type { EncodedParquet, ParquetColumnBounds, WriteColumn } from './parquet-write-types.js';
-import type { ParquetWriteOptions } from './parquet-write-options.js';
+import { parquetWriterProperties, type ParquetWriteOptions } from './parquet-write-options.js';
+import { hasValidNullCount } from './parquet-statistics.js';
+import { preservedVariantBytes, unwrapPreservedVariantValue } from './variant.js';
 import { encodeZ85 } from './z85.js';
 import { fieldId, physicalName } from './protocol.js';
 import type { ColumnMappingMode } from './protocol.js';
@@ -30,7 +33,7 @@ function variantInput(
     if (!Number.isFinite(value.getTime())) {
       throw new DeltaError('INVALID_ARGUMENT', 'Invalid date in Delta Variant value');
     }
-    return variantScalar.variantScalar({ type: 'timestamp', value: BigInt(value.getTime()) * 1_000n });
+    return variantScalar.variantScalar({ type: 'timestamptz', value: BigInt(value.getTime()) * 1_000n });
   }
   if (
     value === null || typeof value === 'boolean' ||
@@ -71,7 +74,12 @@ function variantInput(
   }
 }
 
+function encodeVariantValue(value: unknown): ReturnType<typeof variantEncode.encodeVariant> {
+  return preservedVariantBytes(value) ?? variantEncode.encodeVariant(variantInput(value));
+}
+
 function variantStatisticValue(value: unknown): VariantStatisticValue | undefined {
+  value = unwrapPreservedVariantValue(value);
   if (
     variantScalar.isVariantScalar(value) &&
     value.type === 'timestamp'
@@ -100,26 +108,12 @@ function variantStatisticType(value: VariantStatisticValue): string {
     }
     return 'double';
   }
-  return value instanceof Date ? 'timestampNtz' : 'binary';
+  return value instanceof Date ? 'timestamp' : 'binary';
 }
-
-function compareBytes(left: Uint8Array, right: Uint8Array): number {
-  const length = Math.min(left.length, right.length);
-  for (let index = 0; index < length; index++) {
-    if (left[index] !== right[index]) {
-      if (requireDefined(left[index]) < requireDefined(right[index])) {return -1;}
-      return 1;
-    }
-  }
-  if (left.length === right.length) {return 0;}
-  return left.length < right.length ? -1 : 1;
-}
-
-const utf8 = new TextEncoder();
 
 function compareVariantStatistics(left: VariantStatisticValue, right: VariantStatisticValue, type: string): number {
   if (type === 'string' && typeof left === 'string' && typeof right === 'string') {
-    return compareBytes(utf8.encode(left), utf8.encode(right));
+    return compareUtf8(left, right);
   }
   if (type === 'boolean' && typeof left === 'boolean' && typeof right === 'boolean') {return Number(left) - Number(right);}
   if (type === 'int64' && typeof left === 'bigint' && typeof right === 'bigint') {
@@ -127,7 +121,7 @@ function compareVariantStatistics(left: VariantStatisticValue, right: VariantSta
     if (left > right) {return 1;}
     return 0;
   }
-  if (type === 'timestampNtz') {
+  if (type === 'timestampNtz' || type === 'timestamp') {
     const a = variantTimestampMicros(left);
     const b = variantTimestampMicros(right);
     if (a === undefined || b === undefined) {
@@ -158,7 +152,7 @@ function variantTimestampMicros(value: VariantStatisticValue): bigint | undefine
 }
 
 function variantPathValue(value: unknown, path: readonly string[]): unknown {
-  let current = value;
+  let current = unwrapPreservedVariantValue(value);
   for (const name of path) {
     if (!isRecord(current) || !Object.hasOwn(current, name)) {return undefined;}
     current = current[name];
@@ -167,7 +161,7 @@ function variantPathValue(value: unknown, path: readonly string[]): unknown {
 }
 
 function encodeVariantStatistic(value: Row): string {
-  const encoded = variantEncode.encodeVariant(variantInput(value));
+  const encoded = encodeVariantValue(value);
   const bytes = new Uint8Array(encoded.metadata.length + encoded.value.length);
   bytes.set(encoded.metadata);
   bytes.set(encoded.value, encoded.metadata.length);
@@ -303,7 +297,7 @@ function writeValue(value: unknown, type: DeltaType, mode: ColumnMappingMode, to
     }
     if (value == null) {return value;}
     return value === VARIANT_NULL
-      ? null : variantEncode.encodeVariant(variantInput(value));
+      ? variantEncode.encodeVariant(null) : encodeVariantValue(value);
   }
   if (value === null) {return null;}
   if (typeof type !== 'string') {
@@ -335,16 +329,6 @@ function isMap(value: unknown): value is Map<unknown, unknown> {
   return value instanceof Map;
 }
 
-function parquetProperties(options: ParquetWriteOptions): Record<string, string> {
-  const codec = options.codec ?? 'SNAPPY';
-  return {
-    'write.parquet.compression-codec': codec.toLowerCase(),
-    'write.parquet.page-version': options.pageVersion === 1 ? 'v1' : 'v2',
-    'write.parquet.page-index-enabled': 'false',
-    ...(codec === 'ZSTD' ? { 'write.parquet.compression-level': '-3' } : {}),
-  };
-}
-
 function statisticValue(value: unknown, isString: boolean): BoundValue | undefined {
   if (isString && value instanceof Uint8Array) {return new TextDecoder().decode(value);}
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
@@ -353,7 +337,7 @@ function statisticValue(value: unknown, isString: boolean): BoundValue | undefin
 }
 
 function compareStatistic(left: BoundValue, right: BoundValue): number {
-  if (typeof left === 'string' && typeof right === 'string') {return compareBytes(utf8.encode(left), utf8.encode(right));}
+  if (typeof left === 'string' && typeof right === 'string') {return compareUtf8(left, right);}
   if (typeof left === 'boolean' && typeof right === 'boolean') {return Number(left) - Number(right);}
   if (typeof left === 'number' || typeof left === 'bigint') {
     if (typeof right === 'number' || typeof right === 'bigint') {
@@ -391,11 +375,11 @@ function columnBounds(
     let complete = rowGroups.length > 0;
     for (const group of rowGroups) {
       const stats = group.columns[firstLeaf]?.meta_data?.statistics;
-      const count = stats?.null_count;
-      if (!stats || count === undefined || count < 0n || count > group.num_rows) {
+      if (!hasValidNullCount(stats, group.num_rows)) {
         complete = false;
         break;
       }
+      const count = stats.null_count;
       nullCount += Number(count);
       if (count === group.num_rows) {continue;}
       const low = statisticValue(stats.min_value, isString);
@@ -425,7 +409,6 @@ export function prepareDataWriter(
   physical: DeltaField[];
   schema: SchemaElement[];
   encode(columns: readonly WriteColumn[], rows: number): EncodedParquet;
-  encodeParallel(columns: readonly WriteColumn[], rows: number): Promise<EncodedParquet>;
 } {
   const isUnmapped = (field: DeltaField) => unmapped instanceof Set ? unmapped.has(field) : field === unmapped;
   const physical = fields.filter((field) => field.type !== 'void');
@@ -446,7 +429,7 @@ export function prepareDataWriter(
       const field = requireDefined(physical[index]);
       if (field.type !== 'variant') {return;}
       const variants = column.data.map((value) => value === undefined ? null
-        : variantEncode.encodeVariant(variantInput(value)));
+        : encodeVariantValue(value));
       encodedVariants.set(index, variants);
       const plan = options.variantShredding ? variantShredding.planVariantShredding(variants, 100) : undefined;
       if (plan) {variantPlans.set(index, plan);}
@@ -465,7 +448,7 @@ export function prepareDataWriter(
     const encoded = parquetWrite.encodeParquetColumns({
       schema: fileSchema,
       columns: data,
-      properties: parquetProperties(options),
+      properties: parquetWriterProperties(options),
       createdBy: 'delta-lake',
       shreddedVariants,
     });
@@ -489,9 +472,6 @@ export function prepareDataWriter(
       }
       const data = bind(columns);
       return encode(data);
-    },
-    async encodeParallel(columns: readonly WriteColumn[], rows: number): Promise<EncodedParquet> {
-      return this.encode(columns, rows);
     },
   };
 }

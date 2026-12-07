@@ -2,29 +2,18 @@ import { Buffer } from 'buffer';
 import {
   parquetFooter,
   parquetReadChunks,
-  parquetReadValues,
   parquetSchema as parquetSchemaApi,
 } from 'parquet-typescript/internal';
 import type { parquetTypes } from 'parquet-typescript/internal';
-import { assertParquetPageSize } from './parquet-limits.js';
-import { decompressZstdBounded } from './zstd-bounded.js';
+import { maxParquetPageBytes, maxParquetPageValues } from './parquet-limits.js';
 
 export type AsyncBuffer = parquetTypes.AsyncBuffer;
 export type ColumnChunk = parquetTypes.ColumnChunk;
 export type ColumnData = parquetTypes.ColumnData;
-export type Compressors = parquetTypes.Compressors;
 export type FileMetaData = parquetTypes.FileMetaData;
 export type RowGroup = parquetTypes.RowGroup;
 export type SchemaElement = parquetTypes.SchemaElement;
 export type SchemaTree = parquetTypes.SchemaTree;
-
-export const compressors: Compressors = {
-  ...parquetReadValues.parquetCompressors,
-  ZSTD(compressed, outputLength) {
-    assertParquetPageSize(outputLength);
-    return decompressZstdBounded(compressed, outputLength);
-  },
-};
 
 export interface DataFooter {
   metadata: FileMetaData;
@@ -81,6 +70,42 @@ export function metadataForRead(metadata: FileMetaData): FileMetaData {
   };
 }
 
+function metadataForColumns(metadata: FileMetaData, columns: readonly string[]): FileMetaData {
+  const [root, ...elements] = metadata.schema;
+  if (!root || root.num_children === undefined) {return metadata;}
+  const selected = new Set(columns);
+  const schema: SchemaElement[] = [];
+  let cursor = 0;
+  let selectedFields = 0;
+  for (let index = 0; index < root.num_children; index++) {
+    const start = cursor;
+    const element = elements[cursor++];
+    if (!element) {return metadata;}
+    let descendants = element.num_children ?? 0;
+    while (descendants > 0) {
+      const child = elements[cursor++];
+      if (!child) {return metadata;}
+      descendants += (child.num_children ?? 0) - 1;
+    }
+    if (selected.has(element.name)) {
+      schema.push(...elements.slice(start, cursor));
+      selectedFields++;
+    }
+  }
+  if (cursor !== elements.length) {return metadata;}
+  return {
+    ...metadata,
+    schema: [{ ...root, num_children: selectedFields }, ...schema],
+    row_groups: metadata.row_groups.map((group) => ({
+      ...group,
+      columns: group.columns.filter((column) => {
+        const name = column.meta_data?.path_in_schema[0];
+        return name !== undefined && selected.has(name);
+      }),
+    })),
+  };
+}
+
 export async function readGroupColumnChunks(
   file: AsyncBuffer,
   metadata: FileMetaData,
@@ -88,12 +113,13 @@ export async function readGroupColumnChunks(
   columns: readonly string[],
   signal?: AbortSignal,
 ): Promise<Map<string, ColumnData[]>> {
-  const group = metadata.row_groups[groupIndex];
+  const selectedMetadata = metadataForColumns(metadata, columns);
+  const group = selectedMetadata.row_groups[groupIndex];
   if (!group) {
     throw new RangeError('Missing Parquet row group');
   }
   const groupMetadata: FileMetaData = {
-    ...metadata,
+    ...selectedMetadata,
     row_groups: [group],
     num_rows: group.num_rows,
   };
@@ -101,6 +127,11 @@ export async function readGroupColumnChunks(
     file,
     metadata: groupMetadata,
     columns: [...columns],
+    readLimits: {
+      parquetStoredPageBytes: maxParquetPageBytes,
+      parquetDecodedPageBytes: maxParquetPageBytes,
+      parquetPageValues: maxParquetPageValues,
+    },
     ...(signal && { signal }),
   });
   let rowStart = 0;

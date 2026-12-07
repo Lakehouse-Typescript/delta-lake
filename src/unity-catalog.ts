@@ -3,6 +3,8 @@ import { fetchWithSafeRedirects } from './http-redirect.js';
 import type { DeltaStorage } from './storage.js';
 import { DeltaTable } from './table.js';
 import type { OpenOptions } from './table.js';
+import type { DeltaSchema } from './schema.js';
+import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { stageFile, stageFiles, syncPublishedDirectories } from './fs-storage.js';
 
 type HeaderValues = ConstructorParameters<typeof Headers>[0];
@@ -42,10 +44,10 @@ export type UnityCatalogStorageFactory = (
   table: UnityCatalogTable, credentials: UnityCatalogCredentials,
 ) => DeltaStorage | Promise<DeltaStorage>;
 
-export interface UnityCatalogOpenOptions {
+export interface UnityCatalogOpenOptions<Schema extends DeltaSchema = DeltaSchema> {
   readonly operation?: UnityCatalogOperation;
   readonly storage: UnityCatalogStorageFactory;
-  readonly table?: OpenOptions;
+  readonly table?: OpenOptions<Schema>;
 }
 
 interface RefreshingCredentials {
@@ -99,11 +101,11 @@ function refreshingStorage(
       const method: unknown = Reflect.get(target, property, target);
       if (!storageMethods.has(property) || !isDynamicStorageMethod(method)) {return method;}
       if (property === 'walk') {
-        return async function* (directory: string) {
+        return async function* (...args: Parameters<NonNullable<DeltaStorage['walk']>>) {
           const storage = await current();
           const walk = storage.walk;
           if (!walk) {throw new DeltaError('UNSUPPORTED_FEATURE', 'Unity Catalog storage factory returned storage without walk support');}
-          yield* walk.call(storage, directory);
+          yield* walk.apply(storage, args);
         };
       }
       return async (...args: unknown[]) => {
@@ -181,7 +183,11 @@ export class UnityCatalogClient {
     return { table, credentials };
   }
 
-  async openTable(fullName: string, options: UnityCatalogOpenOptions): Promise<DeltaTable> {
+  openTable<const Schema extends DeltaSchema>(
+    fullName: string, options: UnityCatalogOpenOptions<Schema> & { readonly table: { readonly schema: Schema } },
+  ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
+  openTable(fullName: string, options: UnityCatalogOpenOptions): Promise<DeltaTable>;
+  async openTable(fullName: string, options: UnityCatalogOpenOptions): Promise<object> {
     const operation = options.operation ?? 'READ';
     const { table, credentials } = await this.resolveTable(fullName, operation);
     if (table.data_source_format !== undefined && table.data_source_format !== 'DELTA') {
@@ -192,7 +198,7 @@ export class UnityCatalogClient {
       const nextCredentials = await this.getTemporaryCredentials(table.table_id, operation);
       return { credentials: nextCredentials, storage: await options.storage(table, nextCredentials) };
     });
-    return DeltaTable.open(storage, options.table);
+    return DeltaTable.open(storage, options.table ?? {});
   }
 
   #url(path: string): URL {

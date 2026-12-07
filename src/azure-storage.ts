@@ -3,11 +3,12 @@ import type { AnonymousCredential, BlobItem, StorageSharedKeyCredential } from '
 import type { TokenCredential } from '@azure/core-auth';
 import { DeltaError } from './errors.js';
 import {
-  assertExternalFilesAllowed, contentLength, errorStatus, isMissingObject, isPreconditionFailure, missingObjectError, modifiedAt,
-  normalizePrefix, objectKey, readExternalHttp, redactedUrl,
+  cloudObjectStat, createCloudObjectIfAbsent, directEntry, directoryKeyPrefix, isMissingObject, missingObjectError, modifiedAt,
+  normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile,
 } from './cloud-storage-utils.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 import { isRecord } from './schema.js';
+import { throwIfAborted } from './progress.js';
 
 type AzureCredential = AnonymousCredential | StorageSharedKeyCredential | TokenCredential;
 
@@ -27,18 +28,8 @@ export type AzureBlobStorageOptions = {
   readonly allowExternalFiles?: boolean;
 };
 
-function isNotFound(error: unknown): boolean {
-  return isMissingObject(error) || errorStatus(error) === 404;
-}
-
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
-}
-
-function abort(signal?: AbortSignal): void {
-  if (!signal?.aborted) {return;}
-  if (signal.reason !== undefined) {throw signal.reason;}
-  throw new DOMException('The operation was aborted', 'AbortError');
 }
 
 function objectTime(item: BlobItem): number | undefined {
@@ -78,8 +69,7 @@ export class AzureBlobStorage implements DeltaStorage {
   }
 
   #directoryPrefix(directory: string): string {
-    if (!directory) {return this.#prefix ? `${this.#prefix}/` : '';}
-    return `${this.#key(directory)}/`;
+    return directoryKeyPrefix(this.#prefix, directory);
   }
 
   async list(directory: string): Promise<readonly StorageEntry[]> {
@@ -93,10 +83,8 @@ export class AzureBlobStorage implements DeltaStorage {
       prefix, includeMetadata: true, ...(startFrom === undefined ? {} : { startFrom }),
     })) {
       if (!item.name.startsWith(prefix) || isDirectoryBlob(item)) {continue;}
-      const name = item.name.slice(prefix.length);
-      if (!name || name.includes('/')) {continue;}
-      const time = objectTime(item);
-      entries.push({ name, ...(time === undefined ? {} : { modifiedAt: time }) });
+      const entry = directEntry(item, prefix, (blob) => blob.name, objectTime);
+      if (entry) {entries.push(entry);}
     }
     return entries;
   }
@@ -108,48 +96,34 @@ export class AzureBlobStorage implements DeltaStorage {
 
   async read(key: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
     if (range && range.start === range.end) {return new Uint8Array();}
-    abort(signal);
+    throwIfAborted(signal);
     try {
       const count = range ? range.end - range.start : undefined;
       const bytes = await this.container.getBlockBlobClient(this.#key(key))
         .downloadToBuffer(range?.start, count, signal ? { abortSignal: signal } : undefined);
-      abort(signal);
+      throwIfAborted(signal);
       if (range && bytes.byteLength !== count) {
         throw new DeltaError('IO_FAILURE', `Azure Blob Storage returned an incomplete byte range for ${key}`);
       }
       return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     } catch (error) {
       if (isAbortError(error)) {throw error;}
-      if (isNotFound(error)) {throw missingObjectError(error, key);}
+      if (isMissingObject(error)) {throw missingObjectError(error, key);}
       throw error;
     }
   }
 
   async stat(key: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
-    try {
+    return cloudObjectStat('Azure Blob Storage', key, async () => {
       const properties = await this.container.getBlobClient(this.#key(key)).getProperties();
-      const size = properties.contentLength;
-      if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
-        throw new DeltaError('IO_FAILURE', `Azure Blob Storage returned an invalid object size: ${key}`);
-      }
-      const time = modifiedAt(properties.lastModified);
-      return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
-    } catch (error) {
-      if (isNotFound(error)) {throw missingObjectError(error, key);}
-      throw error;
-    }
+      return { size: properties.contentLength, modifiedAt: properties.lastModified };
+    });
   }
 
   async create(key: string, contents: Uint8Array): Promise<boolean> {
-    try {
-      await this.container.getBlockBlobClient(this.#key(key)).uploadData(contents, {
-        conditions: { ifNoneMatch: '*' },
-      });
-      return true;
-    } catch (error) {
-      if (isPreconditionFailure(error)) {return false;}
-      throw error;
-    }
+    return createCloudObjectIfAbsent(() => this.container.getBlockBlobClient(this.#key(key)).uploadData(contents, {
+      conditions: { ifNoneMatch: '*' },
+    }));
   }
 
   async replace(key: string, contents: Uint8Array): Promise<void> {
@@ -164,7 +138,7 @@ export class AzureBlobStorage implements DeltaStorage {
     const prefix = this.#directoryPrefix(directory);
     for await (const item of this.container.listBlobsFlat({ prefix, includeMetadata: true })) {
       if (!item.name.startsWith(prefix) || item.name === prefix || isDirectoryBlob(item)) {continue;}
-      const key = item.name.slice(this.#prefix ? this.#prefix.length + 1 : 0);
+      const key = relativeObjectKey(this.#prefix, item.name);
       const time = objectTime(item);
       if (time === undefined) {throw new DeltaError('IO_FAILURE', `Azure Blob Storage omitted modification time for ${key}`);}
       yield { key, modifiedAt: time };
@@ -172,24 +146,10 @@ export class AzureBlobStorage implements DeltaStorage {
   }
 
   readExternal(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
-    assertExternalFilesAllowed(this.#allowExternalFiles);
-    return readExternalHttp(uri, range, signal);
+    return readExternalFile(this.#allowExternalFiles, uri, range, signal);
   }
 
   async statExternal(uri: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
-    assertExternalFilesAllowed(this.#allowExternalFiles);
-    const url = new URL(uri);
-    const response = await fetch(url, { method: 'HEAD' });
-    if (!response.ok) {
-      const error = new DeltaError('IO_FAILURE', `External HTTP stat failed (${response.status}): ${redactedUrl(url)}`);
-      if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
-      throw error;
-    }
-    const size = contentLength(response.headers.get('content-length'));
-    if (!Number.isSafeInteger(size) || size < 0) {
-      throw new DeltaError('IO_FAILURE', `External HTTP response omitted content length: ${redactedUrl(url)}`);
-    }
-    const time = modifiedAt(response.headers.get('last-modified') ?? undefined);
-    return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
+    return statExternalFile(this.#allowExternalFiles, uri);
   }
 }

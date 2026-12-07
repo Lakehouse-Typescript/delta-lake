@@ -9,6 +9,7 @@ import type { SchemaTree } from './parquet-engine.js';
 import { fieldId, physicalName } from './protocol.js';
 import type { ColumnMappingMode } from './protocol.js';
 import { unscaled } from './parquet-file.js';
+import { preserveParquetVariant } from './variant.js';
 import {
   containsType, dateFromEpochDays, decimalString, decimalType, isRecord, normalizeValue, own, setRowValue,
   timestampParsers, VARIANT_NULL,
@@ -149,7 +150,8 @@ function readVariant(node: SchemaTree | undefined) {
       ? variantShredded.parquetVariant(node, value, parquetReadLayout.parquetAliases(node))
       : { metadata: value.metadata, value: requireVariantValueBytes(value.value) };
     const decoded = variantDecode.decodeVariant(variant);
-    return decoded === null || decoded === undefined ? VARIANT_NULL : normalizeVariantScalars(decoded);
+    const normalized = decoded === null || decoded === undefined ? VARIANT_NULL : normalizeVariantScalars(decoded);
+    return preserveParquetVariant(normalized, variant);
   };
 }
 

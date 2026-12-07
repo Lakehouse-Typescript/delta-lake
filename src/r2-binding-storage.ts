@@ -1,5 +1,9 @@
 import { DeltaError } from './errors.js';
-import { assertExternalFilesAllowed, contentLength, missingObjectError, modifiedAt, normalizePrefix, objectKey, readExternalHttp, redactedUrl } from './cloud-storage-utils.js';
+import {
+  cloudObjectStat, directEntries, directoryKeyPrefix, listFromEntries, missingObjectError, modifiedAt,
+  normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile,
+} from './cloud-storage-utils.js';
+import { throwIfAborted } from './progress.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 
 export interface R2BindingObjectMetadata {
@@ -15,7 +19,7 @@ export interface R2BindingObject extends R2BindingObjectMetadata {
 export interface R2BucketBinding {
   head(key: string): Promise<R2BindingObjectMetadata | null>;
   get(key: string, options?: { readonly range?: { readonly offset: number; readonly length: number } }): Promise<R2BindingObject | null>;
-  put(key: string, value: Uint8Array, options?: { readonly onlyIf?: { readonly etagDoesNotMatch: string } }): Promise<R2BindingObjectMetadata | null>;
+  put(key: string, value: Uint8Array, options?: { readonly onlyIf?: { readonly etagDoesNotMatch: string } | Headers }): Promise<R2BindingObjectMetadata | null>;
   delete(key: string): Promise<void>;
   list(options?: { readonly prefix?: string; readonly delimiter?: string; readonly cursor?: string }): Promise<{
     readonly objects: readonly R2BindingObjectMetadata[];
@@ -28,12 +32,6 @@ export interface R2BindingStorageOptions {
   readonly binding: R2BucketBinding;
   readonly prefix?: string;
   readonly allowExternalFiles?: boolean;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) {return;}
-  if (signal.reason !== undefined) {throw signal.reason;}
-  throw new DOMException('The operation was aborted', 'AbortError');
 }
 
 export class R2BindingStorage implements DeltaStorage {
@@ -52,8 +50,7 @@ export class R2BindingStorage implements DeltaStorage {
   }
 
   #directoryPrefix(directory: string): string {
-    if (!directory) {return this.#prefix ? `${this.#prefix}/` : '';}
-    return `${this.#key(directory)}/`;
+    return directoryKeyPrefix(this.#prefix, directory);
   }
 
   async list(directory: string): Promise<readonly StorageEntry[]> {
@@ -62,20 +59,14 @@ export class R2BindingStorage implements DeltaStorage {
     let cursor: string | undefined;
     do {
       const page = await this.#binding.list({ prefix, delimiter: '/', ...(cursor ? { cursor } : {}) });
-      for (const object of page.objects) {
-        if (!object.key.startsWith(prefix)) {continue;}
-        const name = object.key.slice(prefix.length);
-        if (!name || name.includes('/')) {continue;}
-        const time = modifiedAt(object.uploaded);
-        entries.push({ name, ...(time === undefined ? {} : { modifiedAt: time }) });
-      }
+      entries.push(...directEntries(page.objects, prefix, (object) => object.key, (object) => modifiedAt(object.uploaded)));
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     return entries;
   }
 
   async listFrom(directory: string, firstName: string): Promise<readonly StorageEntry[]> {
-    return (await this.list(directory)).filter(({ name }) => name >= firstName);
+    return listFromEntries(await this.list(directory), firstName);
   }
 
   async read(key: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
@@ -93,17 +84,17 @@ export class R2BindingStorage implements DeltaStorage {
   }
 
   async stat(key: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
-    const object = await this.#binding.head(this.#key(key));
-    if (!object) {throw missingObjectError(undefined, key);}
-    if (!Number.isSafeInteger(object.size) || object.size < 0) {
-      throw new DeltaError('IO_FAILURE', `R2 returned an invalid object size: ${key}`);
-    }
-    const time = modifiedAt(object.uploaded);
-    return { size: object.size, ...(time === undefined ? {} : { modifiedAt: time }) };
+    return cloudObjectStat('R2', key, async () => {
+      const object = await this.#binding.head(this.#key(key));
+      if (!object) {throw missingObjectError(undefined, key);}
+      return { size: object.size, modifiedAt: object.uploaded };
+    });
   }
 
   async create(key: string, contents: Uint8Array): Promise<boolean> {
-    const response = await this.#binding.put(this.#key(key), contents, { onlyIf: { etagDoesNotMatch: '*' } });
+    const response = await this.#binding.put(this.#key(key), contents, {
+      onlyIf: new Headers({ 'If-None-Match': '*' }),
+    });
     return response !== null;
   }
 
@@ -122,7 +113,7 @@ export class R2BindingStorage implements DeltaStorage {
       const page = await this.#binding.list({ prefix, ...(cursor ? { cursor } : {}) });
       for (const object of page.objects) {
         if (!object.key.startsWith(prefix) || object.key === prefix) {continue;}
-        const key = object.key.slice(this.#prefix ? this.#prefix.length + 1 : 0);
+        const key = relativeObjectKey(this.#prefix, object.key);
         const time = modifiedAt(object.uploaded);
         if (time === undefined) {throw new DeltaError('IO_FAILURE', `R2 omitted modification time for ${key}`);}
         yield { key, modifiedAt: time };
@@ -132,22 +123,10 @@ export class R2BindingStorage implements DeltaStorage {
   }
 
   readExternal(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
-    assertExternalFilesAllowed(this.#allowExternalFiles);
-    return readExternalHttp(uri, range, signal);
+    return readExternalFile(this.#allowExternalFiles, uri, range, signal);
   }
 
   async statExternal(uri: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
-    assertExternalFilesAllowed(this.#allowExternalFiles);
-    const url = new URL(uri);
-    const response = await fetch(url, { method: 'HEAD' });
-    if (!response.ok) {
-      const error = new DeltaError('IO_FAILURE', `External HTTP stat failed (${response.status}): ${redactedUrl(url)}`);
-      if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
-      throw error;
-    }
-    const size = contentLength(response.headers.get('content-length'));
-    if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `External HTTP response omitted content length: ${redactedUrl(url)}`);}
-    const time = modifiedAt(response.headers.get('last-modified') ?? undefined);
-    return { size, ...(time === undefined ? {} : { modifiedAt: time }) };
+    return statExternalFile(this.#allowExternalFiles, uri);
   }
 }

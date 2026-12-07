@@ -1,21 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parquetMetadata } from './parquet-utils.mjs';
 import { createTable, openTable } from '../dist/index.js';
+import { parquetPageVersion, parquetWriteCodec, parquetWriteOptions } from '../dist/parquet-write-options.js';
+import { tempDirectory } from './temp-directory.mjs';
 
 const codec = 'delta.parquet.compression.codec';
 const pageVersion = 'delta.parquet.format.version';
 const field = (name, type, nullable = false) => ({ name, type, nullable, metadata: {} });
 const struct = (...fields) => ({ type: 'struct', fields });
 
-async function directory(t) {
-  const root = await mkdtemp(join(tmpdir(), 'delta-parquet-properties-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
+const directory = (t) => tempDirectory(t, 'delta-parquet-properties-');
 
 async function assertParquet(root, path, compression, pageType) {
   const metadata = parquetMetadata(await readFile(join(root, path)));
@@ -72,7 +69,7 @@ test('DataPageV1 preserves nested rows and change data, and properties can switc
   table = await table.append(rows);
   await assertParquet(root, table.files()[0].path, 'GZIP', 'DATA_PAGE');
   assert.deepEqual(await table.read(), rows);
-  table = await table.update(({ id }) => id === 3, { id: 4 });
+  table = await table.update({ where: ({ id }) => id === 3, values: { id: 4 } });
   const cdc = await readdir(join(root, '_change_data'));
   assert.equal(cdc.length, 1);
   await assertParquet(root, `_change_data/${cdc[0]}`, 'GZIP', 'DATA_PAGE');
@@ -92,4 +89,21 @@ test('DataPageV1 preserves nested rows and change data, and properties can switc
   table = await table.overwrite(rows);
   await assertParquet(root, table.files()[0].path, 'LZ4_RAW', 'DATA_PAGE');
   assert.deepEqual(await table.read(), rows);
+});
+
+test('parses all Parquet write options and compression codecs', () => {
+  assert.deepEqual(parquetWriteOptions({}), { codec: 'ZSTD', pageVersion: 1 });
+  assert.deepEqual(parquetWriteOptions({ 'delta.enableVariantShredding': 'true' }), {
+    codec: 'ZSTD', pageVersion: 1, variantShredding: true,
+  });
+  assert.deepEqual(parquetWriteOptions({ 'delta.enableVariantShredding': 'false' }), {
+    codec: 'ZSTD', pageVersion: 1, variantShredding: false,
+  });
+  assert.throws(() => parquetWriteOptions({ 'delta.enableVariantShredding': 'yes' }), /must be true or false/);
+  assert.equal(parquetPageVersion('1.0.0'), 1);
+  assert.equal(parquetPageVersion('2.0.15'), 2);
+  for (const [name, codec] of [['none', 'UNCOMPRESSED'], ['uncompressed', 'UNCOMPRESSED'], ['snappy', 'SNAPPY'],
+    ['gzip', 'GZIP'], ['zstd', 'ZSTD'], ['lz4_raw', 'LZ4_RAW']]) {
+    assert.equal(parquetWriteCodec(name), codec);
+  }
 });

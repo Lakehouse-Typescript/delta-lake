@@ -1,8 +1,8 @@
+import { mapInBatches } from './async-batches.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { copyRowGroups } from './parquet-row-group-copy.js';
-import { dataFileRowCount, readFlatColumns } from './parquet.js';
+import { fileRowCount, readFlatColumns } from './parquet.js';
 import type { AddFile } from './protocol.js';
-import { fileRecordCount } from './statistics.js';
 import type { DeltaStorage } from './storage.js';
 import { throwIfAborted } from './progress.js';
 import type { ProgressCallback } from './progress.js';
@@ -24,8 +24,7 @@ export async function compactionColumns(
 ): Promise<ColumnarAppend | undefined> {
   const groups: ArrayLike<unknown>[][] = [];
   let rowCount = 0;
-  for (let start = 0; start < files.length; start += 8) {
-    const parts = await Promise.all(files.slice(start, start + 8).map((file) => readFlatColumns(storage, file, fields)));
+  for await (const parts of mapInBatches(files, 8, (file) => readFlatColumns(storage, file, fields))) {
     for (const part of parts) {
       if (!part) {return;}
       for (const group of part) {
@@ -101,7 +100,7 @@ export async function compactionBins(
       throwIfAborted(options.signal);
       const size = BigInt(file.size);
       if (size < 0n || size >= maxInputBytes) {continue;}
-      const count = fileRecordCount(file) ?? await dataFileRowCount(storage, file);
+      const count = await fileRowCount(storage, file);
       throwIfAborted(options.signal);
       // Physical rows are an upper bound when a file has a deletion vector.
       if (count > rowBudget) {continue;}

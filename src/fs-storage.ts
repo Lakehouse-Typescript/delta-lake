@@ -1,10 +1,11 @@
-import { DeltaError, requireDefined } from './errors.js';
+import { DeltaError, hasErrorCode, requireDefined } from './errors.js';
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { dirname, isAbsolute, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { throwIfAborted } from './progress.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 
 export interface FileStorageOptions {
@@ -20,10 +21,6 @@ export interface StagedFile {
   readonly key: string;
   publish(): Promise<boolean>;
   discard(): Promise<void>;
-}
-
-function errorCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code;
 }
 
 async function syncDirectory(path: string): Promise<void> {
@@ -47,7 +44,7 @@ async function canonicalPath(path: string): Promise<string> {
     try {
       info = await lstat(candidate);
     } catch (error) {
-      if (!errorCode(error, 'ENOENT') && !errorCode(error, 'ENOTDIR')) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT') && !hasErrorCode(error, 'ENOTDIR')) {throw error;}
       return resolve(current, ...segments.slice(index));
     }
     current = info.isSymbolicLink() ? await realpath(candidate) : candidate;
@@ -57,12 +54,6 @@ async function canonicalPath(path: string): Promise<string> {
 
 function withinDirectory(directory: string, path: string): boolean {
   return path === directory || path.startsWith(directory.endsWith(sep) ? directory : directory + sep);
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) {return;}
-  if (signal.reason !== undefined) {throw signal.reason;}
-  throw new DOMException('The operation was aborted', 'AbortError');
 }
 
 async function readPath(path: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
@@ -91,14 +82,49 @@ async function readPath(path: string, range?: ByteRange, signal?: AbortSignal): 
   const chunks: Buffer[] = [];
   const stream = createReadStream(path, { start, end: end - 1, ...(signal === undefined ? {} : { signal }) });
   await new Promise<void>((resolveStream, rejectStream) => {
-    stream.on('data', (chunk: unknown) => {
-      if (!Buffer.isBuffer(chunk)) {stream.destroy(new DeltaError('IO_FAILURE', 'File stream returned a non-buffer chunk'));}
-      else {chunks.push(chunk);}
-    });
+    stream.on('data', (chunk) => {chunks.push(Buffer.from(chunk));});
     stream.once('end', resolveStream);
     stream.once('error', rejectStream);
   });
   return Buffer.concat(chunks);
+}
+
+async function readHandle(file: FileHandle, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
+  throwIfAborted(signal);
+  if (!range) {
+    return new Uint8Array(await file.readFile(signal === undefined ? undefined : { signal }));
+  }
+  const { start, end } = range;
+  if (end <= start) {return new Uint8Array();}
+  const length = end - start;
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || !Number.isSafeInteger(length)) {
+    throw new RangeError('Invalid file range');
+  }
+  const chunks: Buffer[] = [];
+  let offset = start;
+  let remaining = length;
+  while (remaining > 0) {
+    throwIfAborted(signal);
+    const size = Math.min(remaining, 8 * 1024 * 1024);
+    const chunk = Buffer.allocUnsafeSlow(size);
+    const { bytesRead } = await file.read(chunk, 0, size, offset);
+    if (!bytesRead) {break;}
+    chunks.push(chunk.subarray(0, bytesRead));
+    offset += bytesRead;
+    remaining -= bytesRead;
+  }
+  throwIfAborted(signal);
+  return Buffer.concat(chunks, length - remaining);
+}
+
+interface FileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly birthtimeNs: bigint;
+}
+
+function sameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
+  return left.dev === right.dev && left.ino === right.ino && left.birthtimeNs === right.birthtimeNs;
 }
 
 export class FileStorage implements DeltaStorage {
@@ -126,9 +152,6 @@ export class FileStorage implements DeltaStorage {
       throw new DeltaError('INVALID_ARGUMENT', `Invalid storage key: ${key}`);
     }
     const path = resolve(this.root, key);
-    if (path !== this.root && !path.startsWith(this.root.endsWith(sep) ? this.root : this.root + sep)) {
-      throw new DeltaError('INVALID_ARGUMENT', `Storage key escapes the table directory: ${key}`);
-    }
     return path;
   }
 
@@ -139,6 +162,38 @@ export class FileStorage implements DeltaStorage {
       throw new DeltaError('INVALID_ARGUMENT', `Storage key escapes the table directory: ${key}`);
     }
     return path;
+  }
+
+  async #openContainedFile(key: string): Promise<FileHandle> {
+    const path = await this.#containedPath(key);
+    const root = await canonicalPath(this.root);
+    const target = await canonicalPath(path);
+    if (!withinDirectory(root, target)) {
+      throw new DeltaError('INVALID_ARGUMENT', `Storage key escapes the table directory: ${key}`);
+    }
+
+    const expected = await stat(target, { bigint: true });
+    const verifiedTarget = await canonicalPath(target);
+    if (!withinDirectory(root, verifiedTarget)) {
+      throw new DeltaError('INVALID_ARGUMENT', `Storage key escapes the table directory: ${key}`);
+    }
+    const verified = await stat(verifiedTarget, { bigint: true });
+    if (!sameFileIdentity(expected, verified)) {
+      throw new DeltaError('INVALID_ARGUMENT', `Storage key changed while opening: ${key}`);
+    }
+
+    const noFollow = constants.O_NOFOLLOW ?? 0;
+    const file = await open(verifiedTarget, constants.O_RDONLY | noFollow);
+    try {
+      const opened = await file.stat({ bigint: true });
+      if (!sameFileIdentity(verified, opened)) {
+        throw new DeltaError('INVALID_ARGUMENT', `Storage key changed while opening: ${key}`);
+      }
+      return file;
+    } catch (error) {
+      await file.close().catch(() => {});
+      throw error;
+    }
   }
 
   #externalPath(uri: string): string {
@@ -153,7 +208,7 @@ export class FileStorage implements DeltaStorage {
       const entries = await readdir(path, { withFileTypes: true });
       return entries.flatMap((entry) => entry.isFile() ? [{ name: entry.name }] : []);
     } catch (error) {
-      if (errorCode(error, 'ENOENT')) {return [];}
+      if (hasErrorCode(error, 'ENOENT')) {return [];}
       throw error;
     }
   }
@@ -170,12 +225,17 @@ export class FileStorage implements DeltaStorage {
       const { dev, ino, birthtimeNs } = info;
       return `${dev}/${ino}/${birthtimeNs}`;
     } catch (error) {
-      if (!errorCode(error, 'ENOENT')) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT')) {throw error;}
     }
   }
 
   async read(key: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
-    return readPath(await this.#containedPath(key), range, signal);
+    const file = await this.#openContainedFile(key);
+    try {
+      return await readHandle(file, range, signal);
+    } finally {
+      await file.close();
+    }
   }
 
   readExternal(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
@@ -197,7 +257,7 @@ export class FileStorage implements DeltaStorage {
             const { modifiedAt } = await this.stat(key);
             return { key, modifiedAt };
           } catch (error) {
-            if (!errorCode(error, 'ENOENT')) {throw error;}
+            if (!hasErrorCode(error, 'ENOENT')) {throw error;}
           }
         }));
         return files.filter((file): file is StorageFile => file !== undefined);
@@ -215,7 +275,7 @@ export class FileStorage implements DeltaStorage {
       }
       if (pending.length) {yield* await gather();}
     } catch (error) {
-      if (!errorCode(error, 'ENOENT')) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT')) {throw error;}
     }
   }
 
@@ -303,7 +363,7 @@ export class FileStorage implements DeltaStorage {
     const directory = dirname(path);
     const temporary = resolve(directory, `.delta-${randomUUID()}.tmp`);
     const file = await open(temporary, 'wx').catch(async (error: unknown) => {
-      if (!errorCode(error, 'ENOENT')) {throw error;}
+      if (!hasErrorCode(error, 'ENOENT')) {throw error;}
       await this.#makeDirectory(directory);
       return open(temporary, 'wx');
     });
@@ -325,7 +385,7 @@ export class FileStorage implements DeltaStorage {
             else {await link(temporary, path);}
             return true;
           } catch (error) {
-            if (errorCode(error, 'EEXIST')) {return false;}
+            if (hasErrorCode(error, 'EEXIST')) {return false;}
             throw error;
           } finally {
             await discard();

@@ -1,12 +1,15 @@
 const encoder = new TextEncoder();
-const shifts = [
+const shifts = Uint8Array.from([
   7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
   5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
   4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
   6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-];
-const constants = Uint32Array.from({ length: 64 }, (_, index) =>
-  Math.floor(Math.abs(Math.sin(index + 1)) * 0x1_0000_0000));
+]);
+const constants = new DataView(new ArrayBuffer(64 * 4));
+for (let index = 0; index < 64; index++) {
+  constants.setUint32(index * 4, Math.floor(Math.abs(Math.sin(index + 1)) * 0x1_0000_0000), true);
+}
+const shiftView = new DataView(shifts.buffer);
 
 function rotateLeft(value: number, count: number): number {
   return value << count | value >>> 32 - count;
@@ -48,8 +51,8 @@ export function md5(value: string): string {
         f = c ^ (b | ~d);
         word = 7 * index % 16;
       }
-      const sum = (a + f + (constants[index] ?? 0) + view.getUint32(offset + word * 4, true)) >>> 0;
-      const next = (b + rotateLeft(sum, shifts[index] ?? 0)) >>> 0;
+      const sum = (a + f + constants.getUint32(index * 4, true) + view.getUint32(offset + word * 4, true)) >>> 0;
+      const next = (b + rotateLeft(sum, shiftView.getUint8(index))) >>> 0;
       a = d;
       d = c;
       c = b;

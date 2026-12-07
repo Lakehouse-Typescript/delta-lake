@@ -142,6 +142,33 @@ test('rejects malformed roaring containers and unsupported sidecar versions', as
   await assert.rejects(deletionMask(storage, duplicateBucketKeys()), /Invalid Roaring bitmap/);
   await assert.rejects(deletionMask(storage, inline(new Uint8Array(12), 0)), /Unsupported Delta deletion vector bitmap format/);
 
+  const oversized = new Uint8Array(8);
+  const oversizedView = new DataView(oversized.buffer);
+  oversizedView.setUint32(0, 12346, true);
+  oversizedView.setUint32(4, 65_537, true);
+  await assert.rejects(deletionMask(storage, roaring64(oversized, 0)), /Invalid Roaring bitmap/);
+
+  const offsetMismatch = new Uint8Array(16);
+  const mismatchView = new DataView(offsetMismatch.buffer);
+  mismatchView.setUint32(0, 12346, true);
+  mismatchView.setUint32(4, 1, true);
+  mismatchView.setUint32(12, 0, true);
+  await assert.rejects(deletionMask(storage, roaring64(offsetMismatch, 0)), /Invalid Roaring bitmap/);
+
+  const truncated = new Uint8Array(16);
+  const truncatedView = new DataView(truncated.buffer);
+  truncatedView.setUint32(0, 12346, true);
+  truncatedView.setUint32(4, 1, true);
+  truncatedView.setUint16(10, 1, true);
+  truncatedView.setUint32(12, 16, true);
+  await assert.rejects(deletionMask(storage, roaring64(truncated, 2)), /Invalid Roaring bitmap/);
+
+  const tooManyBuckets = new Uint8Array(12);
+  const bucketsView = new DataView(tooManyBuckets.buffer);
+  bucketsView.setUint32(0, 1681511377, true);
+  bucketsView.setBigUint64(4, 2n, true);
+  await assert.rejects(deletionMask(storage, inline(tooManyBuckets, 0)), /Invalid Roaring bitmap/);
+
   const valid = prepareDeletionVector([1]).descriptor;
   const bytes = new Uint8Array(valid.sizeInBytes + 9);
   bytes[0] = 2;

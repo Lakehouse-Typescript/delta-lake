@@ -1,8 +1,5 @@
 import { DeltaError } from './errors.js';
-import { constants, gzipSync, zstdCompressSync } from 'node:zlib';
-import { compressLz4Raw } from './lz4-compress.js';
 import { UnsupportedDeltaFeatureError } from './protocol.js';
-import { compressSnappy } from './snappy-compress.js';
 
 export const parquetCodecProperty = 'delta.parquet.compression.codec';
 export const parquetPageVersionProperty = 'delta.parquet.format.version';
@@ -18,6 +15,15 @@ export interface ParquetWriteOptions {
   readonly codec?: ParquetWriteCodec;
   readonly pageVersion?: 1 | 2;
   readonly variantShredding?: boolean;
+}
+export function parquetWriterProperties(options: ParquetWriteOptions): Record<string, string> {
+  const codec = options.codec ?? 'SNAPPY';
+  return {
+    'write.parquet.compression-codec': codec.toLowerCase(),
+    'write.parquet.page-version': options.pageVersion === 1 ? 'v1' : 'v2',
+    'write.parquet.page-index-enabled': 'false',
+    ...(codec === 'ZSTD' ? { 'write.parquet.compression-level': '-3' } : {}),
+  };
 }
 
 export function parquetWriteCodec(value: string): ParquetWriteCodec {
@@ -44,15 +50,4 @@ export function parquetWriteOptions(configuration: Readonly<Record<string, strin
     pageVersion: version === undefined ? 1 : parquetPageVersion(version),
     ...(variantShredding === undefined ? {} : { variantShredding: variantShredding === 'true' }),
   };
-}
-
-export const parquetWriteCompressors = {
-  SNAPPY: compressSnappy,
-  GZIP: gzipSync,
-  LZ4_RAW: compressLz4Raw,
-  ZSTD: (bytes: Uint8Array) => zstdCompressSync(bytes, { params: { [constants.ZSTD_c_compressionLevel]: -3 } }),
-};
-
-export function compressParquet(codec: ParquetWriteCodec, bytes: Uint8Array): Uint8Array {
-  return codec === 'UNCOMPRESSED' ? bytes : parquetWriteCompressors[codec](bytes);
 }

@@ -7,17 +7,25 @@ import type { EncodedParquet, WriteColumn } from './parquet-write-types.js';
 import { prepareDataWriter } from './parquet.js';
 import type { ParquetWriteOptions } from './parquet-write-options.js';
 import { physicalName } from './protocol.js';
-import type { AddFile, ColumnMappingMode } from './protocol.js';
+import type { Action, AddFile, ColumnMappingMode } from './protocol.js';
 import { isRecord, maxLong, minLong, normalizeValue, serializePartition, VARIANT_NULL } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
-import { hasIdleCompressionWorker, prepareCompressionWorkers } from './snappy-workers.js';
 
-export interface ColumnarAppend {
+export interface ColumnarAppend<RowType extends object = Row> {
   readonly rowCount: number;
-  readonly columns: Readonly<Record<string, ArrayLike<unknown>>>;
+  readonly columns: Readonly<Partial<{ readonly [Key in keyof RowType]: ArrayLike<RowType[Key]> }>>;
 }
 
 export type CompactionBatch = { readonly rows: readonly Row[] } | { readonly file: PreparedFile } | { readonly columnar: ColumnarAppend };
+
+export type RewriteEvent =
+  | { readonly type: 'begin'; readonly file: AddFile }
+  | { readonly type: 'rows'; readonly rows: readonly Row[] }
+  | { readonly type: 'changes'; readonly rows: readonly Row[] }
+  | {
+    readonly type: 'finish'; readonly file: AddFile; readonly touched: boolean;
+    readonly actions?: readonly Action[]; readonly sidecars?: readonly { readonly key: string; readonly bytes: Uint8Array }[];
+  };
 
 export interface PreparedFile {
   values: AddFile['partitionValues'];
@@ -26,21 +34,13 @@ export interface PreparedFile {
   encode(): EncodedParquet | Promise<EncodedParquet>;
 }
 
-const parallelRows = 65_536;
-
 const capturedColumnarInputs = new WeakSet<ColumnarAppend>();
 
 export function captureColumnarInput(input: ColumnarAppend): ColumnarAppend {
   if (capturedColumnarInputs.has(input)) {return input;}
-  const { rowCount, columns } = input;
-  if (!Number.isSafeInteger(rowCount) || rowCount < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta columnar row count');}
-  if (!isRecord(columns)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta column vectors by name');}
+  const { rowCount, columns } = columnarInputShape(input);
   const entries: [string, ArrayLike<unknown>][] = [];
-  for (const [name, vector] of Object.entries(columns)) {
-    if (vector === undefined) {continue;}
-    if (vector === null || typeof vector !== 'object' || vector.length !== rowCount) {
-      throw new DeltaError('INVALID_ARGUMENT', `Column ${name} has an invalid vector length`);
-    }
+  for (const [name, vector] of columnVectors(columns, rowCount)) {
     let values: Int32Array | BigInt64Array | unknown[];
     if (types.isInt32Array(vector)) {values = new Int32Array(vector);}
     else if (types.isBigInt64Array(vector)) {values = new BigInt64Array(vector);}
@@ -54,17 +54,41 @@ export function captureColumnarInput(input: ColumnarAppend): ColumnarAppend {
 }
 
 export function captureColumns(input: ColumnarAppend, schema: DeltaSchema): WriteColumn[] {
-  const { rowCount, columns } = input;
-  if (!Number.isSafeInteger(rowCount) || rowCount < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta columnar row count');}
-  if (!isRecord(columns)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta column vectors by name');}
+  const { rowCount, columns, fields } = validateColumnarInput(input, schema);
+  const owned = capturedColumnarInputs.has(input);
+  return fields.map((field) => captureFieldColumn(field, columns[field.name], rowCount, owned));
+}
+
+function validateColumnarInput(input: ColumnarAppend, schema: DeltaSchema) {
+  const { rowCount, columns } = columnarInputShape(input);
   const fields = schema.fields;
   if (fields.some(({ type }) => type !== 'integer' && type !== 'long' && type !== 'string' && type !== 'variant')) {
     throw new DeltaError('UNSUPPORTED_FEATURE', 'Columnar append currently supports integer, long, string and Variant fields');
   }
-  const allowed = new Set(fields.map(({ name }) => name));
-  for (const key of Object.keys(columns)) {if (!allowed.has(key)) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${key}`);}}
-  const owned = capturedColumnarInputs.has(input);
-  return fields.map((field) => captureFieldColumn(field, columns[field.name], rowCount, owned));
+  const names = new Set(fields.map(({ name }) => name));
+  for (const key of Object.keys(columns)) {
+    if (!names.has(key)) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${key}`);}
+  }
+  return { rowCount, columns, fields };
+}
+
+function columnarInputShape(input: ColumnarAppend) {
+  const { rowCount, columns } = input;
+  if (!Number.isSafeInteger(rowCount) || rowCount < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta columnar row count');}
+  if (!isRecord(columns)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta column vectors by name');}
+  return { rowCount, columns };
+}
+
+function columnVectors(columns: ColumnarAppend['columns'], rowCount: number): [string, ArrayLike<unknown>][] {
+  const vectors: [string, ArrayLike<unknown>][] = [];
+  for (const [name, vector] of Object.entries(columns)) {
+    if (vector === undefined) {continue;}
+    if (vector === null || typeof vector !== 'object' || vector.length !== rowCount) {
+      throw new DeltaError('INVALID_ARGUMENT', `Column ${name} has an invalid vector length`);
+    }
+    vectors.push([name, vector]);
+  }
+  return vectors;
 }
 
 function captureFieldColumn(field: DeltaField, supplied: ArrayLike<unknown> | undefined, rowCount: number, owned: boolean): WriteColumn {
@@ -89,68 +113,30 @@ function copyTypedColumn(field: DeltaField, vector: ArrayLike<unknown> | undefin
 }
 
 function normalizeColumnValues(field: DeltaField, vector: ArrayLike<unknown> | undefined, rowCount: number): unknown[] {
-  switch (field.type) {
-    case 'long': return normalizeLongColumn(field, vector, rowCount);
-    case 'integer': return normalizeIntegerColumn(field, vector, rowCount);
-    case 'string': return normalizeStringColumn(field, vector, rowCount);
-    case 'variant': return normalizeVariantColumn(field, vector, rowCount);
-    default: throw new DeltaError('UNSUPPORTED_FEATURE', 'Unsupported Delta columnar field type');
-  }
-}
-
-function normalizeLongColumn(field: DeltaField, vector: ArrayLike<unknown> | undefined, rowCount: number): unknown[] {
   return Array.from({ length: rowCount }, (_, index) => {
     const value = vector?.[index];
-    if (typeof value === 'number' && Number.isSafeInteger(value) || typeof value === 'bigint' && value >= minLong && value <= maxLong) {
-      return value;
+    switch (field.type) {
+      case 'long':
+        if (typeof value === 'number' && Number.isSafeInteger(value)
+          || typeof value === 'bigint' && value >= minLong && value <= maxLong) {return value;}
+        break;
+      case 'integer': if (typeof value === 'number' && (value | 0) === value) {return value;} break;
+      case 'string': if (typeof value === 'string') {return value;} break;
+      case 'variant': {
+        const normalized = normalizeValue(value, field.type, field.nullable);
+        if (normalized === VARIANT_NULL) {return null;}
+        if (normalized === null) {return undefined;}
+        return normalized;
+      }
+      default: throw new DeltaError('UNSUPPORTED_FEATURE', 'Unsupported Delta columnar field type');
     }
-    return normalizeValue(value, 'long', field.nullable);
-  });
-}
-
-function normalizeIntegerColumn(field: DeltaField, vector: ArrayLike<unknown> | undefined, rowCount: number): unknown[] {
-  return Array.from({ length: rowCount }, (_, index) => {
-    const value = vector?.[index];
-    if (typeof value === 'number' && (value | 0) === value) {return value;}
-    return normalizeValue(value, 'integer', field.nullable);
-  });
-}
-
-function normalizeStringColumn(field: DeltaField, vector: ArrayLike<unknown> | undefined, rowCount: number): unknown[] {
-  return Array.from({ length: rowCount }, (_, index) => {
-    const value = vector?.[index];
-    if (typeof value === 'string') {return value;}
-    if (value == null && field.nullable) {return null;}
-    return normalizeValue(value, 'string', field.nullable);
-  });
-}
-
-function normalizeVariantColumn(field: DeltaField, vector: ArrayLike<unknown> | undefined, rowCount: number): unknown[] {
-  return Array.from({ length: rowCount }, (_, index) => {
-    const normalized = normalizeValue(vector?.[index], 'variant', field.nullable);
-    if (normalized === VARIANT_NULL) {return null;}
-    if (normalized === null) {return undefined;}
-    return normalized;
+    return normalizeValue(value, field.type, field.nullable);
   });
 }
 
 export function rowsFromColumns(input: ColumnarAppend, schema: DeltaSchema): Row[] {
-  const { rowCount, columns } = input;
-  if (!Number.isSafeInteger(rowCount) || rowCount < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta columnar row count');}
-  if (!isRecord(columns)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta column vectors by name');}
-  if (schema.fields.some(({ type }) => type !== 'integer' && type !== 'long' && type !== 'string' && type !== 'variant')) {
-    throw new DeltaError('UNSUPPORTED_FEATURE', 'Columnar append currently supports integer, long, string and Variant fields');
-  }
-  const vectors: [string, ArrayLike<unknown>][] = [];
-  const names = new Set(schema.fields.map((field) => field.name));
-  for (const [name, vector] of Object.entries(columns)) {
-    if (!names.has(name)) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${name}`);}
-    if (vector === undefined) {continue;}
-    if (!vector || typeof vector !== 'object' || vector.length !== rowCount) {
-      throw new DeltaError('INVALID_ARGUMENT', `Column ${name} has an invalid vector length`);
-    }
-    vectors.push([name, vector]);
-  }
+  const { rowCount, columns } = validateColumnarInput(input, schema);
+  const vectors = columnVectors(columns, rowCount);
   return Array.from({ length: rowCount }, (_, row) => Object.fromEntries(vectors.map(([name, vector]) => [name, vector[row]])));
 }
 
@@ -163,7 +149,6 @@ export function prepareColumnarFiles(input: ColumnarAppend, schema: DeltaSchema,
   const plan = prepareDataWriter(fields, mapping, undefined, options);
   const positions = new Map(schema.fields.map((field, position) => [field, position]));
   const dataColumns = fields.map((field) => requireDefined(vectors[requireDefined(positions.get(field))]));
-  if (Math.min(rowCount, maxRows) >= parallelRows) {prepareCompressionWorkers();}
   const files: PreparedFile[] = [];
   const add = (values: AddFile['partitionValues'], data: WriteColumn[], count: number,
     sourceRows: readonly number[] | undefined, sourceStart: number) => {
@@ -195,8 +180,7 @@ export function prepareColumnarFiles(input: ColumnarAppend, schema: DeltaSchema,
     files.push({
       values, rowCount: count,
       ...(clusteringStatistics === undefined ? {} : { clusteringStatistics }),
-      encode: () => count >= parallelRows && hasIdleCompressionWorker()
-        ? plan.encodeParallel(data, count) : plan.encode(data, count),
+      encode: () => plan.encode(data, count),
     });
   };
   if (!partitions.length) {
@@ -257,7 +241,6 @@ export function prepareFlatFiles(
   if (bind) {
     const length = rows.length;
     const sizeHint = Number.isSafeInteger(length) ? length : 0;
-    if (Math.min(sizeHint, maxRows) >= parallelRows) {prepareCompressionWorkers();}
     const files: PreparedFile[] = [];
     let current: PreparedFile | undefined;
     let append: ((row: Row, at: number) => void) | undefined;
@@ -271,8 +254,7 @@ export function prepareFlatFiles(
             if (requireDefined(columns[0]).length !== file.rowCount) {
               for (const column of columns) {column.length = file.rowCount;}
             }
-            return file.rowCount >= parallelRows && hasIdleCompressionWorker()
-              ? plan.encodeParallel(columns, file.rowCount) : plan.encode(columns, file.rowCount);
+            return plan.encode(columns, file.rowCount);
           },
         };
         files.push(file);

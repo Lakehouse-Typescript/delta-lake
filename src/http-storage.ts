@@ -1,6 +1,8 @@
 import { DeltaError } from './errors.js';
-import { assertExternalFilesAllowed, contentLength, redactedUrl } from './cloud-storage-utils.js';
-import { fetchWithSafeRedirects } from './http-redirect.js';
+import {
+  assertExternalFilesAllowed, contentLength, externalHttpUrl, isSafeRelativeKey, listFromEntries, rangeHeader, redactedUrl,
+} from './cloud-storage-utils.js';
+import { discardBody, fetchWithSafeRedirects } from './http-redirect.js';
 import type { ByteRange, DeltaStorage, StorageEntry } from './storage.js';
 
 export type HttpStorageLister = (directory: string) => Promise<readonly StorageEntry[]>;
@@ -13,12 +15,12 @@ export interface HttpStorageOptions {
   readonly headers?: HttpHeaders;
   readonly fetch?: typeof fetch;
   readonly allowExternalFiles?: boolean;
-  /** Redirects always use the safe manual redirect flow. Retained for source compatibility. */
+  /** Retained for source compatibility; browser opaque redirects remain blocked. */
   readonly followOpaqueRedirects?: boolean;
 }
 
 function safeKey(key: string): string {
-  if (!key || key.startsWith('/') || key.split('/').some((part) => !part || part === '.' || part === '..' || /[\\\0]/.test(part))) {
+  if (!isSafeRelativeKey(key)) {
     throw new DeltaError('INVALID_ARGUMENT', `Invalid HTTP storage key: ${key}`);
   }
   return key;
@@ -30,15 +32,6 @@ function joinedUrl(root: URL, key: string): URL {
   const path = safeKey(key).split('/').map(encodeURIComponent).join('/');
   url.pathname = `${prefix}/${path}`;
   return url;
-}
-
-function rangeHeader(range?: ByteRange): string | undefined {
-  if (!range) {return;}
-  if (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.end < range.start) {
-    throw new DeltaError('INVALID_ARGUMENT', 'Invalid byte range');
-  }
-  if (range.end === range.start) {return 'bytes=0--1';}
-  return `bytes=${range.start}-${range.end - 1}`;
 }
 
 function storageError(response: Response, url: URL): DeltaError {
@@ -73,7 +66,7 @@ export class HttpStorage implements DeltaStorage {
   }
 
   async listFrom(directory: string, firstName: string): Promise<readonly StorageEntry[]> {
-    return (await this.list(directory)).filter(({ name }) => name >= firstName);
+    return listFromEntries(await this.list(directory), firstName);
   }
 
   async read(key: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
@@ -82,8 +75,7 @@ export class HttpStorage implements DeltaStorage {
 
   async readExternal(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
     assertExternalFilesAllowed(this.#allowExternalFiles);
-    const url = new URL(uri);
-    if (!['http:', 'https:'].includes(url.protocol)) {throw new DeltaError('INVALID_ARGUMENT', 'Unsupported HTTP external URI scheme');}
+    const url = externalHttpUrl(uri, 'Unsupported HTTP external URI scheme');
     return this.#readUrl(url, range, signal, false);
   }
 
@@ -93,8 +85,7 @@ export class HttpStorage implements DeltaStorage {
 
   async statExternal(uri: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
     assertExternalFilesAllowed(this.#allowExternalFiles);
-    const url = new URL(uri);
-    if (!['http:', 'https:'].includes(url.protocol)) {throw new DeltaError('INVALID_ARGUMENT', 'Unsupported HTTP external URI scheme');}
+    const url = externalHttpUrl(uri, 'Unsupported HTTP external URI scheme');
     return this.#statUrl(url, false);
   }
 
@@ -106,14 +97,17 @@ export class HttpStorage implements DeltaStorage {
     const response = await fetchWithSafeRedirects(this.#fetch, url,
       { headers, ...(signal === undefined ? {} : { signal }) },
       { crossOrigin: 'strip-headers', preserveHeaders: ['Range'] });
-    if (!response.ok && !(range && response.status === 416)) {throw storageError(response, url);}
+    if (!response.ok) {
+      await discardBody(response);
+      if (range && response.status === 416) {return new Uint8Array();}
+      throw storageError(response, url);
+    }
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (!range) {return bytes;}
     if (response.status === 206) {
       if (bytes.length !== range.end - range.start) {throw new DeltaError('IO_FAILURE', `HTTP server returned an incomplete byte range for ${redactedUrl(url)}`);}
       return bytes;
     }
-    if (response.status === 416) {return new Uint8Array();}
     if (bytes.length >= range.end) {return bytes.subarray(range.start, range.end);}
     throw new DeltaError('IO_FAILURE', `HTTP server returned an incomplete byte range for ${redactedUrl(url)}`);
   }
@@ -122,6 +116,7 @@ export class HttpStorage implements DeltaStorage {
     const headers = await requestHeaders(useConfiguredHeaders ? this.#headers : undefined);
     const response = await fetchWithSafeRedirects(this.#fetch, url, { method: 'HEAD', headers },
       { crossOrigin: 'strip-headers' });
+    await discardBody(response);
     if (!response.ok) {throw storageError(response, url);}
     const size = contentLength(response.headers.get('content-length'));
     if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `HTTP storage response omitted a valid content length: ${redactedUrl(url)}`);}

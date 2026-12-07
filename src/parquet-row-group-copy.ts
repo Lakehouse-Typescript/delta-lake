@@ -1,9 +1,11 @@
+import { mapInBatches } from './async-batches.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { isDeepStrictEqual } from 'node:util';
 import { parquetFooter, parquetWriteByte, parquetWriteFile } from 'parquet-typescript/internal';
 import type { ColumnChunk, FileMetaData, RowGroup, SchemaElement } from './parquet-engine.js';
 import type { EncodedParquet, ParquetColumnBounds } from './parquet-write-types.js';
 import type { ParquetWriteOptions } from './parquet-write-options.js';
+import { hasValidNullCount } from './parquet-statistics.js';
 import type { AddFile } from './protocol.js';
 import type { DeltaField } from './schema.js';
 import { dataLocation } from './storage.js';
@@ -186,17 +188,15 @@ function shiftedColumn(
   const statistics = writtenStatistics(sourceStatistics, element);
   if (statistics && element.type === 'BYTE_ARRAY' &&
       (element.converted_type === 'UTF8' || element.logical_type?.type === 'STRING')) {
-    if (element.type === 'BYTE_ARRAY' && (element.converted_type === 'UTF8' || element.logical_type?.type === 'STRING')) {
-      const minBytes = statistics.min_value instanceof Uint8Array
-        ? statistics.min_value.byteLength : 0;
-      const maxBytes = statistics.max_value instanceof Uint8Array
-        ? statistics.max_value.byteLength : 0;
-      if (statistics.min_value !== undefined && minBytes > statisticsStringLimit) {
-        statistics.is_min_value_exact = false;
-      }
-      if (statistics.max_value !== undefined && maxBytes > statisticsStringLimit) {
-        statistics.is_max_value_exact = false;
-      }
+    const minBytes = statistics.min_value instanceof Uint8Array
+      ? statistics.min_value.byteLength : 0;
+    const maxBytes = statistics.max_value instanceof Uint8Array
+      ? statistics.max_value.byteLength : 0;
+    if (statistics.min_value !== undefined && minBytes > statisticsStringLimit) {
+      statistics.is_min_value_exact = false;
+    }
+    if (statistics.max_value !== undefined && maxBytes > statisticsStringLimit) {
+      statistics.is_max_value_exact = false;
     }
   }
   const metadata: WrittenColumnMetadata = { ...metadataWithoutStatistics };
@@ -248,11 +248,11 @@ function integerBounds(fields: readonly DeltaField[], groups: readonly RowGroup[
     let complete = true;
     for (const group of groups) {
       const stats = requireDefined(requireDefined(group.columns[index]).meta_data).statistics;
-      const count = stats?.null_count;
-      if (!stats || count === undefined || count < 0n || count > group.num_rows) {
+      if (!hasValidNullCount(stats, group.num_rows)) {
         complete = false;
         break;
       }
+      const count = stats.null_count;
       nullCount += Number(count);
       if (count === group.num_rows) {continue;}
       const low = stats.min_value;
@@ -326,10 +326,10 @@ export async function copyRowGroups(
   const rowGroups: WrittenRowGroup[] = [];
   let rowCount = 0n;
   let first: FileMetaData | undefined;
-  for (let offset = 0; offset < keys.length; offset += 16) {
-    const inputs = await Promise.all(keys.slice(offset, offset + 16).map((key) => storage.read(key)));
+  let inputOffset = 0;
+  for await (const inputs of mapInBatches(keys, 16, (key) => storage.read(key))) {
     for (const [index, bytes] of inputs.entries()) {
-      if (bytes.length !== Number(requireDefined(files[offset + index]).size)
+      if (bytes.length !== Number(requireDefined(files[inputOffset + index]).size)
         || new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true) !== parquetMagic) {return;}
       let metadata: FileMetaData | undefined;
       try {
@@ -338,7 +338,6 @@ export async function copyRowGroups(
         if (isCorruptFooterError(error)) {return;}
         throw error;
       }
-      if (!metadata) {return;}
       const dataEnd = bytes.length - metadata.metadata_length - 8;
       const group = validRowGroup(metadata, rowCount, maxRows);
       if (!group) {return;}
@@ -364,6 +363,7 @@ export async function copyRowGroups(
       rowGroups.push(relocated.rowGroup);
       rowCount += group.num_rows;
     }
+    inputOffset += inputs.length;
   }
   if (!first || !writer || !parquetWriter) {return;}
   parquetWriter.rowGroups.push(...rowGroups);

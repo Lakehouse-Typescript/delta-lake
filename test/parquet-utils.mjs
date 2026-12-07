@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import {
   parquetFooter,
   parquetSchema as parquetSchemaApi,
@@ -7,6 +8,11 @@ import {
   parquetThrift,
   parquetThriftFields,
 } from 'parquet-typescript/internal';
+
+export async function saveParquetFile(storage, key, bytes) {
+  assert.equal(await storage.create(key, bytes), true);
+  return { path: key, size: bytes.length, partitionValues: {} };
+}
 
 export function parquetMetadata(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);

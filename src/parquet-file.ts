@@ -3,9 +3,9 @@ import { DeltaError } from './errors.js';
 import type { AddFile } from './protocol.js';
 import { dataLocation, readData } from './storage.js';
 import type { DeltaStorage } from './storage.js';
+import { fileRecordCount } from './statistics.js';
 import { dateFromEpochDays, isRecord } from './schema.js';
 import {
-  compressors,
   dataFooter as readDataFooter,
   parquetFileForRead,
   projectedFooter,
@@ -13,7 +13,7 @@ import {
 import type { AsyncBuffer, DataFooter, SchemaTree } from './parquet-engine.js';
 import { normalizeParquetError } from './parquet-limits.js';
 
-export { compressors, projectedFooter };
+export { projectedFooter };
 export type { DataFooter };
 
 function buffer(bytes: Uint8Array): ArrayBuffer {
@@ -22,8 +22,22 @@ function buffer(bytes: Uint8Array): ArrayBuffer {
     : new Uint8Array(bytes).buffer;
 }
 
+function normalizeParquetTimestamp(value: unknown, node: SchemaTree): bigint | undefined {
+  // The public Parquet reader returns INT96 and millisecond timestamps in microseconds.
+  const logical = node.element.logical_type;
+  if (logical?.type !== 'TIMESTAMP' || logical.unit !== 'NANOS') {return;}
+  let raw: bigint | undefined;
+  if (typeof value === 'bigint') {raw = value;}
+  else if (typeof value === 'number' && Number.isSafeInteger(value)) {raw = BigInt(value);}
+  if (raw === undefined) {return;}
+  const quotient = raw / 1_000n;
+  return raw % 1_000n < 0n ? quotient - 1n : quotient;
+}
+
 function normalizeRawParquetDates(value: unknown, node: SchemaTree): unknown {
   if (value == null) {return value;}
+  const timestamp = normalizeParquetTimestamp(value, node);
+  if (timestamp !== undefined) {return timestamp;}
   if ((node.element.logical_type?.type === 'DATE' || node.element.converted_type === 'DATE')
     && typeof value === 'number' && Number.isInteger(value)) {
     return dateFromEpochDays(value);
@@ -123,6 +137,10 @@ export async function dataFileRowCount(
     throw new DeltaError('CORRUPT_DATA', 'Invalid Parquet row count');
   }
   return metadata.num_rows;
+}
+
+export async function fileRowCount(storage: DeltaStorage, file: AddFile): Promise<bigint> {
+  return fileRecordCount(file) ?? dataFileRowCount(storage, file);
 }
 
 export async function readParquetRecords(

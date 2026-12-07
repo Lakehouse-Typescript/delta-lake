@@ -28,7 +28,8 @@ export interface DeltaStorage {
   replace?(key: string, contents: Uint8Array): Promise<void>;
   remove?(key: string): Promise<void>;
   stat?(key: string): Promise<{ readonly size: number; readonly modifiedAt?: number }>;
-  walk?(directory: string): AsyncIterable<StorageFile, void, unknown>;
+  /** Walks table-relative keys. Adapters may use the filter to skip files and subdirectories. */
+  walk?(directory: string, include?: (key: string, directory: boolean) => boolean, prefetch?: boolean): AsyncIterable<StorageFile, void, unknown>;
   readExternal?(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array>;
   statExternal?(uri: string): Promise<{ readonly size: number; readonly modifiedAt?: number }>;
 }
@@ -38,7 +39,12 @@ export function dataLocation(path: string): { key: string; external: boolean } {
     return { key: path, external: true };
   }
   if (/[?#]/.test(path) || !path) {throw new DeltaError('INVALID_ARGUMENT', `Invalid Delta data path: ${path}`);}
-  const parts = path.replace(/^\//, '').split('/').map(decodeURIComponent);
+  let parts: string[];
+  try {
+    parts = path.replace(/^\//, '').split('/').map(decodeURIComponent);
+  } catch (cause) {
+    throw new DeltaError('INVALID_ARGUMENT', `Invalid Delta data path: ${path}`, { cause });
+  }
   if (parts.some((part) => !part || part === '.' || part === '..' || /[/\\\0]/.test(part))) {
     throw new DeltaError('INVALID_ARGUMENT', `Invalid Delta data path: ${path}`);
   }
