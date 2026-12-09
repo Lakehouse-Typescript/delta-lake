@@ -73,9 +73,11 @@ jobs:
           trap 'rm -rf "$staging"' EXIT
           mkdir "$staging"/{consumer,empty-path}
           npm pack --pack-destination "$staging"
-          npm install --prefix "$staging/consumer" --ignore-scripts --no-audit --no-fund "$staging"/delta-typescript-*.tgz
+          npm install --prefix "$staging/consumer" --ignore-scripts --no-audit --no-fund "$staging"/delta-typescript-*.tgz iceberg-sql@0.5.0
           cp verification/packed-smoke.mjs "$staging/consumer/"
+          cp verification/packed-sql-smoke.mjs "$staging/consumer/"
           (cd "$staging/consumer" && node packed-smoke.mjs)
+          (cd "$staging/consumer" && node packed-sql-smoke.mjs)
           if [[ "$EXTENDED" == 'true' ]]; then
             bun_command=$(command -v bun)
             deno_command=$(command -v deno)
@@ -83,3 +85,72 @@ jobs:
             rm -rf "$staging/consumer/table"
             (cd "$staging/consumer" && PATH="$staging/empty-path" "$deno_command" run --no-check --node-modules-dir=manual --allow-read --allow-write packed-smoke.mjs)
           fi
+
+  other-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npm run build
+      - run: python -m pip install -r parity/requirements.txt
+      - name: Fetch pinned reference fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/delta" "$RUNNER_TEMP/kernel"
+          git -C "$RUNNER_TEMP/delta" init
+          git -C "$RUNNER_TEMP/delta" fetch --depth=1 https://github.com/delta-io/delta.git aba4738795166d483555e0bac1ad191c542df8c4
+          git -C "$RUNNER_TEMP/delta" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/kernel" init
+          git -C "$RUNNER_TEMP/kernel" fetch --depth=1 https://github.com/delta-io/delta-kernel-rs.git defa9892d62ba72930034ede2e71070763250ef9
+          git -C "$RUNNER_TEMP/kernel" checkout --detach FETCH_HEAD
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - run: cargo +1.95.0 build --locked --manifest-path parity/kernel-oracle/Cargo.toml
+      - name: Compare TypeScript, Spark and delta-rs
+        env:
+          SPARK_LOCAL_IP: 127.0.0.1
+        run: |
+          export DELTA_PARITY_JAVA_FIXTURES="$RUNNER_TEMP/delta/kernel/kernel-defaults/src/test/resources"
+          export DELTA_PARITY_RUST_FIXTURES="$RUNNER_TEMP/kernel/kernel/tests/data"
+          export PYSPARK_PYTHON="$(command -v python)"
+          delta_version=$(python -c 'from importlib.metadata import version; print(version("delta-spark"))')
+          maven=https://repo.maven.apache.org/maven2/io/delta
+          curl -fsSL "$maven/delta-spark_2.13/$delta_version/delta-spark_2.13-$delta_version.jar" -o "$RUNNER_TEMP/delta-spark.jar"
+          curl -fsSL "$maven/delta-storage/$delta_version/delta-storage-$delta_version.jar" -o "$RUNNER_TEMP/delta-storage.jar"
+          export DELTA_PARITY_SPARK_JARS="$RUNNER_TEMP/delta-spark.jar,$RUNNER_TEMP/delta-storage.jar"
+          jar_dir=$(python -c 'from pathlib import Path; import pyspark; print(Path(pyspark.__file__).parent / "jars")')
+          export DELTA_PARITY_SNAPPY_DIR="$RUNNER_TEMP/snappy"
+          mkdir -p "$DELTA_PARITY_SNAPPY_DIR"
+          unzip -p "$jar_dir"/snappy-java-*.jar org/xerial/snappy/native/Linux/x86_64/libsnappyjava.so > "$DELTA_PARITY_SNAPPY_DIR/libsnappyjava.so"
+          python parity/run.py --report "$RUNNER_TEMP/parity-results.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-results
+          path: ${{ runner.temp }}/parity-results.json

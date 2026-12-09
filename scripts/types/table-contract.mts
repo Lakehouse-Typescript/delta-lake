@@ -1,6 +1,8 @@
 import { createTable, DEFAULT, inferSchema, openTable, s } from '../../src/index.js';
 import type { DeltaField, DeltaSchema, DeltaStorage } from '../../src/index.js';
 import { openTable as openBrowserTable } from '../../src/browser.js';
+import { deltaSource } from '../../src/sql.js';
+import { SqlSession } from 'iceberg-sql';
 
 function literalSchema<const Schema extends DeltaSchema>(schema: Schema): Schema {return schema;}
 
@@ -15,6 +17,24 @@ function expectType<Value>(_value: Value): void {}
 export async function checkTableContract(storage: DeltaStorage, dynamicColumn: string, dynamicFields: readonly DeltaField[]): Promise<void> {
   const layout = s.struct({ id: s.integer(), label: s.string().nullable(), at: s.timestamp() });
   const table = await createTable(storage, layout, { rows: [{ id: 1, at: new Date() }] });
+  deltaSource(table);
+  expectType<SqlSession>(new SqlSession().register('events', deltaSource(table)));
+  await table.append([{ id: 2, at: 0n }], {
+    onProgress: (update) => {
+      if (update.operation === 'write') {
+        expectType<number>(update.filesProcessed);
+      }
+    },
+  });
+  await table.overwrite([{ id: 3, at: 0n, label: null }], {
+    onProgress: (update) => {
+      if (update.operation === 'write') {
+        expectType<number>(update.filesProcessed);
+      }
+    },
+  });
+  // @ts-expect-error Timestamp columns require an explicit unit.
+  await table.append([{ id: 1, at: Date.now() }]);
   expectType<{ id: number; label: string | null; at: bigint }>(first(await table.read()));
   await table.merge([{ id: 1, at: '2024-01-01T00:00:00Z' }], { keys: ['id'] });
   // @ts-expect-error Merge keys must name a table column.
@@ -79,4 +99,17 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
   const samples = [{ label: 'first', at: new Date() }];
   const inferred = await createTable(storage, inferSchema(samples), { rows: samples });
   expectType<bigint>(first(await inferred.read()).at);
+}
+
+
+interface InterfaceRow {
+  id: number;
+}
+
+export async function checkInterfaceRows(storage: DeltaStorage): Promise<void> {
+  const table = await openTable<InterfaceRow>(storage);
+  const browser = await openBrowserTable<InterfaceRow>(storage);
+  expectType<InterfaceRow>(first(await table.read()));
+  expectType<InterfaceRow>(first(await browser.read()));
+  await table.append([{ id: 1 }]);
 }

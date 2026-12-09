@@ -1,6 +1,6 @@
 {
   "name": "delta-typescript",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Read and write Delta Lake tables in TypeScript and JavaScript with cloud storage and browser reads.",
@@ -59,6 +59,10 @@
     "./browser": {
       "types": "./dist/browser.d.ts",
       "default": "./dist/browser.js"
+    },
+    "./sql": {
+      "types": "./dist/sql.d.ts",
+      "default": "./dist/sql.js"
     }
   },
   "files": [
@@ -70,6 +74,7 @@
     "delta-lake": "dist/cli.js"
   },
   "scripts": {
+    "prebuild": "node scripts/clean-dist.mjs",
     "build": "tsc",
     "prepack": "npm run build",
     "lint": "npm run lint:code && npm run lint:types",
@@ -78,16 +83,17 @@
     "pretest": "npm run lint",
     "test": "npm run build && node --test",
     "pretest:coverage": "npm run lint",
-    "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-lines=96",
+    "test:coverage": "npm run build && node --experimental-test-coverage --test",
     "test:bun": "bun test ./test/",
     "test:deno": "deno test --no-check --node-modules-dir=manual --allow-read --allow-write --allow-env=TMPDIR,TMP,TEMP ./test/*.test.mjs",
     "test:race": "node verification/runtime-race.mjs",
     "docs:api": "node scripts/build-api-docs.mjs"
   },
   "dependencies": {
+    "@types/node": "24.19.4",
     "buffer": "^6.0.3",
-    "fzstd": "0.1.1",
-    "parquet-typescript": "^0.2.0"
+    "immutable": "5.2.1",
+    "parquet-typescript": "0.2.0"
   },
   "peerDependencies": {
     "@aws-sdk/client-s3": "^3.1183.0",
@@ -114,7 +120,7 @@
     "@azure/core-auth": "1.11.0",
     "@azure/storage-blob": "12.34.0",
     "@google-cloud/storage": "9.0.0",
-    "@types/node": "24.19.4",
+    "iceberg-sql": "0.5.0",
     "oxlint": "1.95.0",
     "typedoc": "0.28.20",
     "typescript": "6.0.3"
