@@ -18,18 +18,15 @@ npm install delta-typescript
 ```
 
 Save this example as `example.mjs` in your app, then run `node example.mjs`.
-The schema lists the table's column names and types.
+The schema builder lists the table's column names and types.
 
 ```js
-import { createTable } from 'delta-typescript';
+import { createTable, s } from 'delta-typescript';
 
-const schema = {
-  type: 'struct',
-  fields: [
-    { name: 'id', type: 'integer', nullable: false, metadata: {} },
-    { name: 'label', type: 'string', nullable: true, metadata: {} },
-  ],
-};
+const schema = s.struct({
+  id: s.integer(),
+  label: s.string().nullable(),
+});
 
 const table = await createTable('./scratch-sales', schema);
 const updatedTable = await table.append([

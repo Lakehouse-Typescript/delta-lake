@@ -81,11 +81,32 @@ console.log(batch.rowCount, batch.columns.id, batch.columns.label);
 await updatedTable.appendColumnar(batch);
 ```
 
+### Query with embedded SQL
+
+Register a Delta snapshot with either `spark-sql` or `iceberg-sql`.
+
+```ts
+import { openTable } from 'delta-typescript';
+import { deltaSource } from 'delta-typescript/sql';
+import { SqlSession } from 'spark-sql';
+
+const table = await openTable('./events');
+const session = new SqlSession().register('events', deltaSource(table));
+const result = await session.query('SELECT COUNT(*) FROM events');
+console.log(result.rows);
+```
+
+Use the same adapter with `SqlSession` from `iceberg-sql`. The adapter streams
+selected columns from the supplied snapshot in batches. Use
+`deltaSource(await table.atVersion(version))` to query an earlier snapshot.
+Keep writes in the Delta table API.
+
 Use `latest()` to refresh an open handle to the newest table version, and
 `atVersion(version)` or `atTimestamp(timestamp)` to open an earlier snapshot.
 These calls return generic rows by default. Pass `{ schema }` to validate the
-selected snapshot and infer its row type. Use `history({ limit: 20 })` to inspect
-recent commits. The same schema option works when opening an existing table:
+selected snapshot and infer its row type. `restore(version, { schema })` uses
+the same option to type the restored snapshot. Use `history({ limit: 20 })` to
+inspect recent commits. The same schema option works when opening an existing table:
 
 ```ts
 const salesSchema = s.struct({ id: s.integer(), label: s.string().nullable() });
@@ -219,8 +240,10 @@ infers the new row shape after a literal top-level column edit. Dynamic edits,
 source schema evolution, and `restore()` return generic rows. Pass the expected
 schema to `latest()` to get a validated row type for the resulting table.
 
-Typed writes accept the input values supported by the schema. For example, a
-timestamp can be supplied as a `Date` and reads back as a `bigint`. Omit
+Write timestamp columns with a timestamp string or a `bigint` in
+microseconds. Zoned timestamp columns also accept a `Date`. Use
+`new Date(milliseconds)` to write an epoch-millisecond value. For time travel,
+`atTimestamp(number)` uses epoch milliseconds. Omit
 nullable, default, and generated fields when the table can supply their values.
 Use `DeltaWriteRow<typeof schema>` for input data and `DeltaRow<typeof schema>`
 for read results. `merge()` checks its key names against the typed table.

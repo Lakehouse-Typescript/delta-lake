@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### New adapter
+
+- Add the read-only `deltaSource()` SQL adapter at `delta-typescript/sql` for
+  querying Delta snapshots with `iceberg-sql`.
+- Preserve exact decimal coefficients, 64-bit integers, and timestamp values
+  when SQL reads a Delta snapshot.
+
+### Other changes
+
+- Report append and overwrite progress through `onProgress` callbacks.
+- Write zoned timestamps from an ISO string, an exact `bigint`, or a `Date`.
+- Push supported SQL predicates into Delta scans while retaining SQL-side
+  filtering for exact query results.
+- Classify missing storage files as `FILE_NOT_FOUND` and retain the underlying
+  read error as `cause`.
+- Wrap other storage read failures as `IO_FAILURE` and retain the original
+  error as `cause`.
+
 ## 0.2.0
 
 - Add typed table APIs, projected row reads, and columnar read results.
