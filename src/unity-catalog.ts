@@ -57,7 +57,7 @@ interface RefreshingCredentials {
 
 const refreshSkew = 30_000;
 const storageMethods = new Set<PropertyKey>([
-  'list', 'listFrom', 'directoryIdentity', 'read', 'create', 'replace', 'remove', 'stat', 'readExternal', 'statExternal', 'walk',
+  'list', 'listFrom', 'directoryIdentity', 'read', 'create', 'replace', 'remove', 'removeBatch', 'stat', 'readExternal', 'statExternal', 'walk',
   stageFile, stageFiles, syncPublishedDirectories,
 ]);
 

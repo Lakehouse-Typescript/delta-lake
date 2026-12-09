@@ -1,5 +1,5 @@
 import { discardBody, fetchWithSafeRedirects } from './http-redirect.js';
-import { DeltaError } from './errors.js';
+import { DeltaError, getDeltaErrorCode } from './errors.js';
 import type { ByteRange, StorageEntry } from './storage.js';
 
 interface ErrorMetadata {
@@ -138,9 +138,42 @@ export function isMissingObject(error: unknown): boolean {
     || code === 'ENOENT' || code === 'NotFound' || code === 'NoSuchKey' || code === 'NoSuchObject';
 }
 
-export function missingObjectError(error: unknown, key: string): DeltaError & { readonly code: string } {
+function nativeErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) {return;}
+  try {
+    const code: unknown = Object.getOwnPropertyDescriptor(error, 'code')?.value;
+    return typeof code === 'string' ? code : undefined;
+  } catch {
+    return;
+  }
+}
+
+export function storageReadError(error: unknown, key: string): unknown {
+  const deltaCode = getDeltaErrorCode(error);
+  if (deltaCode && deltaCode !== 'IO_FAILURE') {return error;}
+  if (error instanceof Error && error.name === 'AbortError') {return error;}
+  const code = nativeErrorCode(error);
+  if (code === 'ABORT_ERR') {return error;}
+  if (isMissingObject(error)) {return missingObjectError(error, key);}
+  if (deltaCode === 'IO_FAILURE') {return error;}
+  const normalized = new DeltaError(
+    'IO_FAILURE', 'Delta storage read failed', { cause: error },
+  );
+  return code === undefined ? normalized : Object.assign(normalized, { code });
+}
+
+export function missingObjectError(
+  error: unknown,
+  key: string,
+): DeltaError<'FILE_NOT_FOUND'> & { readonly code: string } {
   const code = 'ENOENT';
-  return Object.assign(new DeltaError('IO_FAILURE', `Cloud storage object was not found: ${key}`, { cause: error }), { code });
+  return Object.assign(
+    new DeltaError(
+      'FILE_NOT_FOUND', `Delta storage object was not found: ${key}`,
+      { cause: error },
+    ),
+    { code },
+  );
 }
 
 export function modifiedAt(value: unknown): number | undefined {
@@ -237,11 +270,16 @@ export async function readExternalHttp(
   throw new DeltaError('IO_FAILURE', `External HTTP server returned an incomplete range: ${redactedUrl(url)}`);
 }
 
-export function readExternalFile(
+export async function readExternalFile(
   allowed: boolean, uri: string, range?: ByteRange, signal?: AbortSignal,
 ): Promise<Uint8Array> {
   assertExternalFilesAllowed(allowed);
-  return readExternalHttp(uri, range, signal);
+  try {
+    return await readExternalHttp(uri, range, signal);
+  } catch (error) {
+    if (signal?.aborted) {signal.throwIfAborted();}
+    throw storageReadError(error, uri);
+  }
 }
 
 export async function statExternalFile(

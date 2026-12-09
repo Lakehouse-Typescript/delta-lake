@@ -129,7 +129,11 @@ test('resolves deletion vector paths and checks inline and sidecar integrity', a
   await assert.rejects(deletionMask(storage, prepared.descriptor), /checksum mismatch/);
   await assert.rejects(deletionMask(storage, { ...prepared.descriptor, offset: -1 }), /Invalid Delta deletion vector offset/);
   await assert.rejects(deletionMask(storage, { ...prepared.descriptor, sizeInBytes: 1 }), /Invalid Delta deletion vector size/);
-  await assert.rejects(deletionMask(storage, { ...prepared.descriptor, storageType: 'p', pathOrInlineDv: 'missing' }), /Missing missing/);
+  await assert.rejects(
+    deletionMask(storage, { ...prepared.descriptor, storageType: 'p', pathOrInlineDv: 'missing' }),
+    (error) => error.deltaCode === 'FILE_NOT_FOUND' && error.code === 'ENOENT'
+      && error.cause instanceof Error && error.cause.message === 'Missing missing',
+  );
 
   await assert.rejects(deletionMask(storage, { storageType: 'i', pathOrInlineDv: 'bad', sizeInBytes: 12, cardinality: 0 }), /Invalid Z85 deletion vector length/);
   await assert.rejects(deletionMask(storage, { storageType: 'i', pathOrInlineDv: '#####', sizeInBytes: 12, cardinality: 0 }), /Invalid Z85 deletion vector group/);

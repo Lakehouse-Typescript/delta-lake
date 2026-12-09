@@ -1,4 +1,7 @@
+/// <reference types="node" preserve="true" />
+
 import { DeltaError, hasErrorCode, requireDefined } from './errors.js';
+import { storageReadError } from './cloud-storage-utils.js';
 import { randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
@@ -230,21 +233,35 @@ export class FileStorage implements DeltaStorage {
   }
 
   async read(key: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
-    const file = await this.#openContainedFile(key);
     try {
-      return await readHandle(file, range, signal);
-    } finally {
-      await file.close();
+      const file = await this.#openContainedFile(key);
+      try {
+        return await readHandle(file, range, signal);
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      if (signal?.aborted) {signal.throwIfAborted();}
+      throw storageReadError(error, key);
     }
   }
 
-  readExternal(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
-    return readPath(this.#externalPath(uri), range, signal);
+  async readExternal(uri: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
+    try {
+      return await readPath(this.#externalPath(uri), range, signal);
+    } catch (error) {
+      if (signal?.aborted) {signal.throwIfAborted();}
+      throw storageReadError(error, uri);
+    }
   }
 
   async stat(key: string) {
-    const info = await stat(await this.#containedPath(key));
-    return { size: info.size, modifiedAt: info.mtimeMs };
+    try {
+      const info = await stat(await this.#containedPath(key));
+      return { size: info.size, modifiedAt: info.mtimeMs };
+    } catch (error) {
+      throw storageReadError(error, key);
+    }
   }
 
   async *walk(directory: string, include?: (key: string, directory: boolean) => boolean, prefetch = false): AsyncGenerator<StorageFile, void, unknown> {

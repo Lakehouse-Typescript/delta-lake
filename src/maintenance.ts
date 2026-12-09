@@ -14,7 +14,7 @@ import { columnMapping, physicalName } from './protocol.js';
 import type { Action, AddFile } from './protocol.js';
 import { isRecord } from './schema.js';
 import { dayMillis, hourMillis, retentionMillis } from './retention.js';
-import { dataLocation, readData } from './storage.js';
+import { dataLocation, readData, readStorage } from './storage.js';
 import type { DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 import { throwIfAborted } from './progress.js';
 import type { ProgressCallback } from './progress.js';
@@ -210,10 +210,40 @@ export async function vacuumCandidates(storage: DeltaStorage, state: SnapshotSta
   return candidates.filter(({ key }) => !protectedFiles.keys.has(key) && (coversCutoff || !key.startsWith('_change_data/')));
 }
 
+async function removeVacuumBatches(
+  storage: DeltaStorage, candidates: readonly StorageFile[], options: Pick<VacuumOptions, 'signal' | 'onProgress'>,
+): Promise<string[]> {
+  const removed: string[] = [];
+  const stat = requireDefined(storage.stat).bind(storage);
+  const removeBatch = requireDefined(storage.removeBatch).bind(storage);
+  for (let start = 0; start < candidates.length; start += 32) {
+    throwIfAborted(options.signal);
+    const batch = candidates.slice(start, start + 32);
+    const checks = await Promise.allSettled(batch.map(async ({ key, modifiedAt }) =>
+      (await stat(key)).modifiedAt === modifiedAt ? key : undefined));
+    const keys: string[] = [];
+    for (const result of checks) {
+      if (result.status === 'fulfilled') {
+        if (result.value !== undefined) {keys.push(result.value);}
+      } else if (!hasErrorCode(result.reason, 'ENOENT')) {
+        throw result.reason;
+      }
+    }
+    throwIfAborted(options.signal);
+    if (keys.length) {await removeBatch(keys);}
+    removed.push(...keys);
+    options.onProgress?.({
+      operation: 'vacuum', phase: 'removing', filesProcessed: start + batch.length, filesTotal: candidates.length,
+    });
+  }
+  return removed.sort();
+}
+
 export async function removeVacuumCandidates(
   storage: DeltaStorage, candidates: readonly StorageFile[], options: Pick<VacuumOptions, 'signal' | 'onProgress'> = {},
 ): Promise<string[]> {
   if (!storage.remove || !storage.stat) {throw new DeltaError('UNSUPPORTED_FEATURE', 'Delta storage does not support safe file removal');}
+  if (storage.removeBatch && !(storage instanceof FileStorage)) {return removeVacuumBatches(storage, candidates, options);}
   const removed: string[] = [];
   const root = storage instanceof FileStorage ? await realpath(storage.root) : undefined;
   const failures: unknown[] = [];
@@ -273,7 +303,7 @@ async function collectCheckpointSidecars(storage: DeltaStorage, checkpoint: Chec
   for (const file of checkpoint.files) {
     const path = `_delta_log/${file}`;
     const actions: readonly unknown[] = file.endsWith('.json')
-      ? decodeActions(await storage.read(path), path) : await readParquetRecords(storage, path);
+      ? decodeActions(await readStorage(storage, path), path) : await readParquetRecords(storage, path);
     for (const action of actions) {
       if (!isRecord(action) || !isRecord(action.sidecar) || typeof action.sidecar.path !== 'string') {continue;}
       names.add(checkpointSidecarName(action.sidecar.path));

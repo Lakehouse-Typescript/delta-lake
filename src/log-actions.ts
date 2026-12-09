@@ -2,6 +2,7 @@ import { DeltaError, requireDefined } from './errors.js';
 import { asRecord, isStringList, parseJson, versionName } from './protocol.js';
 import type { Action, AddFile, DomainMetadata, Metadata, Protocol, RemoveFile, TransactionId } from './protocol.js';
 import { isNumberOrBigint, isRecord } from './schema.js';
+import { readStorage } from './storage.js';
 import type { DeltaStorage } from './storage.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -233,5 +234,5 @@ export function decodeActions(bytes: Uint8Array, filename: string): Action[] {
 
 export async function readCommit(storage: DeltaStorage, version: bigint): Promise<Action[]> {
   const filename = `_delta_log/${versionName(version)}.json`;
-  return decodeActions(await storage.read(filename), filename);
+  return decodeActions(await readStorage(storage, filename), filename);
 }

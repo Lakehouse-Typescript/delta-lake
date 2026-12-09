@@ -5,6 +5,7 @@ import { json, parseJson, versionNumber } from './protocol.js';
 import type { Action } from './protocol.js';
 import { isRecord } from './schema.js';
 import type { Row } from './schema.js';
+import { readStorage } from './storage.js';
 import type { DeltaStorage, StorageEntry } from './storage.js';
 
 export interface Checkpoint {
@@ -44,7 +45,7 @@ function checkpointChecksum(hint: Readonly<Record<string, unknown>>): string {
 
 export async function lastCheckpointVersion(storage: DeltaStorage): Promise<bigint | undefined> {
   try {
-    const hint = parseJson(utf8.decode(await storage.read(lastCheckpointPath)));
+    const hint = parseJson(utf8.decode(await readStorage(storage, lastCheckpointPath)));
     if (!isRecord(hint) || typeof hint.version !== 'number' && typeof hint.version !== 'bigint') {return;}
     if (hint.checksum !== undefined && hint.checksum !== checkpointChecksum(hint)) {return;}
     return versionNumber(hint.version);
@@ -113,7 +114,7 @@ export async function loadCheckpoint(
   for (const filename of checkpoint.files) {
     const path = `_delta_log/${filename}`;
     if (filename.endsWith('.json')) {
-      for (const action of decodeLines(await storage.read(path), path)) {actions.push(action);}
+      for (const action of decodeLines(await readStorage(storage, path), path)) {actions.push(action);}
     } else {
       for (const row of await readParquetRecords(storage, path)) {actions.push(normalize(row));}
     }
@@ -128,7 +129,7 @@ export async function loadCheckpoint(
 
   for (const { path } of sidecars) {
     const name = checkpointSidecarName(path);
-    const rows = await readParquetRecords(storage, `_delta_log/_sidecars/${name}`);
+    const rows = await readParquetRecords(storage, `_delta_log/_sidecars/${encodeURIComponent(name)}`);
     for (const row of rows) {
       const action = normalize(row);
       if (action.add || action.remove) {actions.push(action);}

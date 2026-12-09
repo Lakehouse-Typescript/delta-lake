@@ -18,6 +18,9 @@ test('reads partial ranges, walks nested files, and resolves external file URLs'
   const storage = new FileStorage(root);
   assert.deepEqual(await storage.list('missing'), []);
   assert.equal(await storage.directoryIdentity('missing'), undefined);
+  await assert.rejects(storage.stat('missing'), {
+    code: 'ENOENT', deltaCode: 'FILE_NOT_FOUND',
+  });
 
   const bytes = Uint8Array.from([1, 2, 3, 4, 5]);
   await storage.create('nested/value.bin', bytes);
@@ -55,7 +58,10 @@ test('reads partial ranges, walks nested files, and resolves external file URLs'
   const externalRoot = await directory(t);
   const externalPath = join(externalRoot, 'external.bin');
   await writeFile(externalPath, bytes);
-  assert.throws(() => storage.readExternal(pathToFileURL(externalPath).href), /External Delta data path is disabled/);
+  await assert.rejects(
+    storage.readExternal(pathToFileURL(externalPath).href),
+    /External Delta data path is disabled/,
+  );
   const externalStorage = new FileStorage(root, { allowExternalFiles: true });
   assert.deepEqual([...await externalStorage.readExternal(externalPath)], [...bytes]);
   assert.deepEqual([...await externalStorage.readExternal(pathToFileURL(externalPath).href, { start: 1, end: 3 })], [2, 3]);

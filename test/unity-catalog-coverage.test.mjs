@@ -110,6 +110,43 @@ test('refreshes expiring credentials and forwards storage operations', async (t)
   assert.deepEqual(await table.vacuumDryRun(), []);
 });
 
+test('refreshes Unity Catalog credentials before batch removal', async (t) => {
+  const { path, storage } = await storageFor(t);
+  let credentialCalls = 0;
+  const client = new UnityCatalogClient({
+    endpoint: 'https://catalog.example.test',
+    fetch: async (input) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/tables/main.default.items')) {
+        return Response.json(tablePayload({ storage_location: path }));
+      }
+      credentialCalls++;
+      return Response.json({
+        expiration_time: credentialCalls === 1 ? 1 : Date.now() + 60_000,
+        token: `token-${credentialCalls}`,
+      });
+    },
+  });
+  const removed = [];
+  const withBatchRemoval = (token) => new Proxy(storage, {
+    get(target, property, receiver) {
+      if (property === 'removeBatch') {
+        return async (keys) => removed.push([token, ...keys]);
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const table = await client.openTable('main.default.items', {
+    storage: (_metadata, credentials) => withBatchRemoval(credentials.token),
+  });
+
+  await table._storage.removeBatch(['old-file.parquet']);
+
+  assert.equal(credentialCalls, 2);
+  assert.deepEqual(removed, [['token-2', 'old-file.parquet']]);
+});
+
 test('retains usable credentials after a near-expiry refresh failure', async (t) => {
   const { path, storage } = await storageFor(t);
   let credentialCalls = 0;

@@ -154,7 +154,7 @@ test('normalizes cloud metadata, object errors, and range headers', () => {
   const missing = missingObjectError(new Error('gone'), 'a.parquet');
   assert.equal(missing.code, 'ENOENT');
   assert.equal(missing.cause.message, 'gone');
-  assert.equal(missing.deltaCode, 'IO_FAILURE');
+  assert.equal(missing.deltaCode, 'FILE_NOT_FOUND');
 
   assert.equal(modifiedAt(new Date(0)), 0);
   assert.equal(modifiedAt(new Date(Number.NaN)), undefined);
@@ -353,7 +353,7 @@ test('reports R2 missing, malformed, incomplete, and aborted operations', async 
 
 test('gates external R2 reads and validates external HTTP metadata', async (t) => {
   const storage = new R2BindingStorage({ binding: memoryBinding().binding });
-  assert.throws(() => storage.readExternal('https://example.test/file'), { deltaCode: 'INVALID_ARGUMENT' });
+  await assert.rejects(storage.readExternal('https://example.test/file'), { deltaCode: 'INVALID_ARGUMENT' });
   await assert.rejects(storage.statExternal('https://example.test/file'), { deltaCode: 'INVALID_ARGUMENT' });
   let response = new Response(null, { status: 200, headers: {
     'content-length': '4', 'last-modified': '2025-01-01T00:00:00Z',

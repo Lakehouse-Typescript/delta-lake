@@ -16,6 +16,7 @@ export interface R2StorageOptions {
 }
 
 export class R2Storage implements DeltaStorage {
+  readonly verifyLogIdentity = true;
   readonly #s3: S3Storage;
   readonly #allowExternalFiles: boolean;
 
@@ -23,6 +24,12 @@ export class R2Storage implements DeltaStorage {
     this.#allowExternalFiles = options.allowExternalFiles ?? false;
     if (!options.client && !options.accountId) {
       throw new DeltaError('INVALID_ARGUMENT', 'R2 S3-compatible storage requires an account ID or configured S3 client');
+    }
+    const hasKeys = Boolean(options.accessKeyId && options.secretAccessKey);
+    const hasCredentialOptions = [options.accessKeyId, options.secretAccessKey, options.sessionToken]
+      .some((value) => value !== undefined);
+    if (hasCredentialOptions && !hasKeys) {
+      throw new DeltaError('INVALID_ARGUMENT', 'R2 credentials require both an access key ID and a secret access key');
     }
     const credentials = options.accessKeyId && options.secretAccessKey
       ? { accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey,
@@ -66,6 +73,10 @@ export class R2Storage implements DeltaStorage {
 
   remove(key: string): Promise<void> {
     return this.#s3.remove(key);
+  }
+
+  removeBatch(keys: readonly string[]): Promise<void> {
+    return this.#s3.removeBatch(keys);
   }
 
   async *walk(directory: string): AsyncGenerator<StorageFile, void, unknown> {

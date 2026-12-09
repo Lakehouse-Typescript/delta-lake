@@ -4,6 +4,7 @@ import { createTable, openTable } from '../dist/index.js';
 import { AzureBlobStorage } from '../dist/azure-storage.js';
 import { GcsStorage } from '../dist/gcs-storage.js';
 import { HttpStorage } from '../dist/http-storage.js';
+import { R2Storage } from '../dist/r2-storage.js';
 import { S3Storage } from '../dist/s3-storage.js';
 import { removeVacuumCandidates } from '../dist/maintenance.js';
 
@@ -166,4 +167,39 @@ test('keeps HTTP storage redirects on the safe manual flow with the legacy optio
   assert.deepEqual(new TextDecoder().decode(await storage.read('part-000.parquet')), 'payload');
   assert.deepEqual(await storage.stat('part-000.parquet'), { size: 7 });
   assert.deepEqual(redirects, ['manual', 'manual']);
+});
+
+
+test('refreshes a recreated object-storage table without replaying against stale files', async () => {
+  const storage = new MemoryStorage();
+  storage.verifyLogIdentity = true;
+  const old = await createTable(storage, schema, { rows: [{ id: 1 }] });
+  storage.files.clear();
+  const replacement = await createTable(storage, schema, { rows: [{ id: 2 }] });
+  await replacement.append([{ id: 3 }]);
+  assert.deepEqual(await (await old.latest()).read(), [{ id: 2 }, { id: 3 }]);
+});
+
+test('rejects partial R2 credentials and incomplete S3 listings', async () => {
+  assert.throws(() => new R2Storage({ bucket: 'table', accountId: 'account', accessKeyId: 'key' }), /both an access key/);
+  const storage = new S3Storage({ bucket: 'bucket', client: {
+    async send() {return { IsTruncated: true };},
+  } });
+  await assert.rejects(storage.list('_delta_log'), /without a new continuation token/);
+  await assert.rejects(Array.fromAsync(storage.walk('')), /without a new continuation token/);
+});
+
+test('revalidates S3 vacuum candidates and batches their deletes', async () => {
+  const deletes = [];
+  const storage = new S3Storage({ bucket: 'bucket', prefix: 'table', client: {
+    async send({ input }) {
+      if (input.Delete) {deletes.push(input.Delete.Objects); return {};}
+      return { ContentLength: 1, LastModified: new Date(input.Key.endsWith('/changed') ? 2 : 1) };
+    },
+  } });
+  const removed = await removeVacuumCandidates(storage, [
+    { key: 'a', modifiedAt: 1 }, { key: 'changed', modifiedAt: 1 }, { key: 'b', modifiedAt: 1 },
+  ]);
+  assert.deepEqual(removed, ['a', 'b']);
+  assert.deepEqual(deletes, [[{ Key: 'table/a' }, { Key: 'table/b' }]]);
 });

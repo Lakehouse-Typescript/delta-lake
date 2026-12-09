@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
@@ -201,4 +201,22 @@ test('keeps a successful commit when its automatic checkpoint fails', async (t) 
 test('requires a V2 checkpoint feature before writing V2 checkpoints', async (t) => {
   const table = await createTable(await directory(t), schema(field('id', 'integer', false)));
   await assert.rejects(table.checkpoint({ format: 'v2' }), /does not enable V2 checkpoints/);
+});
+
+
+test('opens a V2 checkpoint with a percent sign in a sidecar name', async (t) => {
+  const root = await directory(t);
+  const table = await createTable(root, schema(field('id', 'integer')), {
+    checkpointPolicy: 'v2', rows: [{ id: 1 }],
+  });
+  const checkpoint = await table.checkpoint({ format: 'v2', sidecarMaxRows: 1 });
+  const log = join(root, '_delta_log');
+  const checkpointFile = join(root, checkpoint);
+  const actions = (await readFile(checkpointFile, 'utf8')).trimEnd().split('\n').map(JSON.parse);
+  const { sidecar } = actions.find((action) => action.sidecar);
+  await rename(join(log, '_sidecars', sidecar.path), join(log, '_sidecars', '50%.parquet'));
+  sidecar.path = '50%25.parquet';
+  await writeFile(checkpointFile, actions.map(JSON.stringify).join('\n') + '\n');
+  await rm(join(log, '00000000000000000000.json'));
+  assert.deepEqual(await (await openTable(root)).read(), [{ id: 1 }]);
 });

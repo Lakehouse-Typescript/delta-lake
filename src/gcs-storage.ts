@@ -2,8 +2,8 @@ import { Storage } from '@google-cloud/storage';
 import type { GetFilesOptions, GetFilesResponse } from '@google-cloud/storage';
 import { DeltaError } from './errors.js';
 import {
-  cloudObjectStat, createCloudObjectIfAbsent, directEntries, directoryKeyPrefix, isMissingObject, missingObjectError,
-  modifiedAt, normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile,
+  cloudObjectStat, createCloudObjectIfAbsent, directEntries, directoryKeyPrefix,
+  modifiedAt, normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile, storageReadError,
 } from './cloud-storage-utils.js';
 import { throwIfAborted } from './progress.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
@@ -25,6 +25,7 @@ function abortError(signal: AbortSignal): Error {
 }
 
 export class GcsStorage implements DeltaStorage {
+  readonly verifyLogIdentity = true;
   readonly bucket: string;
   readonly client: Storage;
   readonly #prefix: string;
@@ -95,8 +96,7 @@ export class GcsStorage implements DeltaStorage {
       return result;
     } catch (error) {
       if (signal?.aborted) {throw abortReason(signal);}
-      if (isMissingObject(error)) {throw missingObjectError(error, key);}
-      throw error;
+      throw storageReadError(error, key);
     } finally {
       signal?.removeEventListener('abort', cancel);
     }

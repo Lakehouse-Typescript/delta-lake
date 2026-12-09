@@ -538,7 +538,7 @@ test('covers R2 binding and S3-compatible storage paths', async (t) => {
     { key: 'dir/a', modifiedAt: timestamp.getTime() }, { key: 'dir/nested/b', modifiedAt: timestamp.getTime() },
   ]);
   assert.equal(bindingCalls.filter(([method]) => method === 'put')[0][3].onlyIf.get('If-None-Match'), '*');
-  assert.throws(() => storage.readExternal('https://example.test/file'), { deltaCode: 'INVALID_ARGUMENT' });
+  await assert.rejects(storage.readExternal('https://example.test/file'), { deltaCode: 'INVALID_ARGUMENT' });
 
   const s3fake = s3Client(async (command) => {
     if (command instanceof ListObjectsV2Command) {

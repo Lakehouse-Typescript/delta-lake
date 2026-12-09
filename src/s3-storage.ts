@@ -1,12 +1,12 @@
 import {
-  DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
+  DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
 } from '@aws-sdk/client-s3';
 import type { S3ClientConfig } from '@aws-sdk/client-s3';
 import { DeltaError } from './errors.js';
 import {
   cloudObjectStat, createCloudObjectIfAbsent, directEntries, directoryKeyPrefix, isConditionalRequestConflict, isMissingObject,
-  isPreconditionFailure, missingObjectError, modifiedAt, normalizePrefix, objectKey, rangeHeader,
-  readExternalFile, relativeObjectKey, statExternalFile,
+  isPreconditionFailure, modifiedAt, normalizePrefix, objectKey, rangeHeader,
+  readExternalFile, relativeObjectKey, statExternalFile, storageReadError,
 } from './cloud-storage-utils.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 
@@ -21,7 +21,15 @@ export interface S3StorageOptions {
   readonly allowExternalFiles?: boolean;
 }
 
+function nextListToken(response: { IsTruncated?: boolean | undefined; NextContinuationToken?: string | undefined }, previous?: string): string | undefined {
+  if (!response.IsTruncated) {return;}
+  const token = response.NextContinuationToken;
+  if (!token || token === previous) {throw new DeltaError('IO_FAILURE', 'S3 returned a truncated listing without a new continuation token');}
+  return token;
+}
+
 export class S3Storage implements DeltaStorage {
+  readonly verifyLogIdentity = true;
   readonly bucket: string;
   readonly client: S3Client;
   readonly #prefix: string;
@@ -93,7 +101,7 @@ export class S3Storage implements DeltaStorage {
       else if (startAfter !== undefined) {request.StartAfter = startAfter;}
       const response = await this.client.send(new ListObjectsV2Command(request));
       entries.push(...directEntries(response.Contents ?? [], prefix, (item) => item.Key, (item) => modifiedAt(item.LastModified)));
-      continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
+      continuationToken = nextListToken(response, continuationToken);
     } while (continuationToken);
     return entries;
   }
@@ -116,22 +124,24 @@ export class S3Storage implements DeltaStorage {
 
   async read(key: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
     if (range && range.start === range.end) {return new Uint8Array();}
-    const header = rangeHeader(range);
-    const response = await this.client.send(new GetObjectCommand({
-      Bucket: this.bucket, Key: this.#key(key), ...(header ? { Range: header } : {}),
-    }), signal === undefined ? {} : { abortSignal: signal }).catch((error: unknown) => {
-      if (isMissingObject(error)) {throw missingObjectError(error, key);}
-      throw error;
-    });
-    if (!response.Body) {
-      if (range && range.end > range.start) {throw new DeltaError('IO_FAILURE', `S3 returned an incomplete byte range for ${key}`);}
-      return new Uint8Array();
+    try {
+      const header = rangeHeader(range);
+      const response = await this.client.send(new GetObjectCommand({
+        Bucket: this.bucket, Key: this.#key(key), ...(header ? { Range: header } : {}),
+      }), signal === undefined ? {} : { abortSignal: signal });
+      if (!response.Body) {
+        if (range && range.end > range.start) {throw new DeltaError('IO_FAILURE', `S3 returned an incomplete byte range for ${key}`);}
+        return new Uint8Array();
+      }
+      const bytes = new Uint8Array(await response.Body.transformToByteArray());
+      if (range && bytes.byteLength !== range.end - range.start) {
+        throw new DeltaError('IO_FAILURE', `S3 returned an incomplete byte range for ${key}`);
+      }
+      return bytes;
+    } catch (error) {
+      if (signal?.aborted) {signal.throwIfAborted();}
+      throw storageReadError(error, key);
     }
-    const bytes = new Uint8Array(await response.Body.transformToByteArray());
-    if (range && bytes.byteLength !== range.end - range.start) {
-      throw new DeltaError('IO_FAILURE', `S3 returned an incomplete byte range for ${key}`);
-    }
-    return bytes;
   }
 
   async stat(key: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
@@ -174,6 +184,18 @@ export class S3Storage implements DeltaStorage {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: this.#key(key) }));
   }
 
+  async removeBatch(keys: readonly string[]): Promise<void> {
+    if (!keys.length) {return;}
+    const response = await this.client.send(new DeleteObjectsCommand({
+      Bucket: this.bucket,
+      Delete: { Objects: keys.map((key) => ({ Key: this.#key(key) })), Quiet: true },
+    }));
+    const failure = response.Errors?.[0];
+    if (failure) {
+      throw new DeltaError('IO_FAILURE', `S3 vacuum deletion failed for ${failure.Key}: ${failure.Code} ${failure.Message}`);
+    }
+  }
+
   async *walk(directory: string): AsyncGenerator<StorageFile, void, unknown> {
     const prefix = this.#directoryPrefix(directory);
     let continuationToken: string | undefined;
@@ -188,7 +210,7 @@ export class S3Storage implements DeltaStorage {
         if (time === undefined) {throw new DeltaError('IO_FAILURE', `S3 omitted modification time for ${key}`);}
         yield { key, modifiedAt: time };
       }
-      continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
+      continuationToken = nextListToken(response, continuationToken);
     } while (continuationToken);
   }
 

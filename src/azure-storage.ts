@@ -3,8 +3,8 @@ import type { AnonymousCredential, BlobItem, StorageSharedKeyCredential } from '
 import type { TokenCredential } from '@azure/core-auth';
 import { DeltaError } from './errors.js';
 import {
-  cloudObjectStat, createCloudObjectIfAbsent, directEntry, directoryKeyPrefix, isMissingObject, missingObjectError, modifiedAt,
-  normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile,
+  cloudObjectStat, createCloudObjectIfAbsent, directEntry, directoryKeyPrefix, modifiedAt,
+  normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile, storageReadError,
 } from './cloud-storage-utils.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 import { isRecord } from './schema.js';
@@ -47,6 +47,7 @@ function isDirectoryBlob(item: BlobItem): boolean {
 }
 
 export class AzureBlobStorage implements DeltaStorage {
+  readonly verifyLogIdentity = true;
   readonly container: ContainerClient;
   readonly #prefix: string;
   readonly #allowExternalFiles: boolean;
@@ -108,8 +109,7 @@ export class AzureBlobStorage implements DeltaStorage {
       return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     } catch (error) {
       if (isAbortError(error)) {throw error;}
-      if (isMissingObject(error)) {throw missingObjectError(error, key);}
-      throw error;
+      throw storageReadError(error, key);
     }
   }
 

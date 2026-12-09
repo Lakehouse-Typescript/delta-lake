@@ -3,6 +3,7 @@ const codes = {
   COMMIT_STATE_UNKNOWN: true,
   CORRUPT_DATA: true,
   FILE_ALREADY_EXISTS: true,
+  FILE_NOT_FOUND: true,
   INTERNAL_ERROR: true,
   INVALID_ARGUMENT: true,
   INVALID_METADATA: true,

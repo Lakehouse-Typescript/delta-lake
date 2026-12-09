@@ -1,7 +1,7 @@
 import { DeltaError } from './errors.js';
 import {
   cloudObjectStat, directEntries, directoryKeyPrefix, listFromEntries, missingObjectError, modifiedAt,
-  normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile,
+  normalizePrefix, objectKey, readExternalFile, relativeObjectKey, statExternalFile, storageReadError,
 } from './cloud-storage-utils.js';
 import { throwIfAborted } from './progress.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
@@ -72,15 +72,20 @@ export class R2BindingStorage implements DeltaStorage {
   async read(key: string, range?: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
     if (range && range.start === range.end) {return new Uint8Array();}
     throwIfAborted(signal);
-    const object = await this.#binding.get(this.#key(key), range
-      ? { range: { offset: range.start, length: range.end - range.start } } : undefined);
-    if (!object) {throw missingObjectError(undefined, key);}
-    throwIfAborted(signal);
-    const bytes = new Uint8Array(await object.arrayBuffer());
-    if (range && bytes.byteLength !== range.end - range.start) {
-      throw new DeltaError('IO_FAILURE', `R2 returned an incomplete byte range for ${key}`);
+    try {
+      const object = await this.#binding.get(this.#key(key), range
+        ? { range: { offset: range.start, length: range.end - range.start } } : undefined);
+      if (!object) {throw missingObjectError(undefined, key);}
+      throwIfAborted(signal);
+      const bytes = new Uint8Array(await object.arrayBuffer());
+      if (range && bytes.byteLength !== range.end - range.start) {
+        throw new DeltaError('IO_FAILURE', `R2 returned an incomplete byte range for ${key}`);
+      }
+      return bytes;
+    } catch (error) {
+      if (signal?.aborted) {signal.throwIfAborted();}
+      throw storageReadError(error, key);
     }
-    return bytes;
   }
 
   async stat(key: string): Promise<{ readonly size: number; readonly modifiedAt?: number }> {

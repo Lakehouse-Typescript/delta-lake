@@ -1,6 +1,7 @@
 import { DeltaError } from './errors.js';
 import {
   assertExternalFilesAllowed, contentLength, externalHttpUrl, isSafeRelativeKey, listFromEntries, rangeHeader, redactedUrl,
+  storageReadError,
 } from './cloud-storage-utils.js';
 import { discardBody, fetchWithSafeRedirects } from './http-redirect.js';
 import type { ByteRange, DeltaStorage, StorageEntry } from './storage.js';
@@ -45,6 +46,7 @@ async function requestHeaders(configured: HttpHeaders | undefined): Promise<Head
 }
 
 export class HttpStorage implements DeltaStorage {
+  readonly verifyLogIdentity = true;
   readonly #baseUrl: URL;
   readonly #list: HttpStorageLister;
   readonly #headers: HttpHeaders | undefined;
@@ -91,36 +93,45 @@ export class HttpStorage implements DeltaStorage {
 
   async #readUrl(url: URL, range: ByteRange | undefined, signal: AbortSignal | undefined, useConfiguredHeaders = true): Promise<Uint8Array> {
     if (range && range.end === range.start) {return new Uint8Array();}
-    const headers = await requestHeaders(useConfiguredHeaders ? this.#headers : undefined);
-    const header = rangeHeader(range);
-    if (header) {headers.set('Range', header);}
-    const response = await fetchWithSafeRedirects(this.#fetch, url,
-      { headers, ...(signal === undefined ? {} : { signal }) },
-      { crossOrigin: 'strip-headers', preserveHeaders: ['Range'] });
-    if (!response.ok) {
-      await discardBody(response);
-      if (range && response.status === 416) {return new Uint8Array();}
-      throw storageError(response, url);
+    try {
+      const headers = await requestHeaders(useConfiguredHeaders ? this.#headers : undefined);
+      const header = rangeHeader(range);
+      if (header) {headers.set('Range', header);}
+      const response = await fetchWithSafeRedirects(this.#fetch, url,
+        { headers, ...(signal === undefined ? {} : { signal }) },
+        { crossOrigin: 'strip-headers', preserveHeaders: ['Range'] });
+      if (!response.ok) {
+        await discardBody(response);
+        if (range && response.status === 416) {return new Uint8Array();}
+        throw storageError(response, url);
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!range) {return bytes;}
+      if (response.status === 206) {
+        if (bytes.length !== range.end - range.start) {throw new DeltaError('IO_FAILURE', `HTTP server returned an incomplete byte range for ${redactedUrl(url)}`);}
+        return bytes;
+      }
+      if (bytes.length >= range.end) {return bytes.subarray(range.start, range.end);}
+      throw new DeltaError('IO_FAILURE', `HTTP server returned an incomplete byte range for ${redactedUrl(url)}`);
+    } catch (error) {
+      if (signal?.aborted) {signal.throwIfAborted();}
+      throw storageReadError(error, redactedUrl(url));
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!range) {return bytes;}
-    if (response.status === 206) {
-      if (bytes.length !== range.end - range.start) {throw new DeltaError('IO_FAILURE', `HTTP server returned an incomplete byte range for ${redactedUrl(url)}`);}
-      return bytes;
-    }
-    if (bytes.length >= range.end) {return bytes.subarray(range.start, range.end);}
-    throw new DeltaError('IO_FAILURE', `HTTP server returned an incomplete byte range for ${redactedUrl(url)}`);
   }
 
   async #statUrl(url: URL, useConfiguredHeaders = true): Promise<{ readonly size: number; readonly modifiedAt?: number }> {
-    const headers = await requestHeaders(useConfiguredHeaders ? this.#headers : undefined);
-    const response = await fetchWithSafeRedirects(this.#fetch, url, { method: 'HEAD', headers },
-      { crossOrigin: 'strip-headers' });
-    await discardBody(response);
-    if (!response.ok) {throw storageError(response, url);}
-    const size = contentLength(response.headers.get('content-length'));
-    if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `HTTP storage response omitted a valid content length: ${redactedUrl(url)}`);}
-    const modifiedAt = Date.parse(response.headers.get('last-modified') ?? '');
-    return { size, ...(Number.isFinite(modifiedAt) ? { modifiedAt } : {}) };
+    try {
+      const headers = await requestHeaders(useConfiguredHeaders ? this.#headers : undefined);
+      const response = await fetchWithSafeRedirects(this.#fetch, url, { method: 'HEAD', headers },
+        { crossOrigin: 'strip-headers' });
+      await discardBody(response);
+      if (!response.ok) {throw storageError(response, url);}
+      const size = contentLength(response.headers.get('content-length'));
+      if (!Number.isSafeInteger(size) || size < 0) {throw new DeltaError('IO_FAILURE', `HTTP storage response omitted a valid content length: ${redactedUrl(url)}`);}
+      const modifiedAt = Date.parse(response.headers.get('last-modified') ?? '');
+      return { size, ...(Number.isFinite(modifiedAt) ? { modifiedAt } : {}) };
+    } catch (error) {
+      throw storageReadError(error, redactedUrl(url));
+    }
   }
 }

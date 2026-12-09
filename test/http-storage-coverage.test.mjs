@@ -168,6 +168,7 @@ test('stats HTTP objects and gates external reads', async () => {
   response = new Response(null, { status: 404 });
   await assert.rejects(storage.statExternal('https://outside.example.test/file?q=private'), (error) => {
     assert.equal(error.code, 'ENOENT');
+    assert.equal(error.deltaCode, 'FILE_NOT_FOUND');
     assert.doesNotMatch(error.message, /private/);
     return true;
   });

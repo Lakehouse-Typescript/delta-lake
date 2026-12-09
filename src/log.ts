@@ -1,9 +1,10 @@
+import { ActiveFiles } from './active-files.js';
 import { mapInBatches } from './async-batches.js';
 import { checkpoints, lastCheckpointVersion, loadCheckpoint } from './checkpoint.js';
 import type { Checkpoint } from './checkpoint.js';
 import { retentionMillis } from './retention.js';
 import { parseClusteringColumns } from './clustering.js';
-import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
+import { DeltaError, DeltaVersionError, hasErrorCode, requireDefined } from './errors.js';
 export { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaVersionError } from './errors.js';
 import {
   actionKey, checkReader, columnMapping, json, readSchema,
@@ -24,7 +25,7 @@ export interface SnapshotState {
   readonly protocol: Protocol;
   readonly metadata: Metadata;
   readonly schema: DeltaSchema;
-  readonly active: ReadonlyMap<string, AddFile>;
+  readonly active: ActiveFiles;
   readonly removed: ReadonlyMap<string, RemoveFile>;
   readonly domainMetadata: ReadonlyMap<string, DomainMetadata>;
   readonly transactions: ReadonlyMap<string, TransactionId>;
@@ -86,7 +87,7 @@ export function transactionExpired({ lastUpdated }: TransactionId, cutoff: bigin
 class Replay {
   protocol: Protocol | undefined;
   metadata: Metadata | undefined;
-  readonly active: Map<string, AddFile>;
+  active: ActiveFiles;
   readonly removed: Map<string, RemoveFile>;
   readonly domainMetadata: Map<string, DomainMetadata>;
   readonly transactions: Map<string, TransactionId>;
@@ -95,7 +96,7 @@ class Replay {
   constructor(base?: SnapshotState) {
     this.protocol = base?.protocol;
     this.metadata = base?.metadata;
-    this.active = new Map(base?.active);
+    this.active = base?.active ?? new ActiveFiles();
     this.removed = new Map(base?.removed);
     this.domainMetadata = new Map(base?.domainMetadata);
     this.transactions = new Map(base?.transactions);
@@ -126,13 +127,13 @@ class Replay {
       }
       if (value.remove) {
         const key = actionKey(value.remove);
-        this.active.delete(key);
+        this.active = this.active.delete(key);
         this.removed.set(key, value.remove);
       }
       if (value.add) {
         const key = actionKey(value.add);
         this.removed.delete(key);
-        this.active.set(key, value.add);
+        this.active = this.active.set(key, value.add);
       }
     }
   }
@@ -167,18 +168,11 @@ class Replay {
 
   snapshot(version: bigint): SnapshotState {
     const table = this.tableState(version);
-    const paths = new Set<string>();
     if (table.protocol.writerFeatures?.includes('clustering')) {
       parseClusteringColumns(this.domainMetadata.get('delta.clustering'), table.schema,
         columnMapping(table.protocol, table.metadata));
     }
-    for (const file of this.active.values()) {
-      if (paths.has(file.path)) {throw new DeltaError('INVALID_METADATA', `Multiple active Delta file actions for ${file.path}`);}
-      paths.add(file.path);
-      if (file.deletionVector && !table.protocol.readerFeatures?.includes('deletionVectors')) {
-        throw new DeltaError('INVALID_METADATA', 'A Delta file has a deletion vector without the required reader feature');
-      }
-    }
+    this.active.validate(table.protocol.readerFeatures?.includes('deletionVectors') ?? false);
     return {
       version, ...table,
       active: this.active, removed: this.removed, domainMetadata: this.domainMetadata,
@@ -207,7 +201,21 @@ export async function captureSnapshotIdentity(storage: DeltaStorage, state: Snap
   }
 }
 
+async function initialTableId(storage: DeltaStorage): Promise<string | undefined> {
+  try {
+    const actions = await readCommit(storage, 0n);
+    return actions.findLast(({ metaData }) => metaData)?.metaData?.id;
+  } catch (error) {
+    if (!hasErrorCode(error, 'ENOENT')) {throw error;}
+    return undefined;
+  }
+}
+
 export async function assertSnapshotIdentity(storage: DeltaStorage, state: SnapshotState): Promise<void> {
+  if (storage.verifyLogIdentity) {
+    const id = await initialTableId(storage) ?? (await loadLatestSnapshot(storage)).metadata.id;
+    if (id !== state.metadata.id) {throw new DeltaVersionError('Delta table storage identity changed');}
+  }
   if (storage.directoryIdentity && state.storageIdentity !== undefined
     && await storage.directoryIdentity('_delta_log') !== state.storageIdentity) {
     throw new DeltaVersionError('Delta table storage identity changed');
@@ -246,6 +254,7 @@ async function extendSnapshot(storage: DeltaStorage, index: LogIndex, base: Snap
 export async function loadLatestSnapshot(storage: DeltaStorage, base?: SnapshotState): Promise<SnapshotState> {
   const identity = await storage.directoryIdentity?.('_delta_log');
   if (storage.directoryIdentity && base?.storageIdentity !== identity) {base = undefined;}
+  if (base && storage.verifyLogIdentity && await initialTableId(storage) !== base.metadata.id) {base = undefined;}
   if (storage.listFrom) {
     const first = base?.version ?? await lastCheckpointVersion(storage);
     if (first !== undefined) {
