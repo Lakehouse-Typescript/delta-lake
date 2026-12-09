@@ -37,6 +37,8 @@ def canonical(value):
 
 
 def encode_ts(value):
+    if isinstance(value, datetime):
+        return {"$long": str(canonical(value))}
     if type(value) is int and abs(value) > 9007199254740991:
         return {"$long": str(value)}
     if isinstance(value, dict):
