@@ -5,7 +5,7 @@ import { projectRows } from '../dist/row-projection.js';
 test('falls back when dynamic projection code is unavailable', () => {
   const original = globalThis.Function;
   try {
-    globalThis.Function = class { constructor() { throw new EvalError('dynamic code is disabled'); } };
+    globalThis.Function = function () { throw new EvalError('dynamic code is disabled'); };
     const project = projectRows([{ name: 'value', get: () => 7 }]);
     assert.deepEqual(project(0), { value: 7 });
   } finally {
@@ -16,10 +16,10 @@ test('falls back when dynamic projection code is unavailable', () => {
 test('reports invalid dynamic projector results', () => {
   const original = globalThis.Function;
   try {
-    globalThis.Function = class { constructor() { return () => 7; } };
+    globalThis.Function = function () { return () => 7; };
     assert.throws(() => projectRows([{ name: 'no-project', get: () => 1 }]), /Unable to build a Delta row projector/);
 
-    globalThis.Function = class { constructor() { return () => () => 7; } };
+    globalThis.Function = function () { return () => () => 7; };
     const nonRow = projectRows([{ name: 'non-row', get: () => 1 }]);
     assert.throws(() => nonRow(0), /returned a non-row value/);
   } finally {

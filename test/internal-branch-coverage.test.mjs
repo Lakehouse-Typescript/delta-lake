@@ -56,13 +56,13 @@ test('uses flat and fallback row normalization safely', () => {
 
   const originalFunction = globalThis.Function;
   try {
-    globalThis.Function = class { constructor() { return () => ({}); } };
+    globalThis.Function = function () { return () => ({}); };
     const generatedFallback = flatRowNormalizer(schema(field('factoryFallback', 'integer', false)));
     const fallbackValues = [];
     generatedFallback({ factoryFallback: 7 }, fallbackValues);
     assert.deepEqual(fallbackValues, [7]);
 
-    globalThis.Function = class { constructor() { return () => () => ({}); } };
+    globalThis.Function = function () { return () => () => ({}); };
     const columnFallback = flatColumnNormalizer(schema(field('columnFactoryFallback')));
     assert.throws(() => columnFallback([[]]), { deltaCode: 'INTERNAL_ERROR' });
   } finally {
