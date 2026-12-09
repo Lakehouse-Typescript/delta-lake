@@ -55,6 +55,25 @@ async function canonicalPath(path: string): Promise<string> {
   return current;
 }
 
+async function normalizeNotDirectory(error: unknown, path: string): Promise<unknown> {
+  if (!hasErrorCode(error, 'ENOENT') && !hasErrorCode(error, 'EEXIST')) {return error;}
+  const root = parse(resolve(path)).root;
+  for (let current = resolve(path); ; current = dirname(current)) {
+    try {
+      const info = await stat(current);
+      if (!info.isDirectory()) {
+        return Object.assign(
+          new DeltaError('IO_FAILURE', `Path component is not a directory: ${current}`, { cause: error }),
+          { code: 'ENOTDIR' },
+        );
+      }
+    } catch (cause) {
+      if (!hasErrorCode(cause, 'ENOENT') && !hasErrorCode(cause, 'ENOTDIR')) {return error;}
+    }
+    if (current === root) {return error;}
+  }
+}
+
 function withinDirectory(directory: string, path: string): boolean {
   return path === directory || path.startsWith(directory.endsWith(sep) ? directory : directory + sep);
 }
@@ -175,7 +194,12 @@ export class FileStorage implements DeltaStorage {
       throw new DeltaError('INVALID_ARGUMENT', `Storage key escapes the table directory: ${key}`);
     }
 
-    const expected = await stat(target, { bigint: true });
+    let expected: Awaited<ReturnType<typeof stat>>;
+    try {
+      expected = await stat(target, { bigint: true });
+    } catch (error) {
+      throw await normalizeNotDirectory(error, target);
+    }
     const verifiedTarget = await canonicalPath(target);
     if (!withinDirectory(root, verifiedTarget)) {
       throw new DeltaError('INVALID_ARGUMENT', `Storage key escapes the table directory: ${key}`);
@@ -332,7 +356,12 @@ export class FileStorage implements DeltaStorage {
   }
 
   async #makeDirectory(directory: string): Promise<void> {
-    const firstCreated = await mkdir(directory, { recursive: true });
+    let firstCreated: string | undefined;
+    try {
+      firstCreated = await mkdir(directory, { recursive: true });
+    } catch (error) {
+      throw await normalizeNotDirectory(error, directory);
+    }
     if (!firstCreated || !this.#syncDirectories) {return;}
     const parent = dirname(firstCreated);
     for (let path = directory; ; path = dirname(path)) {
