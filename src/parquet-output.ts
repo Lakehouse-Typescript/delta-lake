@@ -1,11 +1,13 @@
 import { DeltaError, requireDefined, UnsupportedDeltaFeatureError } from './errors.js';
 import { compareBytes, compareUtf8 } from './byte-order.js';
-import { parquetSchema, parquetWrite, variantEncode, variantScalar, variantShredding } from 'parquet-typescript/internal';
+import { parquetSchema, parquetWrite, variantScalar, variantShredding } from 'parquet-typescript/internal';
 import type { SchemaElement } from './parquet-engine.js';
 import type { EncodedParquet, ParquetColumnBounds, WriteColumn } from './parquet-write-types.js';
 import { parquetWriterProperties, type ParquetWriteOptions } from './parquet-write-options.js';
 import { hasValidNullCount } from './parquet-statistics.js';
-import { preservedVariantBytes, unwrapPreservedVariantValue } from './variant.js';
+import { unwrapPreservedVariantValue } from './variant.js';
+import type { EncodedParquetVariant } from './variant.js';
+import { encodeVariantValue } from './variant-encoding.js';
 import { encodeZ85 } from './z85.js';
 import { fieldId, physicalName } from './protocol.js';
 import type { ColumnMappingMode } from './protocol.js';
@@ -23,60 +25,6 @@ type VariantStatisticValue =
   | VariantScalarValue;
 type BoundValue = string | number | bigint | boolean;
 type VariantShredding = NonNullable<ReturnType<typeof variantShredding.planVariantShredding>>;
-type VariantInput = Parameters<typeof variantEncode.encodeVariant>[0];
-
-function variantInput(
-  value: unknown,
-  active = new Set<object>(),
-): VariantInput {
-  if (value instanceof Date) {
-    if (!Number.isFinite(value.getTime())) {
-      throw new DeltaError('INVALID_ARGUMENT', 'Invalid date in Delta Variant value');
-    }
-    return variantScalar.variantScalar({ type: 'timestamptz', value: BigInt(value.getTime()) * 1_000n });
-  }
-  if (
-    value === null || typeof value === 'boolean' ||
-    typeof value === 'number' || typeof value === 'bigint' ||
-    typeof value === 'string' || value instanceof Uint8Array ||
-    variantScalar.isVariantScalar(value)
-  ) {
-    return value;
-  }
-  if (typeof value !== 'object' || value === null || active.has(value)) {
-    throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta Variant value');
-  }
-  if (Array.isArray(value)) {
-    active.add(value);
-    try {
-      const items: readonly unknown[] = value;
-      return items.map((item: unknown) => variantInput(item, active));
-    } finally {
-      active.delete(value);
-    }
-  }
-  if (!isRecord(value)) {
-    throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta Variant value');
-  }
-  active.add(value);
-  try {
-    const entries: [string, VariantInput][] = [];
-    for (const key of Object.keys(value)) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (!descriptor || !('value' in descriptor)) {
-        throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta Variant value');
-      }
-      entries.push([key, variantInput(descriptor.value, active)]);
-    }
-    return Object.fromEntries(entries);
-  } finally {
-    active.delete(value);
-  }
-}
-
-function encodeVariantValue(value: unknown): ReturnType<typeof variantEncode.encodeVariant> {
-  return preservedVariantBytes(value) ?? variantEncode.encodeVariant(variantInput(value));
-}
 
 function variantStatisticValue(value: unknown): VariantStatisticValue | undefined {
   value = unwrapPreservedVariantValue(value);
@@ -296,8 +244,7 @@ function writeValue(value: unknown, type: DeltaType, mode: ColumnMappingMode, to
       return value;
     }
     if (value == null) {return value;}
-    return value === VARIANT_NULL
-      ? variantEncode.encodeVariant(null) : encodeVariantValue(value);
+    return encodeVariantValue(value);
   }
   if (value === null) {return null;}
   if (typeof type !== 'string') {
@@ -424,7 +371,7 @@ export function prepareDataWriter(
       return { name, data: Array.from(data) };
     });
     const variantPlans = new Map<number, VariantShredding>();
-    const encodedVariants = new Map<number, (ReturnType<typeof variantEncode.encodeVariant> | null)[]>();
+    const encodedVariants = new Map<number, (EncodedParquetVariant | null)[]>();
     rawData.forEach((column, index) => {
       const field = requireDefined(physical[index]);
       if (field.type !== 'variant') {return;}

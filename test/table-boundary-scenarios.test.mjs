@@ -59,8 +59,13 @@ test('keeps append-only tables read-only for row rewrites', async (t) => {
   await assert.rejects(table.delete({ where: () => true }), /append-only/);
   await assert.rejects(table.update({ where: () => true, values: { id: 2 } }), /append-only/);
   await assert.rejects(table.overwrite([]), /append-only/);
-  const appended = await table.append([{ id: 2 }]);
-  assert.deepEqual(await appended.read(), [{ id: 1 }, { id: 2 }]);
+  for (const whenMatched of ['update', 'delete']) {
+    await assert.rejects(table.merge([{ id: 1 }], { keys: ['id'], whenMatched }), /append-only/);
+  }
+  const merged = await table.merge([{ id: 1 }, { id: 3 }], { keys: ['id'], whenMatched: 'keep' });
+  assert.deepEqual(await merged.read(), [{ id: 1 }, { id: 3 }]);
+  const appended = await merged.append([{ id: 2 }]);
+  assert.deepEqual(await appended.read(), [{ id: 1 }, { id: 3 }, { id: 2 }]);
 });
 
 test('refreshes stale append snapshots and keeps empty rewrites as no-ops', async (t) => {
@@ -167,4 +172,23 @@ test('uses functional update patches and validates columnar source names', async
 
   const cdf = await createTable(await directory(t), tableSchema, { changeDataFeed: true });
   await assert.rejects(cdf.overwriteColumnar({ rowCount: 0, columns: {} }), /without change data feed/);
+});
+
+
+test('prunes safely with Spark float stats after widening to double', async (t) => {
+  const root = await directory(t);
+  const floatSchema = {
+    type: 'struct', fields: [{ name: 'v', type: 'float', nullable: false, metadata: {} }],
+  };
+  let table = await createTable(root, floatSchema, { rows: [{ v: 0.1 }] });
+  await editCommit(root, 0, (actions) => {
+    actions.find(({ add }) => add).add.stats =
+      '{"numRecords":1,"minValues":{"v":0.1},"maxValues":{"v":0.1},"nullCount":{"v":0}}';
+  });
+  table = await openTable(root);
+  table = await table.setProperties({ 'delta.enableTypeWidening': 'true' });
+  table = await table.widenColumn('v', 'double');
+  table = await table.append([{ v: 0.1 }]);
+  assert.deepEqual(await table.read({ where: 'v > 0.1' }), [{ v: Math.fround(0.1) }]);
+  assert.deepEqual(await table.read({ where: 'v = 0.1' }), [{ v: 0.1 }]);
 });

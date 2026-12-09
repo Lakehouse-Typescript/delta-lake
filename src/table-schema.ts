@@ -6,7 +6,7 @@ import { checkConstraint } from './expressions.js';
 import { DeltaCommitConflictError } from './log.js';
 import { applyProperties, materializePartitionColumnsFeatureProperty, parseBooleanProperty, parseDataSkippingStatsColumns, type PropertyChanges } from './properties.js';
 import { checkWriter, columnMapping, inCommitTimestampsEnabled, json, protocolWithFeatures, versionNumber, type Action, type AddFile, type Metadata, type Protocol } from './protocol.js';
-import { validateSchema, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { requireRow, validateSchema, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { columnPath, editColumn, planSourceSchema, widenColumnType, type ColumnPath } from './schema-evolution.js';
 import type { DeltaStorage } from './storage.js';
 import { checkChangeColumns } from './writer.js';
@@ -109,7 +109,7 @@ async function clusteringStatisticsActions(
   return actions;
 }
 export abstract class DeltaTableSchema<
-  Self extends DeltaTableSchema<Self, RowType, WriteRow>, RowType extends Row = Row, WriteRow extends Row = RowType,
+  Self extends DeltaTableSchema<Self, RowType, WriteRow>, RowType extends object = Row, WriteRow extends object = RowType,
 > extends DeltaTableWrite<Self, RowType, WriteRow> {
 /** @internal */
 protected async _addColumns(fields: readonly DeltaField[]): Promise<Self> {
@@ -178,7 +178,7 @@ async addConstraint(name: string, expression: string): Promise<Self> {
     const validate = checkConstraint(expression, schema, name);
     const extra = this._schemaChange(schema, { ...metadata.configuration, [key]: expression }, metadata.partitionColumns, protocol);
     checkWriter(extra.protocol, extra.metadata, schema, false);
-    for await (const row of this.scan()) {validate(row);}
+    for await (const row of this.scan()) {validate(requireRow(row));}
     return this._write('ADD CONSTRAINT', [], { name, expr: expression }, {}, extra);
   }
 

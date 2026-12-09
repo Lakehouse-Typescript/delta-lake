@@ -5,7 +5,7 @@ import { readDataBatches, readFlatColumns } from './parquet.js';
 import { prepareRowFilterScan } from './row-filter.js';
 import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
 import { columnMapping, inCommitTimestampsEnabled, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
-import { parsePartition, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { own, parsePartition, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, validateRowIdHighWaterMark, type RowTrackingDefaults } from './table-support.js';
 import type { HistoryOptions, ReadOptions, RowWithTracking } from './table.js';
 import type { RowPredicate } from './predicate.js';
@@ -23,7 +23,7 @@ export interface ColumnarReadResult<RowType extends object = Row, Columns extend
 
 type ScanFilter = RowScanFilter;
 
-interface ScanContext<RowType extends Row = Row> {
+interface ScanContext<RowType extends object = Row> {
   readonly schema: DeltaSchema;
   readonly metadata: Metadata;
   readonly protocol: Protocol;
@@ -50,17 +50,17 @@ interface ScanItem {
   readonly filter: ScanFilter | undefined;
 }
 
-function schemaBackedReadRows<RowType extends Row>(rows: readonly Row[]): RowType[] {
+function schemaBackedReadRows<RowType extends object>(rows: readonly Row[]): RowType[] {
   return rows.map((row) => schemaBackedReadRow<RowType>(row));
 }
 
-function schemaBackedColumnarResult<RowType extends Row, Columns extends keyof RowType = keyof RowType>(
+function schemaBackedColumnarResult<RowType extends object, Columns extends keyof RowType = keyof RowType>(
   columns: Record<string, unknown[]>, rowCount: number,
 ): ColumnarReadResult<RowType, Columns> {
   return { columns, rowCount } as ColumnarReadResult<RowType, Columns>;
 }
 
-function partitionColumnValues<RowType extends Row>(item: ScanItem, context: ScanContext<RowType>): Map<DeltaField, unknown> {
+function partitionColumnValues<RowType extends object>(item: ScanItem, context: ScanContext<RowType>): Map<DeltaField, unknown> {
   const values = new Map<DeltaField, unknown>();
   for (const field of item.fields) {
     if (!context.partitions.has(field.name)) {continue;}
@@ -101,7 +101,7 @@ function appendFlatColumnGroup(
   return { rowsRead: length, rowsSelected };
 }
 
-function rowsWithTracking<RowType extends Row>(
+function rowsWithTracking<RowType extends object>(
   batch: Row[], positions: number[], file: AddFile, context: ScanContext<RowType>,
   defaults: RowTrackingDefaults,
 ): Row[] {
@@ -124,7 +124,7 @@ function projectScanRow(row: Row, projected: readonly DeltaField[], tracking: Re
   return result;
 }
 
-export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>, RowType extends Row = Row> extends DeltaTableOperations<Self> {
+export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>, RowType extends object = Row> extends DeltaTableOperations<Self> {
   /** @internal */
   protected async _prepareScan(
     { columns, where, timeZone = 'UTC', limit, includeRowTracking = false, signal, onProgress }: ReadOptions<RowType> = {},
@@ -347,11 +347,11 @@ async read(options?: ReadOptions<RowType>): Promise<object[]> {
   async readColumnar(options: ReadOptions<RowType> = {}): Promise<{ readonly rowCount: number; readonly columns: object }> {
     const optimized = await this._readFlatColumnar(options);
     if (optimized) {return optimized;}
-    const rows: Row[] = await this.read(options);
+    const rows = await this.read(options);
     const names: string[] = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
     if (options.includeRowTracking) {names.push('_metadata');}
     const columns: Record<string, unknown[]> = Object.fromEntries(names.map((name) => [name, []]));
-    for (const row of rows) {for (const name of names) {requireDefined(columns[name]).push(row[name]);}}
+    for (const row of rows) {for (const name of names) {requireDefined(columns[name]).push(own(row, name));}}
     return schemaBackedColumnarResult<RowType>(columns, rows.length);
   }
 

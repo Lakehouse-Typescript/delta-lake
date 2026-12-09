@@ -3,11 +3,12 @@ import { compile } from './expression-parser.js';
 import type { Expression } from './expression-operators.js';
 import { bindPredicate } from './predicate.js';
 import type { Predicate, RowFilter, RowPredicate } from './predicate.js';
+import { own } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 
 type BoundPredicate = ReturnType<typeof bindPredicate>;
 
-export interface RowFilterBinding<RowType extends Row = Row> {
+export interface RowFilterBinding<RowType extends object = Row> {
   readonly bound: BoundPredicate | undefined;
   readonly callback: RowPredicate<RowType> | undefined;
   readonly matches: RowPredicate<RowType> | undefined;
@@ -23,14 +24,14 @@ export interface RowScanFilter {
 }
 
 /** @internal */
-export interface RowFilterScanPlan<RowType extends Row = Row> {
+export interface RowFilterScanPlan<RowType extends object = Row> {
   readonly callback: RowPredicate<RowType> | undefined;
   readonly bound: BoundPredicate | undefined;
   readonly filteredFields: readonly DeltaField[];
   readonly filter: RowScanFilter | undefined;
 }
 
-export function bindRowFilter<RowType extends Row = Row>(
+export function bindRowFilter<RowType extends object = Row>(
   filter: RowFilter<RowType> | undefined,
   schema: DeltaSchema,
   context: string,
@@ -75,12 +76,12 @@ export function bindRowFilter<RowType extends Row = Row>(
     callback = sqlCallback(requireExpression(expression));
   }
 
-  const matches: RowPredicate<RowType> = callback ?? (row => bound?.evaluate((field) => row[field.name]) === true);
+  const matches: RowPredicate<RowType> = callback ?? (row => bound?.evaluate((field) => own(row, field.name)) === true);
   return { bound, callback, matches, references };
 }
 
 /** @internal */
-export function prepareRowFilterScan<RowType extends Row = Row>(
+export function prepareRowFilterScan<RowType extends object = Row>(
   where: RowFilter<RowType> | undefined,
   schema: DeltaSchema,
   projectedFields: readonly DeltaField[],
@@ -98,7 +99,7 @@ export function prepareRowFilterScan<RowType extends Row = Row>(
   } else {
     filteredFields = projectedFields;
   }
-  const filter = bound ? {
+  const filter = bound && !callback ? {
     projection: new Set(projectedFields),
     nullOnly: new Set([...bound.fields].filter((field) => !bound.valueFields.has(field) && !projectedFields.includes(field))),
     nullColumn: typeof where === 'object' && where?.op === 'is-null' ? where.column : undefined,
@@ -112,6 +113,6 @@ function requireExpression(expression: Expression | undefined): Expression {
   return expression;
 }
 
-function sqlCallback<RowType extends Row>(expression: Expression): RowPredicate<RowType> {
+function sqlCallback<RowType extends object>(expression: Expression): RowPredicate<RowType> {
   return (row) => expression.read(row) === true;
 }

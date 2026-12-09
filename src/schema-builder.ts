@@ -8,7 +8,7 @@ declare const schemaWriteRow: unique symbol;
 declare const nodeWriteValue: unique symbol;
 const structType = 'struct';
 
-export interface TypedDeltaSchema<Value extends Row, Input extends Row = Value> extends DeltaSchema {
+export interface TypedDeltaSchema<Value extends object, Input extends object = Value> extends DeltaSchema {
   readonly [schemaRow]: Value;
   readonly [schemaWriteRow]: Input;
 }
@@ -73,8 +73,8 @@ export type DeltaRow<S extends DeltaSchema> = S extends TypedDeltaSchema<infer V
   : ValueOfFields<S['fields']>;
 
 export type PrimitiveInput<T extends string> = T extends 'long' ? bigint | number
-  : T extends 'timestamp' ? bigint | number | string | Date
-    : T extends 'timestamp_ntz' ? bigint | number | string
+  : T extends 'timestamp' ? bigint | string | Date
+    : T extends 'timestamp_ntz' ? bigint | string
       : T extends 'date' ? string | Date : PrimitiveValue<T>;
 
 type InputOfType<T extends DeltaType> = T extends string ? PrimitiveInput<T>
@@ -193,7 +193,7 @@ function inferredType(values: readonly unknown[]): { type: DeltaType; nullable: 
   throw new DeltaError('INVALID_ARGUMENT', `Cannot infer a single Delta type for mixed or unsupported values (${example})`);
 }
 
-class InferredSchema<Value extends Row, Input extends Row> implements TypedDeltaSchema<Value, Input> {
+class InferredSchema<Value extends object, Input extends object> implements TypedDeltaSchema<Value, Input> {
   readonly type = structType;
   declare readonly [schemaRow]: Value;
   declare readonly [schemaWriteRow]: Input;
@@ -201,7 +201,7 @@ class InferredSchema<Value extends Row, Input extends Row> implements TypedDelta
   constructor(readonly fields: DeltaField[]) {}
 }
 
-function inferredSchema<Value extends Row, Input extends Row>(rows: readonly Row[]): TypedDeltaSchema<Value, Input> {
+function inferredSchema<Value extends object, Input extends object>(rows: readonly Row[]): TypedDeltaSchema<Value, Input> {
   if (!rows.length) {throw new DeltaError('INVALID_ARGUMENT', 'Cannot infer a Delta schema from an empty row collection');}
   for (const row of rows) {
     if (!isRecord(row)) {throw new DeltaError('INVALID_ARGUMENT', 'Schema inference expects plain row objects');}

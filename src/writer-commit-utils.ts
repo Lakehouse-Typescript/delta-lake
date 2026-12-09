@@ -9,6 +9,7 @@ import type { Action, AddFile, ColumnMappingMode, Metadata, Protocol, Transactio
 import { serializePartition, signedLongValue } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import type { WriteExpressions } from './expressions.js';
+import type { ProgressCallback } from './progress.js';
 import type { ColumnarAppend, CompactionBatch, PreparedFile, RewriteEvent } from './writer-files.js';
 import { partitionValuesFor } from './writer-schema.js';
 
@@ -31,6 +32,7 @@ export interface Plan {
   readonly inCommitTimestamp?: number | undefined;
   readonly beforeStage?: (() => Promise<void>) | undefined;
   readonly maxRowsPerFile?: number | undefined;
+  readonly onProgress?: ProgressCallback | undefined;
   readonly dataChange?: boolean | undefined;
   readonly rowIdHighWaterMark?: bigint | undefined;
   readonly rowTrackingDomainMetadataPresent?: boolean | undefined;

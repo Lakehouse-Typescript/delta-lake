@@ -9,11 +9,11 @@ import { compareBytes, compareUtf8 } from './byte-order.js';
 
 type Comparison = 'eq' | 'neq' | 'lt' | 'lte' | 'gt' | 'gte';
 
-export type RowPredicate<RowType extends Row = Row> = (row: Readonly<RowType>) => boolean;
+export type RowPredicate<RowType extends object = Row> = (row: Readonly<RowType>) => boolean;
 
-type ColumnName<RowType extends Row> = Extract<keyof RowType, string>;
+type ColumnName<RowType extends object> = Extract<keyof RowType, string>;
 
-type ColumnCondition<RowType extends Row> = {
+type ColumnCondition<RowType extends object> = {
   [Column in ColumnName<RowType>]: { readonly column: Column } & (
     | { readonly op: Comparison; readonly value: unknown }
     | { readonly op: 'in'; readonly values: readonly unknown[] }
@@ -23,12 +23,12 @@ type ColumnCondition<RowType extends Row> = {
 }[ColumnName<RowType>];
 
 /** A predicate on top-level scalar Delta columns using SQL null semantics. */
-export type Predicate<RowType extends Row = Row> =
+export type Predicate<RowType extends object = Row> =
   | { readonly op: 'and' | 'or'; readonly predicates: readonly Predicate<RowType>[] }
   | { readonly op: 'not'; readonly predicate: Predicate<RowType> }
   | ColumnCondition<RowType>;
 
-export type RowFilter<RowType extends Row = Row> = RowPredicate<RowType> | Predicate<RowType> | string;
+export type RowFilter<RowType extends object = Row> = RowPredicate<RowType> | Predicate<RowType> | string;
 
 type Match = boolean | null;
 type ValueFor = (field: DeltaField) => unknown;
@@ -218,7 +218,12 @@ function bindFieldPredicate(
   fields.add(field);
   if (item.op !== 'is-null' && item.op !== 'not-null') {valueFields.add(field);}
   const comparable = comparableValue(type);
-  const literal = (value: unknown) => value === null ? null : comparable(normalizeValue(value, type, false));
+  const timestamp = type === 'timestamp' || type === 'timestamp_ntz';
+  const literal = (value: unknown) => {
+    if (value === null) {return null;}
+    const input = timestamp && typeof value === 'number' && Number.isSafeInteger(value) ? BigInt(value) : value;
+    return comparable(normalizeValue(input, type, false));
+  };
   switch (item.op) {
     case 'is-null': return fieldTest(field, (value) => value === null, () => FALSE);
     case 'not-null': return fieldTest(field, (value) => value !== null, () => TRUE);
@@ -248,7 +253,7 @@ function bindFieldPredicate(
 }
 
 // Bind references and literals once, like the Iceberg TypeScript scan planner.
-export function bindPredicate<RowType extends Row = Row>(predicate: Predicate<RowType>, schema: DeltaSchema): {
+export function bindPredicate<RowType extends object = Row>(predicate: Predicate<RowType>, schema: DeltaSchema): {
   readonly fields: ReadonlySet<DeltaField>;
   readonly valueFields: ReadonlySet<DeltaField>;
   readonly evaluate: Evaluate;

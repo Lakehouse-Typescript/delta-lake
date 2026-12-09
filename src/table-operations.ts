@@ -49,7 +49,7 @@ interface RewriteVector {
   visible: number;
 }
 
-interface RewriteContext<RowType extends Row = Row> {
+interface RewriteContext<RowType extends object = Row> {
   readonly storage: DeltaStorage;
   readonly schema: DeltaSchema;
   readonly metadata: Metadata;
@@ -79,7 +79,7 @@ function trackedRewriteRows(
   });
 }
 
-function transformRewriteBatch<RowType extends Row>(
+function transformRewriteBatch<RowType extends object>(
   rows: Row[], vector: RewriteVector | undefined, context: RewriteContext<RowType>,
 ): { replacement: Row[]; changes: Row[]; touched: boolean } {
   const replacement: Row[] = [];
@@ -129,7 +129,7 @@ async function rewriteVectorAction(
   };
 }
 
-async function* rewriteFile<RowType extends Row>(context: RewriteContext<RowType>, file: AddFile): AsyncGenerator<RewriteEvent, void, unknown> {
+async function* rewriteFile<RowType extends object>(context: RewriteContext<RowType>, file: AddFile): AsyncGenerator<RewriteEvent, void, unknown> {
   const match = context.bound ? context.bound.forFile(file, new Set(context.metadata.partitionColumns), context.mapping) : true;
   if (match === false) {return;}
   yield { type: 'begin', file };
@@ -202,7 +202,7 @@ protected _checkRewrite() {
   }
 
 /** @internal */
-protected async _collectRewrites<FilterRow extends Row = Row>(
+protected async _collectRewrites<FilterRow extends object = Row>(
     transform: (row: Row) => Row | null | undefined, where?: RowFilter<FilterRow>,
     files: Iterable<AddFile, void, unknown> = this._state.active.values(),
     expressions?: WriteExpressions,
@@ -291,6 +291,7 @@ protected async _write(
     }
     const actions = await commitPlan(this._storage, {
       operation, parameters, version, maxRowsPerFile: options.maxRowsPerFile,
+      onProgress: options.onProgress,
       ...extra, rows, protocol, metadata, schema, actions: metadataActions, inCommitTimestamp,
       rowIdHighWaterMark: rowIdHighWaterMark(base),
       rowTrackingDomainMetadataPresent: base.domainMetadata.has('delta.rowTracking'),

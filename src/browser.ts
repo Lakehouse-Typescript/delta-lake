@@ -20,10 +20,10 @@ export interface BrowserOpenOptions<Schema extends DeltaSchema = DeltaSchema> ex
   readonly schema?: Schema;
 }
 
-export type BrowserRowPredicate<RowType extends Row = Row> = RowPredicate<RowType>;
+export type BrowserRowPredicate<RowType extends object = Row> = RowPredicate<RowType>;
 
 export interface BrowserReadOptions<
-  RowType extends Row = Row,
+  RowType extends object = Row,
   Columns extends readonly ReadColumnName<RowType>[] = readonly ReadColumnName<RowType>[],
 > extends ReadOptionsBase<RowType, Columns> {}
 
@@ -33,7 +33,7 @@ interface ScanFile {
   readonly filter: RowScanFilter | undefined;
 }
 
-interface BrowserScanContext<RowType extends Row = Row> {
+interface BrowserScanContext<RowType extends object = Row> {
   readonly files: readonly ScanFile[];
   readonly projected: readonly DeltaField[];
   readonly callback: BrowserRowPredicate<RowType> | undefined;
@@ -49,7 +49,7 @@ function project(row: Row, fields: readonly DeltaField[]): Row {
   return result;
 }
 
-function prepareScan<RowType extends Row>(state: SnapshotState, options: BrowserReadOptions<RowType>): BrowserScanContext<RowType> {
+function prepareScan<RowType extends object>(state: SnapshotState, options: BrowserReadOptions<RowType>): BrowserScanContext<RowType> {
   const { schema, metadata, protocol } = state;
   const projected = requireColumns(schema, options.columns);
   const { callback, bound, filteredFields, filter } = prepareRowFilterScan(
@@ -66,7 +66,7 @@ function prepareScan<RowType extends Row>(state: SnapshotState, options: Browser
   return { files, projected, callback, mapping, metadata };
 }
 
-async function* readRows<RowType extends Row>(
+async function* readRows<RowType extends object>(
   storage: DeltaStorage, context: BrowserScanContext<RowType>, options: BrowserReadOptions<RowType>,
 ): AsyncGenerator<RowType, void, unknown> {
   const total = context.files.length;
@@ -96,7 +96,7 @@ async function* readRows<RowType extends Row>(
   }
 }
 
-export class BrowserDeltaTable<RowType extends Row = Row> {
+export class BrowserDeltaTable<RowType extends object = Row> {
   readonly #storage: DeltaStorage;
   readonly #state: SnapshotState;
 
@@ -108,7 +108,7 @@ export class BrowserDeltaTable<RowType extends Row = Row> {
   static open<const Schema extends DeltaSchema>(
     storage: DeltaStorage, options: BrowserOpenOptions<Schema> & { readonly schema: Schema },
   ): Promise<BrowserDeltaTable<DeltaRow<Schema>>>;
-  static open<RowType extends Row = Row>(
+  static open<RowType extends object = Row>(
     storage: DeltaStorage, options?: BrowserOpenOptions & { readonly schema?: undefined },
   ): Promise<BrowserDeltaTable<RowType>>;
   static open(storage: DeltaStorage, options: BrowserOpenOptions): Promise<BrowserDeltaTable>;

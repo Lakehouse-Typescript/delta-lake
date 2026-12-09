@@ -180,6 +180,10 @@ test('normalizes nested and primitive values and validates boundary cases', () =
   assert.equal(normalizeValue(new Date(0), 'timestamp', false), 0n);
   assert.equal(normalizeValue('1970-01-01T00:00:00.123456Z', 'timestamp', false), 123456n);
   assert.equal(normalizeValue('1970-01-01 00:00:00.123456', 'timestamp_ntz', false), 123456n);
+  for (const type of ['timestamp', 'timestamp_ntz']) {
+    assert.equal(normalizeValue(123456n, type, false), 123456n);
+    assert.throws(() => normalizeValue(Date.now(), type, false), { deltaCode: 'INVALID_ARGUMENT' });
+  }
   assert.throws(() => normalizeValue('1970-01-01T00:00:00Z', 'timestamp_ntz', false), /Invalid Delta timestamp/);
   assert.throws(() => normalizeValue(new Date(0), 'timestamp_ntz', false), /Expected a bigint or a safe integer/);
   assert.throws(() => normalizeValue(Number.MAX_SAFE_INTEGER + 1, 'long', false), /safe integer/);

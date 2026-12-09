@@ -8,7 +8,7 @@ import type { ParquetWriteOptions } from './parquet-write-options.js';
 import { hasValidNullCount } from './parquet-statistics.js';
 import type { AddFile } from './protocol.js';
 import type { DeltaField } from './schema.js';
-import { dataLocation } from './storage.js';
+import { dataLocation, readStorage } from './storage.js';
 import type { DeltaStorage } from './storage.js';
 
 const parquetMagic = 0x31524150;
@@ -327,7 +327,7 @@ export async function copyRowGroups(
   let rowCount = 0n;
   let first: FileMetaData | undefined;
   let inputOffset = 0;
-  for await (const inputs of mapInBatches(keys, 16, (key) => storage.read(key))) {
+  for await (const inputs of mapInBatches(keys, 16, (key) => readStorage(storage, key))) {
     for (const [index, bytes] of inputs.entries()) {
       if (bytes.length !== Number(requireDefined(files[inputOffset + index]).size)
         || new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true) !== parquetMagic) {return;}

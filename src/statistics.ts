@@ -88,15 +88,32 @@ function timestampBound(value: unknown, type: 'timestamp' | 'timestamp_ntz'): bi
 
 function typedBound(value: unknown, type: DeltaType): string | number | bigint | boolean | undefined {
   if (typeof type !== 'string') {return;}
-  if (type === 'string') {return typeof value === 'string' ? value : undefined;}
-  if (type === 'boolean') {return typeof value === 'boolean' ? value : undefined;}
-  if (type === 'float' || type === 'double') {return floatingBound(value, type);}
-  if (type === 'date') {return dateBound(value);}
-  if (type === 'timestamp' || type === 'timestamp_ntz') {return timestampBound(value, type);}
-  if (type === 'long' || type === 'integer' || type === 'short' || type === 'byte') {
-    return integerBound(value, type);
+  switch (type) {
+    case 'string': return typeof value === 'string' ? value : undefined;
+    case 'boolean': return typeof value === 'boolean' ? value : undefined;
+    case 'float':
+    case 'double': return floatingBound(value, type);
+    case 'date': return dateBound(value);
+    case 'timestamp':
+    case 'timestamp_ntz': return timestampBound(value, type);
+    case 'long':
+    case 'integer':
+    case 'short':
+    case 'byte': return integerBound(value, type);
+    default: return decimalBound(value, type);
   }
-  return decimalBound(value, type);
+}
+
+function hasFloatBounds(field: DeltaField): boolean {
+  if (field.type !== 'double') {return false;}
+  const changes = field.metadata?.['delta.typeChanges'];
+  return Array.isArray(changes)
+    && changes.some((change: unknown) => isRecord(change) && change.fromType === 'float' && change.toType === 'double');
+}
+
+function widenedFloatBound(value: number, outward: typeof Math.min): number {
+  const rounded = Math.fround(value);
+  return Number.isFinite(rounded) ? outward(value, rounded) : value;
 }
 
 export function columnStatistics(file: AddFile, field: DeltaField, mode: ColumnMappingMode): ColumnStatistics | undefined {
@@ -113,6 +130,11 @@ export function columnStatistics(file: AddFile, field: DeltaField, mode: ColumnM
   const { type } = field;
   minimum = typedBound(own(own(stats, 'minValues'), name), type);
   maximum = typedBound(own(own(stats, 'maxValues'), name), type);
+  if (hasFloatBounds(field)) {
+    // Files may contain stats written for either physical type.
+    if (typeof minimum === 'number') {minimum = widenedFloatBound(minimum, Math.min);}
+    if (typeof maximum === 'number') {maximum = widenedFloatBound(maximum, Math.max);}
+  }
   if ((type === 'timestamp' || type === 'timestamp_ntz') && typeof maximum === 'bigint') {
     maximum = maximum > maxLong - 999n ? maxLong : maximum + 999n;
   }

@@ -1,4 +1,4 @@
-export type ProgressOperation = 'read' | 'optimize' | 'vacuum';
+export type ProgressOperation = 'read' | 'write' | 'optimize' | 'vacuum';
 
 export interface ProgressUpdate {
   readonly operation: ProgressOperation;

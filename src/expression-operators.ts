@@ -139,6 +139,9 @@ export function coerceValue(value: SqlValue, type: string): SqlValue {
     else {value = Number(value);}
   }
   if (approximate.has(type) && typeof value === 'bigint') {value = asFloat(value);}
+  if ((type === 'timestamp' || type === 'timestamp_ntz') && typeof value === 'number' && Number.isSafeInteger(value)) {
+    value = BigInt(value);
+  }
   return sqlValue(normalizeValue(value, type, false));
 }
 

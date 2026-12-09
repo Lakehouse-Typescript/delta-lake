@@ -93,7 +93,7 @@ function restoreClusteringColumns(
 }
 
 async function restoredFileAction(
-  storage: DeltaStorage, active: ReadonlyMap<string, AddFile>, key: string, file: AddFile,
+  storage: DeltaStorage, active: SnapshotState['active'], key: string, file: AddFile,
   schema: DeltaSchema, metadata: Metadata, protocol: Protocol, clusteringColumns: readonly ClusteringColumn[] | undefined,
 ): Promise<Action | undefined> {
   await ensureDataExists(storage, file.path);
@@ -110,7 +110,7 @@ async function restoredFileAction(
 }
 
 async function restoredFileActions(
-  storage: DeltaStorage, previous: SnapshotState, active: ReadonlyMap<string, AddFile>, schema: DeltaSchema,
+  storage: DeltaStorage, previous: SnapshotState, active: SnapshotState['active'], schema: DeltaSchema,
   metadata: Metadata, protocol: Protocol, clusteringColumns: readonly ClusteringColumn[] | undefined,
 ): Promise<Action[]> {
   const files = [...previous.active];
@@ -136,7 +136,7 @@ async function* cdcChanges(
   }
 }
 export abstract class DeltaTableMaintenance<
-  Self extends DeltaTableMaintenance<Self, RowType, WriteRow>, RowType extends Row = Row, WriteRow extends Row = RowType,
+  Self extends DeltaTableMaintenance<Self, RowType, WriteRow>, RowType extends object = Row, WriteRow extends object = RowType,
 > extends DeltaTableSchema<Self, RowType, WriteRow> {
 /** @internal */
 protected async _restore(version: number | bigint): Promise<Self> {

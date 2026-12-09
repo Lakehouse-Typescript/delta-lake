@@ -86,3 +86,23 @@ test('opens browser snapshots and reads projected, filtered, and partitioned row
   await assert.rejects(browser.read({ signal: controller.signal }), /browser scan stopped/);
   assert.equal(await openTable(storage).then((value) => value instanceof BrowserDeltaTable), true);
 });
+
+
+test('evaluates SQL on unprojected columns before returning the requested columns', async (t) => {
+  const storage = await storageFor(t);
+  const table = await createTable(storage, s.struct({ id: s.integer(), value: s.integer(), name: s.string() }), {
+    rows: [
+      { id: 1, value: 4, name: 'long' },
+      { id: 2, value: 6, name: 'no' },
+      { id: 3, value: 7, name: 'first' },
+      { id: 4, value: 8, name: 'second' },
+    ],
+  });
+  const browser = await openTable(storage);
+  const options = { columns: ['id'], where: 'value > 5 AND length(name) > 3' };
+  for (const reader of [table, browser]) {
+    assert.deepEqual(await reader.read(options), [{ id: 3 }, { id: 4 }]);
+    assert.deepEqual(await Array.fromAsync(reader.scan(options)), [{ id: 3 }, { id: 4 }]);
+  }
+  assert.deepEqual(await table.readColumnar(options), { rowCount: 2, columns: { id: [3, 4] } });
+});

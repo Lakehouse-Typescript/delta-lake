@@ -10,7 +10,7 @@ import type { SnapshotState } from './log.js';
 import { materializePartitionColumnsFeatureProperty } from './properties.js';
 import { json, protocolWithFeatures, readSchema } from './protocol.js';
 import type { Metadata, Protocol } from './protocol.js';
-import { containsType, isRecord, validateSchema } from './schema.js';
+import { containsType, isRecord, requireRow, validateSchema } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 import { checkChangeColumns, assignMapping, captureColumnarInput, commitPlan } from './writer.js';
@@ -27,7 +27,7 @@ interface CreateConfiguration {
   readonly clusteringColumns?: ClusteringColumn[];
 }
 
-function addConstraintConfiguration(options: CreateOptions, values: Record<string, string>): void {
+function addConstraintConfiguration(options: CreateOptions<object>, values: Record<string, string>): void {
   if (options.constraints === undefined) {return;}
   if (!isRecord(options.constraints)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected named Delta CHECK constraints');}
   for (const [name, expression] of Object.entries(options.constraints)) {
@@ -38,7 +38,7 @@ function addConstraintConfiguration(options: CreateOptions, values: Record<strin
 }
 
 function configureCreate(
-  storage: DeltaStorage, initialSchema: DeltaSchema, options: CreateOptions,
+  storage: DeltaStorage, initialSchema: DeltaSchema, options: CreateOptions<object>,
 ): CreateConfiguration {
   const mapping = options.columnMapping ?? 'none';
   if (!['none', 'name', 'id'].includes(mapping)) {throw new DeltaError('INVALID_ARGUMENT', 'Unknown Delta column mapping mode');}
@@ -73,7 +73,7 @@ function configureCreate(
 }
 
 function createProtocol(
-  schema: DeltaSchema, mapping: CreateConfiguration['mapping'], options: CreateOptions,
+  schema: DeltaSchema, mapping: CreateConfiguration['mapping'], options: CreateOptions<object>,
   configuration: Record<string, string>,
 ): { protocol: Protocol; inCommitTimestamp?: number } {
   const readFeatures: string[] = [];
@@ -109,7 +109,7 @@ function createProtocol(
 }
 
 function createFeatureProtocol(
-  schema: DeltaSchema, options: CreateOptions, readFeatures: readonly string[], generated: boolean,
+  schema: DeltaSchema, options: CreateOptions<object>, readFeatures: readonly string[], generated: boolean,
   defaults: boolean, identities: boolean, constraints: boolean,
 ): Protocol {
   const writerFeatures = [
@@ -133,7 +133,7 @@ function createFeatureProtocol(
   };
 }
 
-function createLegacyProtocol(options: CreateOptions, generated: boolean, constraints: boolean): Protocol {
+function createLegacyProtocol(options: CreateOptions<object>, generated: boolean, constraints: boolean): Protocol {
   let minWriterVersion = 2;
   if (options.changeDataFeed || generated) {minWriterVersion = 4;}
   else if (constraints) {minWriterVersion = 3;}
@@ -141,7 +141,7 @@ function createLegacyProtocol(options: CreateOptions, generated: boolean, constr
 }
 
 function createMetadata(
-  schema: DeltaSchema, options: CreateOptions, configuration: Record<string, string>,
+  schema: DeltaSchema, options: CreateOptions<object>, configuration: Record<string, string>,
 ): Metadata {
   if (options.inCommitTimestamps) {
     configuration['delta.enableInCommitTimestamps'] = 'true';
@@ -158,7 +158,7 @@ function createMetadata(
   };
 }
 
-export async function createTable<RowType extends Row = Row>(
+export async function createTable<RowType extends object = Row>(
   location: TableLocation, initialSchema: DeltaSchema, options: CreateOptions<RowType>,
 ): Promise<{ storage: DeltaStorage; state: SnapshotState }> {
   validateSchema(initialSchema);
@@ -173,7 +173,7 @@ export async function createTable<RowType extends Row = Row>(
   readSchema(protocol, metadata);
   if (options.rowTracking) {rowTrackingFields(protocol, metadata, schema);}
   const actions = await commitPlan(storage, {
-    operation: 'CREATE TABLE', version: 0n, protocol, metadata, schema, rows: options.rows ?? [],
+    operation: 'CREATE TABLE', version: 0n, protocol, metadata, schema, rows: (options.rows ?? []).map(requireRow),
     columnar, inCommitTimestamp,
     actions: [
       { protocol }, { metaData: metadata },

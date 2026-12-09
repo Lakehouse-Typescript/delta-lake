@@ -1,3 +1,4 @@
+import type { SnapshotState } from './log.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { clusteringDomain, clusteringProvider, compareRowsByClusteringColumns, parseClusteringColumns } from './clustering.js';
 import { compactionBins, fastCompactionBatch } from './compaction.js';
@@ -11,7 +12,7 @@ import { bindPartitionKey } from './partition.js';
 import { bindPredicate } from './predicate.js';
 import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, columnMappingMaxId, type Action, type AddFile, type Metadata, type Protocol } from './protocol.js';
-import { checkRow, minLong, normalizeField, normalizeRow, own, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { checkRow, minLong, normalizeField, normalizeRow, own, requireRow, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarAppend, type CompactionBatch, type RewriteEvent } from './writer.js';
@@ -24,7 +25,7 @@ import { throwIfAborted } from './progress.js';
 type MergeEvolution = ReturnType<typeof planSourceSchema>;
 type MergeSchemaChange = { schema: DeltaSchema; protocol: Protocol; metadata: Metadata; actions: Action[] };
 
-type WriteInput<Options, Field extends string, Fallback extends Row> =
+type WriteInput<Options, Field extends string, Fallback extends object> =
   [Options] extends [Readonly<Record<Field, infer Schema extends DeltaSchema>>] ? DeltaWriteRow<Schema> : Fallback;
 type WriteResult<Options, Field extends string, Unchanged> = Field extends keyof Options
   ? [Options[Field]] extends [undefined] ? Unchanged : DeltaTable : Unchanged;
@@ -48,7 +49,7 @@ interface MergeSetup {
   readonly files: Iterable<AddFile, void, unknown>;
 }
 
-function validateMergePolicy<RowType extends Row>(options: MergeOptions<RowType>): { matched: MergeSetup['matched']; unmatched: MergeSetup['unmatched'] } {
+function validateMergePolicy<RowType extends object>(options: MergeOptions<RowType>): { matched: MergeSetup['matched']; unmatched: MergeSetup['unmatched'] } {
   if (!options.keys.length) {throw new DeltaError('INVALID_OPERATION', 'Delta merge requires at least one key column');}
   const matched = options.whenMatched ?? 'update';
   const unmatched = options.whenNotMatched ?? 'insert';
@@ -119,7 +120,7 @@ function collectMergeSourceRows(
 
 function mergeSourceFiles(
   sourceByKey: ReadonlyMap<unknown, Row>, keys: readonly string[], schema: DeltaSchema,
-  active: ReadonlyMap<string, AddFile>, metadata: Metadata, protocol: Protocol,
+  active: SnapshotState['active'], metadata: Metadata, protocol: Protocol,
 ): Iterable<AddFile, void, unknown> {
   if (!sourceByKey.size) {return [];}
   if (keys.length !== 1 || sourceByKey.size > 4096) {return active.values();}
@@ -160,16 +161,16 @@ function normalizeMergeChanges(changes: Row[], setup: MergeSetup): void {
   }
 }
 export abstract class DeltaTableWrite<
-  Self extends DeltaTableWrite<Self, RowType, WriteRow>, RowType extends Row = Row, WriteRow extends Row = RowType,
+  Self extends DeltaTableWrite<Self, RowType, WriteRow>, RowType extends object = Row, WriteRow extends object = RowType,
 > extends DeltaTableRead<Self, RowType> {
-  append<const Options extends AppendOptions = { readonly sourceSchema?: never }>(
+  append<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
     rows: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[], options?: Options,
   ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
-  async append(rows: readonly Row[], options: AppendOptions = {}): Promise<object> {
-    return this._append(rows, options);
+  async append(rows: readonly object[], options: AppendOptions = {}): Promise<object> {
+    return this._append(Array.from(rows, requireRow), options);
   }
 
-  appendColumnar<const Options extends AppendOptions = { readonly sourceSchema?: never }>(
+  appendColumnar<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
     input: ColumnarAppend<WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>>, options?: Options,
   ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
   async appendColumnar(input: ColumnarAppend, options: AppendOptions = {}): Promise<object> {
@@ -218,7 +219,9 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
     }
   }
 
-  overwrite<const Options extends OverwriteOptions<RowType> = { readonly schema?: never }>(
+  overwrite<const Options extends OverwriteOptions<RowType> = Exclude<
+    OverwriteOptions<RowType>, ReplaceSchemaOptions
+  >>(
     rows: readonly WriteInput<NoInfer<Options>, 'schema', WriteRow>[], options?: Options,
   ): Promise<OverwriteResult<Options, Self>>;
   async overwrite(rows: readonly Row[], options: OverwriteOptions<RowType> = {}): Promise<object> {
@@ -259,13 +262,15 @@ protected async _overwrite(rows: readonly Row[], options: OverwriteOptions<RowTy
     const cdf = this._changeData();
     const materialized = cdf && expressions ? Array.from(rows, expressions.insert) : rows;
     const changes = cdf ? [
-      ...(await this.read()).map((row) => changed(row, 'delete')),
+      ...(await this.read()).map((row) => changed(requireRow(row), 'delete')),
       ...materialized.map((row) => changed(expressions ? row : normalizeRow(row, this._state.schema), 'insert')),
     ] : undefined;
     return this._rewrite('WRITE', materialized, { mode: 'Overwrite' }, options, changes, expressions);
   }
 
-  overwriteColumnar<const Options extends OverwriteOptions<RowType> = { readonly schema?: never }>(
+  overwriteColumnar<const Options extends OverwriteOptions<RowType> = Exclude<
+    OverwriteOptions<RowType>, ReplaceSchemaOptions
+  >>(
     input: ColumnarAppend<WriteInput<NoInfer<Options>, 'schema', WriteRow>>, options?: Options,
   ): Promise<OverwriteResult<Options, Self>>;
   async overwriteColumnar(input: ColumnarAppend, options: OverwriteOptions<RowType> = {}): Promise<object> {
@@ -379,7 +384,7 @@ protected _prepareMerge(source: readonly Row[], options: MergeOptions<RowType>):
     const evolution = options.sourceSchema === undefined ? undefined : planSourceSchema(schema, options.sourceSchema, protocol, metadata);
     const nextSchema = evolution?.schema ?? schema;
     const extra = evolution && nextSchema !== schema ? this._schemaChange(nextSchema, evolution.configuration) : undefined;
-    const expressions = checkWriter(extra?.protocol ?? protocol, extra?.metadata ?? metadata, nextSchema, false);
+    const expressions = checkWriter(extra?.protocol ?? protocol, extra?.metadata ?? metadata, nextSchema, matched !== 'keep');
     validateEvolutionKeys(evolution, options.keys);
     const normalize = sourceNormalizer(schema, evolution, expressions);
     const normalizeOutput = expressions?.insert ?? rowNormalizer(nextSchema);
@@ -519,11 +524,9 @@ protected async *_compactionBatches(
           if (rows.length + batch.length > maxRows) {throw new DeltaError('INVALID_OPERATION', 'Compaction input exceeds the planned row limit');}
           for (const row of batch) {rows.push(row);}
         }
-        filesProcessed++;
-        options.onProgress?.({ operation: 'optimize', phase: 'writing', filesProcessed, filesTotal });
+        filesProcessed++; options.onProgress?.({ operation: 'optimize', phase: 'writing', filesProcessed, filesTotal });
       }
-      if (clusteringColumns.length) {rows.sort((left, right) => compareRowsByClusteringColumns(left, right, clusteringColumns));}
-      if (rows.length) {yield { rows };}
+      if (clusteringColumns.length) {rows.sort((left, right) => compareRowsByClusteringColumns(left, right, clusteringColumns));} if (rows.length) {yield { rows };}
     }
   }
 }

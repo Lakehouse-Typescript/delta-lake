@@ -5,10 +5,11 @@ import type { StagedFile } from './fs-storage.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { encodeCommit } from './log.js';
 import { writeDataRows } from './parquet.js';
-import { json } from './protocol.js';
+import { assertAllowsRemoval, json } from './protocol.js';
 import type { Action, AddFile, ChangeFile } from './protocol.js';
 import { maxLong, rowNormalizer, setRowValue } from './schema.js';
 import type { DeltaField, Row } from './schema.js';
+import { readStorage } from './storage.js';
 import type { DeltaStorage } from './storage.js';
 import { changeField } from './writer-schema.js';
 import { getRowTrackingValues, preserveRowTracking } from './writer-row-tracking.js';
@@ -29,6 +30,7 @@ const maxGroupedBytes = 8 * 1024 * 1024;
 interface PreparedUpload {
   readonly path: string;
   readonly bytes: Uint8Array;
+  readonly rowCount: number;
   readonly action: Action;
 }
 
@@ -48,6 +50,8 @@ class CommitPlanWriter {
   private actions: Action[];
   private stagedCommit: StagedFile | undefined;
   private rewriteMutation = false;
+  private filesProcessed = 0;
+  private rowsProcessed = 0;
 
   constructor(private readonly storage: DeltaStorage, private readonly plan: Plan) {
     const create = storage.create?.bind(storage);
@@ -220,12 +224,12 @@ class CommitPlanWriter {
     }
     const { bytes, bounds } = await file.encode();
     const changeFile: ChangeFile = { path, partitionValues: file.values, size: bytes.length, dataChange: false };
-    if (change) {return { path, bytes, action: { cdc: changeFile } };}
+    if (change) {return { path, bytes, rowCount: file.rowCount, action: { cdc: changeFile } };}
     const stats = fileStatistics(
       file.rowCount, bounds, file.clusteringStatistics,
       this.settings.indexedNames, this.settings.statisticsColumnList,
     );
-    return { path, bytes, action: { add: {
+    return { path, bytes, rowCount: file.rowCount, action: { add: {
       ...changeFile, modificationTime: this.now, dataChange: this.settings.dataChange, stats: json(stats),
       ...(this.plan.clusteringProvider ? { clusteringProvider: this.plan.clusteringProvider } : {}),
       ...rowTracking,
@@ -238,6 +242,19 @@ class CommitPlanWriter {
       : this.create(upload.path, upload.bytes));
     if (!published) {throw new DeltaError('FILE_ALREADY_EXISTS', 'Delta data file path collision');}
     this.created.push(upload.path);
+    this.reportProgress(upload);
+  }
+
+  private reportProgress(upload: PreparedUpload): void {
+    if (!this.plan.onProgress || this.plan.operation === 'OPTIMIZE') {return;}
+    this.filesProcessed++;
+    this.rowsProcessed += upload.rowCount;
+    this.plan.onProgress({
+      operation: 'write',
+      phase: 'writing',
+      filesProcessed: this.filesProcessed,
+      rowsProcessed: this.rowsProcessed,
+    });
   }
 
   private async publishFile(key: string, contents: Uint8Array, publish: () => Promise<boolean>): Promise<boolean> {
@@ -259,7 +276,7 @@ class CommitPlanWriter {
     try {
       const info = await this.storage.stat?.(key);
       if (info && info.size !== contents.byteLength) {return false;}
-      return sameBytes(await this.storage.read(key), contents);
+      return sameBytes(await readStorage(this.storage, key), contents);
     } catch (error) {
       if (isMissingFile(error)) {return false;}
       throw error;
@@ -292,6 +309,7 @@ class CommitPlanWriter {
           throw new DeltaError('FILE_ALREADY_EXISTS', 'Delta data file path collision');
         }
         this.created.push(upload.path);
+        this.reportProgress(upload);
       })
       : uploads.map((upload) => this.write(upload));
     const [logResults, results] = await Promise.all([
@@ -461,6 +479,7 @@ class CommitPlanWriter {
           throw new DeltaError('INTERNAL_ERROR', 'Delta rewrite batch boundaries do not match');
         }
         if (event.touched) {
+          if (this.settings.dataChange) {assertAllowsRemoval(this.plan.metadata);}
           this.actions.push(...removeActions(
             [event.file], this.settings.dataChange, this.now,
             this.settings.rowTrackingSupported, this.settings.rowTrackingSuspended,

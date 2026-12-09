@@ -289,30 +289,29 @@ function dateString(value: unknown): string {
 
 function epochMicros(value: unknown, zoned: boolean): bigint {
   if (value instanceof Date && zoned) {return long(BigInt(value.getTime()) * 1000n);}
-  if (typeof value === 'string') {
-    const match = /^([+-]?\d{4,7})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$/.exec(value);
-    if (!match || !zoned && match[8]) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta timestamp');}
-    const days = dateToEpochDays(`${match[1]}-${match[2]}-${match[3]}`);
-    const hour = Number(match[4]);
-    const minute = Number(match[5]);
-    const second = Number(match[6]);
-    if (hour > 23 || minute > 59 || second > 59) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta timestamp');}
-    let micros = BigInt(days) * microsPerDay + BigInt(hour) * microsPerHour
-      + BigInt(minute) * microsPerMinute + BigInt(second) * microsPerSecond
-      + BigInt((match[7] ?? '').slice(0, 6).padEnd(6, '0'));
-    const zone = match[8];
-    if (zone && zone !== 'Z') {
-      const zoneHour = Number(zone.slice(1, 3));
-      const zoneMinute = Number(zone.slice(4, 6));
-      if (zoneHour > 18 || zoneMinute > 59 || zoneHour === 18 && zoneMinute !== 0) {
-        throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta timestamp');
-      }
-      const offset = BigInt(zoneHour * 60 + zoneMinute) * microsPerMinute;
-      micros += zone[0] === '+' ? -offset : offset;
+  if (typeof value === 'number') {throw new DeltaError('INVALID_ARGUMENT', 'Use a timestamp string, bigint microseconds, or a Date for zoned timestamps');}
+  if (typeof value !== 'string') {return long(value);}
+  const match = /^([+-]?\d{4,7})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$/.exec(value);
+  if (!match || !zoned && match[8]) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta timestamp');}
+  const days = dateToEpochDays(`${match[1]}-${match[2]}-${match[3]}`);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (hour > 23 || minute > 59 || second > 59) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta timestamp');}
+  let micros = BigInt(days) * microsPerDay + BigInt(hour) * microsPerHour
+    + BigInt(minute) * microsPerMinute + BigInt(second) * microsPerSecond
+    + BigInt((match[7] ?? '').slice(0, 6).padEnd(6, '0'));
+  const zone = match[8];
+  if (zone && zone !== 'Z') {
+    const zoneHour = Number(zone.slice(1, 3));
+    const zoneMinute = Number(zone.slice(4, 6));
+    if (zoneHour > 18 || zoneMinute > 59 || zoneHour === 18 && zoneMinute !== 0) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta timestamp');
     }
-    return long(micros);
+    const offset = BigInt(zoneHour * 60 + zoneMinute) * microsPerMinute;
+    micros += zone[0] === '+' ? -offset : offset;
   }
-  return long(value);
+  return long(micros);
 }
 
 function timestampString(micros: bigint, zoned: boolean): string {
@@ -476,9 +475,13 @@ export function normalizeRow(value: unknown, schema: DeltaSchema): Row {
   return rowNormalizer(schema)(value);
 }
 
-export function checkRow(value: unknown, names: ReadonlySet<string>): asserts value is Row {
+export function requireRow(value: unknown): Row {
   if (!isRecord(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');}
-  for (const key of Object.keys(value)) {if (!names.has(key)) {throw new DeltaError('INVALID_ARGUMENT', `Unknown Delta column: ${key}`);}}
+  return value;
+}
+
+export function checkRow(value: unknown, names: ReadonlySet<string>): asserts value is Row {
+  for (const key of Object.keys(requireRow(value))) {if (!names.has(key)) {throw new DeltaError('INVALID_ARGUMENT', `Unknown Delta column: ${key}`);}}
 }
 
 export function isNumberOrBigint(value: unknown): value is number | bigint {

@@ -339,6 +339,12 @@ export function deletionVectorsEnabled(protocol: Protocol, metadata: Metadata): 
     && booleanProperty(metadata, 'delta.enableDeletionVectors');
 }
 
+export function assertAllowsRemoval(metadata: Metadata): void {
+  if (booleanProperty(metadata, 'delta.appendOnly')) {
+    throw new DeltaError('INVALID_METADATA', 'Delta table is append-only');
+  }
+}
+
 export function checkWriter(protocol: Protocol, metadata: Metadata, schema: DeltaSchema, removesFiles: boolean): WriteExpressions | undefined {
   checkReader(protocol);
   if (protocol.minWriterVersion > 7) {throw new UnsupportedDeltaFeatureError(`Unsupported Delta writer version ${protocol.minWriterVersion}`);}
@@ -346,7 +352,7 @@ export function checkWriter(protocol: Protocol, metadata: Metadata, schema: Delt
     throw new DeltaError('UNSUPPORTED_FEATURE', 'Writer version 7 requires a Delta writer feature list');
   }
   checkWriterFeatures(protocol, metadata, schema);
-  if (removesFiles && booleanProperty(metadata, 'delta.appendOnly')) {throw new DeltaError('INVALID_METADATA', 'Delta table is append-only');}
+  if (removesFiles) {assertAllowsRemoval(metadata);}
   if (schema.fields.length === 0) {throw new DeltaError('INVALID_METADATA', 'Cannot write rows to an empty Delta schema');}
   try {
     return bindWriteExpressions(protocol, metadata, schema);

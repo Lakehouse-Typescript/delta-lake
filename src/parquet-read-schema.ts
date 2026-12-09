@@ -214,7 +214,10 @@ function readTimestamp(type: 'timestamp' | 'timestamp_ntz', node: SchemaTree | u
   else if (converted === 'TIMESTAMP_MILLIS') {unit = 'MILLIS';}
   else if (converted === 'TIMESTAMP_MICROS') {unit = 'MICROS';}
   return (value: unknown) => {
-    if (unit === undefined) {return normalizeValue(value, type, false);}
+    if (unit === undefined) {
+      const stored = typeof value === 'number' ? timestampInteger(value) : value;
+      return normalizeValue(stored, type, false);
+    }
     const integer = timestampInteger(value);
     if (unit === 'MILLIS') {return timestampParsers.timestampFromMilliseconds(integer);}
     if (unit === 'NANOS') {return timestampParsers.timestampFromNanoseconds(integer);}
