@@ -101,9 +101,15 @@ selected columns from the supplied snapshot in batches. Use
 `deltaSource(await table.atVersion(version))` to query an earlier snapshot.
 Keep writes in the Delta table API.
 
-Use `latest()` to refresh an open handle to the newest table version, and
-`atVersion(version)` or `atTimestamp(timestamp)` to open an earlier snapshot.
-These calls return generic rows by default. Pass `{ schema }` to validate the
+`latest()` returns a new handle for the newest table version. Use that handle
+after writes made through another handle:
+
+```ts
+const latestTable = await table.latest();
+```
+
+Use `atVersion(version)` or `atTimestamp(timestamp)` to open an earlier
+snapshot. These calls return generic rows by default. Pass `{ schema }` to validate the
 selected snapshot and infer its row type. `restore(version, { schema })` uses
 the same option to type the restored snapshot. Use `history({ limit: 20 })` to
 inspect recent commits. The same schema option works when opening an existing table:
