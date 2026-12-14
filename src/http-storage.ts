@@ -37,6 +37,7 @@ function joinedUrl(root: URL, key: string): URL {
 
 function storageError(response: Response, url: URL): DeltaError {
   const error = new DeltaError('IO_FAILURE', `HTTP storage request failed (${response.status} ${response.statusText}): ${redactedUrl(url)}`);
+  Object.assign(error, { statusCode: response.status });
   if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
   return error;
 }

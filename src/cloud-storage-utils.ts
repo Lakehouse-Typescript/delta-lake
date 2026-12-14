@@ -224,6 +224,7 @@ export async function statExternalHttp(uri: string): Promise<{ readonly size: nu
   await discardBody(response);
   if (!response.ok) {
     const error = new DeltaError('IO_FAILURE', `External HTTP stat failed (${response.status}): ${redactedUrl(url)}`);
+    Object.assign(error, { statusCode: response.status });
     if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
     throw error;
   }
@@ -257,6 +258,7 @@ export async function readExternalHttp(
     await discardBody(response);
     if (range && response.status === 416) {return new Uint8Array();}
     const error = new DeltaError('IO_FAILURE', `External HTTP read failed (${response.status}): ${redactedUrl(url)}`);
+    Object.assign(error, { statusCode: response.status });
     if (response.status === 404) {Object.assign(error, { code: 'ENOENT' });}
     throw error;
   }

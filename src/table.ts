@@ -124,6 +124,7 @@ export type OverwriteOptions<RowType extends object = Row> = WriteOptions & (
 export interface AppendOptions extends WriteOptions {
   readonly sourceSchema?: DeltaSchema;
   readonly transaction?: { readonly appId: string; readonly version: number | bigint };
+  /** Retries after a commit conflict; defaults to eight with bounded jittered backoff. */
   readonly retries?: number;
 }
 

@@ -239,6 +239,11 @@ const merged = await updated.merge(
 );
 ```
 
+Concurrent append writers refresh to the latest table snapshot and retry commit
+conflicts up to eight times by default. A short capped backoff spreads retries
+across writers. Set the `retries` option on `append()` to choose a different
+retry count.
+
 `append()` and `merge()` can add nullable columns in the same commit. Pass the
 incoming schema with the `sourceSchema` option. Use `renameColumn()`,
 `dropColumn()`, and `widenColumn()` to evolve an existing schema. TypeScript

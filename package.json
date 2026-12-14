@@ -93,7 +93,7 @@
     "@types/node": "24.19.4",
     "buffer": "^6.0.3",
     "immutable": "5.2.1",
-    "parquet-typescript": "0.2.0"
+    "parquet-typescript": ">=0.2.0"
   },
   "peerDependencies": {
     "@aws-sdk/client-s3": "^3.1183.0",
@@ -120,7 +120,7 @@
     "@azure/core-auth": "1.11.0",
     "@azure/storage-blob": "12.34.0",
     "@google-cloud/storage": "9.0.0",
-    "iceberg-sql": "0.5.0",
+    "iceberg-sql": ">=0.5.0",
     "oxlint": "1.95.0",
     "typedoc": "0.28.20",
     "typescript": "6.0.3"

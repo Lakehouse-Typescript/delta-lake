@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { SnapshotState } from './log.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { clusteringDomain, clusteringProvider, compareRowsByClusteringColumns, parseClusteringColumns } from './clustering.js';
@@ -24,6 +25,23 @@ import { throwIfAborted } from './progress.js';
 
 type MergeEvolution = ReturnType<typeof planSourceSchema>;
 type MergeSchemaChange = { schema: DeltaSchema; protocol: Protocol; metadata: Metadata; actions: Action[] };
+
+const defaultAppendConflictRetries = 8;
+const appendConflictRetryInitialDelayMs = 10;
+const appendConflictRetryMaxDelayMs = 250;
+
+async function waitForAppendConflictRetry(attempt: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const maximumDelay = Math.min(
+    appendConflictRetryInitialDelayMs * 2 ** attempt,
+    appendConflictRetryMaxDelayMs,
+  );
+  const delayMs = Math.floor(Math.random() * (maximumDelay + 1));
+  if (delayMs > 0) {
+    await delay(delayMs, undefined, signal === undefined ? undefined : { signal });
+  }
+  signal?.throwIfAborted();
+}
 
 type WriteInput<Options, Field extends string, Fallback extends object> =
   [Options] extends [Readonly<Record<Field, infer Schema extends DeltaSchema>>] ? DeltaWriteRow<Schema> : Fallback;
@@ -181,7 +199,7 @@ export abstract class DeltaTableWrite<
 /** @internal */
 protected async _append(rows: readonly Row[], options: AppendOptions, columnar?: ColumnarAppend): Promise<Self> {
     const transaction = transactionId(options.transaction);
-    const retries = options.retries ?? 4;
+    const retries = options.retries ?? defaultAppendConflictRetries;
     if (!Number.isSafeInteger(retries) || retries < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Append retries must be a non-negative integer');}
     let table: Self = this._sameSnapshot();
     for (let attempt = 0; ; attempt++) {
@@ -214,6 +232,7 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
         return await table._write('WRITE', incoming, { mode: 'Append' }, options, { ...extra, transaction });
       } catch (error) {
         if (!(error instanceof DeltaCommitConflictError) || attempt >= retries) {throw error;}
+        await waitForAppendConflictRetry(attempt, options.signal);
         table = await table._refreshForWrite();
       }
     }

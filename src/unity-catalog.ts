@@ -214,7 +214,9 @@ export class UnityCatalogClient {
     const response = await fetchWithSafeRedirects(this.#fetch, url, { ...init, headers }, { crossOrigin: 'reject' });
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
-      throw new DeltaError('IO_FAILURE', `Unity Catalog request failed (${response.status}): ${detail || url}`);
+      const error = new DeltaError('IO_FAILURE', `Unity Catalog request failed (${response.status}): ${detail || url}`);
+      Object.assign(error, { statusCode: response.status });
+      throw error;
     }
     return response.json();
   }

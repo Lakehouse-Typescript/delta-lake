@@ -95,7 +95,19 @@ function isSchemaRecord(value: unknown): value is Row {
 }
 
 export function own(record: unknown, key: string): unknown {
-  return isRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined;
+  return isRowRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function isRowRecord(value: unknown): value is Row {
+  return typeof value === 'object'
+    && value !== null
+    && !Array.isArray(value)
+    && !(value instanceof Date)
+    && !(value instanceof Map)
+    && !(value instanceof Set)
+    && !(value instanceof RegExp)
+    && !(value instanceof ArrayBuffer)
+    && !ArrayBuffer.isView(value);
 }
 
 export function decimalType(type: string): { precision: number; scale: number } | undefined {
@@ -414,7 +426,7 @@ function normalizeMapValue(value: unknown, type: Extract<DeltaType, { type: 'map
     const mapped: [unknown, unknown][] = [];
     value.forEach((entry: unknown, key: unknown) => {mapped.push([key, entry]);});
     entries = mapped;
-  } else if (type.keyType === 'string' && isRecord(value)) {entries = Object.entries(value);}
+  } else if (type.keyType === 'string' && isRowRecord(value)) {entries = Object.entries(value);}
   else if (Array.isArray(value)) {entries = Array.from<unknown>(value);}
   if (!entries) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta map or an array of key-value pairs');}
   return new Map(Array.from(entries, (entry: unknown) => {
@@ -476,7 +488,7 @@ export function normalizeRow(value: unknown, schema: DeltaSchema): Row {
 }
 
 export function requireRow(value: unknown): Row {
-  if (!isRecord(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');}
+  if (!isRowRecord(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');}
   return value;
 }
 
