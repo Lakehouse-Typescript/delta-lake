@@ -41,6 +41,10 @@ jobs:
         working-directory: delta-lake-ts
       - run: npm run build
         working-directory: delta-lake-ts
+      - name: Lint (warning only)
+        run: npm run lint
+        continue-on-error: true
+        working-directory: delta-lake-ts
       - run: npm run docs:api
         working-directory: delta-lake-ts
       - name: Upload the API reference
