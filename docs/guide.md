@@ -78,7 +78,32 @@ Use `readColumnar()` when downstream code consumes vectors by field:
 ```ts
 const batch = await updatedTable.readColumnar({ columns: ['id', 'label'] });
 console.log(batch.rowCount, batch.columns.id, batch.columns.label);
-await updatedTable.appendColumnar(batch);
+await updatedTable.append(batch);
+```
+
+Use `scanColumnar()` to consume bounded batches with the same projection,
+filter, limit, and cancellation options as `scan()`.
+
+```ts
+for await (const batch of updatedTable.scanColumnar({ columns: ['id'], batchSize: 4096 })) {
+  console.log(batch.rowCount, batch.columns.id);
+}
+```
+
+`appendBatches()` consumes a synchronous or asynchronous stream of columnar
+batches in one commit. Supply a fresh stream when retrying a conflict. An
+optional transaction ID skips batches already committed by the same application.
+
+```ts
+async function* incomingBatches() {
+  yield { rowCount: 2, columns: { id: [3, 4], label: ['east', 'west'] } };
+  yield { rowCount: 1, columns: { id: [5], label: ['north'] } };
+}
+
+const appended = await updatedTable.appendBatches(incomingBatches(), {
+  transaction: { appId: 'daily-import', version: 1 },
+});
+console.log(await appended.operationMetrics());
 ```
 
 ### Query with embedded SQL
@@ -212,6 +237,27 @@ Inspect a local table with
 `npx --package=delta-typescript delta-lake inspect ./table`. Add
 `--vacuum-preview` to include a list of files eligible for vacuum.
 
+### Catalog-managed tables
+
+Use `openCatalogTable()` with a `DeltaCatalog` implementation for tables that
+use catalog-managed commits. The adapter resolves the table by name, supplies
+its storage and latest ratified version, and atomically ratifies commit proposals.
+
+```ts
+import { openCatalogTable, type DeltaCatalog } from 'delta-typescript';
+
+declare const catalog: DeltaCatalog;
+const table = await openCatalogTable(catalog, 'main.analytics.events');
+const updated = await table.append([{ id: 1 }]);
+```
+
+`resolveTable()` returns the coherent latest version and the ratified commits
+still held by the catalog. A commit can contain inline bytes or a staged path.
+`commit()` receives the complete Delta actions and transaction ID. Return
+`conflict` for a definitively rejected proposal and raise an error when the
+outcome is uncertain. The adapter can authorize maintenance through
+`authorizeMaintenance()`. Checkpoints use published versions.
+
 ## Change table data
 
 - `append(rows)` adds rows.
@@ -239,13 +285,46 @@ const merged = await updated.merge(
 );
 ```
 
+For conditional merges, provide a SQL join expression and ordered clauses.
+Conditions and assignments use the `source` and `target` aliases. The first
+matching clause in each group applies. Clauses without a condition come last.
+
+```ts
+import { s } from 'delta-typescript';
+
+const incomingSchema = s.struct({ id: s.integer(), label: s.string(), action: s.string() });
+const result = await merged.merge([{ id: 2, label: 'east', action: 'update' }], {
+  sourceSchema: incomingSchema,
+  on: 'source.id = target.id',
+  whenMatched: [
+    { action: 'delete', condition: "source.action = 'delete'" },
+    { action: 'update', condition: "source.action = 'update'", set: { label: 'source.label' } },
+  ],
+  whenNotMatched: [{ action: 'insert', values: { id: 'source.id', label: 'source.label' } }],
+  whenNotMatchedBySource: [{ action: 'delete', condition: 'target.id < 0' }],
+});
+console.log(await result.operationMetrics());
+```
+
+`whenNotMatched` expressions use the source alias. `whenNotMatchedBySource`
+expressions use the target alias. Set `evolveSchema: true` with `sourceSchema`
+to add incoming columns. Equality joins on same-type top-level columns use a
+source index. Other SQL join expressions evaluate against candidate rows.
+
 Concurrent append writers refresh to the latest table snapshot and retry commit
 conflicts up to eight times by default. A short capped backoff spreads retries
 across writers. Set the `retries` option on `append()` to choose a different
 retry count.
 
-`append()` and `merge()` can add nullable columns in the same commit. Pass the
-incoming schema with the `sourceSchema` option. Use `renameColumn()`,
+For `update()`, `delete()`, `merge()`, and `overwrite()`, set `retries` to
+replan against the latest snapshot. The default is a single attempt. Replanning
+includes concurrent changes and requires the same table definition. Row
+callbacks and schema replacement use a single attempt. Progress
+callbacks can run again on each attempt. For example, an overwrite with retries
+applies to the latest matching rows.
+
+`append()` and key-based `merge()` can add nullable columns in the same commit.
+Pass the incoming schema with the `sourceSchema` option. Use `renameColumn()`,
 `dropColumn()`, and `widenColumn()` to evolve an existing schema. TypeScript
 infers the new row shape after a literal top-level column edit. Dynamic edits,
 source schema evolution, and `restore()` return generic rows. Pass the expected
@@ -261,11 +340,12 @@ for read results. `merge()` checks its key names against the typed table.
 
 ## Write columns and compact files
 
-Columnar writes accept a row count and one array per column. They support
-integer, long, string, and Variant fields.
+Columnar writes accept a row count and one array per column. The same
+`append()` and `overwrite()` methods accept rows or column vectors. The
+`ColumnarBatch` type describes this input.
 
 ```ts
-const columnarTable = await updatedTable.appendColumnar({
+const columnarTable = await updatedTable.append({
   rowCount: 2,
   columns: {
     id: new Int32Array([3, 4]),
@@ -275,7 +355,7 @@ const columnarTable = await updatedTable.appendColumnar({
 ```
 
 Use `createTable()` with the `columnar` option to create a populated table, or
-`overwriteColumnar()` to replace rows in an open table. Use `optimize()` to
+`overwrite()` to replace rows in an open table. Use `optimize()` to
 compact files. With `{ copyRowGroups: true }`, it can reduce file count by
 copying compatible Parquet row groups while retaining their contents.
 
@@ -360,6 +440,10 @@ await identityTable.append([{ event: 'opened' }, { event: 'closed' }]);
 - Read row IDs and commit versions with `read({ includeRowTracking: true })`.
 - For partial row changes, `delete()`, `update()`, and `merge()` can record
   deleted row positions in a deletion vector while keeping the Parquet file.
+  When reading these tables from Python with `deltalake`, select the DataFusion
+  engine with `table.to_pandas(engine="datafusion")`. The PyArrow engine has
+  limitations for tables with deletion vectors. See the
+  [Delta-rs querying guide](https://delta-io.github.io/delta-rs/latest/usage/querying-delta-tables/).
 - Set clustering columns with `clusterBy` in `createTable()` or with
   `setClusteringColumns()`. New files include the required statistics, and
   `optimize()` sorts eligible rows by the selected columns.
@@ -380,8 +464,14 @@ await identityTable.append([{ event: 'opened' }, { event: 'closed' }]);
 - Follow new change data with `changesSince(version)`, which reads commits after
   the given version.
 
-Pass an `AbortSignal` to reads, `optimize()`, and `vacuum()` to cancel work.
-Those operations also accept `onProgress` callbacks for file and row progress.
+Pass an `AbortSignal` to reads, writes, `optimize()`, and `vacuum()` to cancel
+work. Reads and writes also accept `onProgress` callbacks for file and row
+progress. Cancellation is checked before commit publication. Once publication
+starts, the operation reports the commit outcome.
+
+Snapshot reads use available Delta log compaction files to reduce the number of
+individual commits read. History and change data continue to use the original
+commits.
 
 For new Parquet files, `delta.parquet.format.version` selects DataPageV1
 (`1.0.0`) or DataPageV2 (`2.x.x`). `delta.parquet.compression.codec` accepts

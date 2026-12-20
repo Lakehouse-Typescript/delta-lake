@@ -1,6 +1,6 @@
 # Delta Lake operation parity
 
-The parity suite runs 50 Delta Lake operations against this TypeScript
+The parity suite runs 51 Delta Lake operations against this TypeScript
 library, Apache Spark with Delta Lake, and delta-rs. Each case is described
 in [operations.json](./operations.json).
 

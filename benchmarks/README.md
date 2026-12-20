@@ -67,3 +67,44 @@ SPARK_LOCAL_IP=127.0.0.1 .parity-env/bin/python benchmarks/run.py \
 
 For full operation-by-operation checks and cross-reader results, see the
 [parity suite guide](../parity/README.md).
+
+## History and small-file scans
+
+Build the package and run `node benchmarks/history-scan.mjs`. Set `COMMITS`,
+`FILES`, and `RUNS` to change the fixture size and sample count. The report
+includes elapsed time, CPU time, storage calls, filesystem operations, JSON
+decodes, and heap change for history limits and row and columnar scans. Both scan paths are checked
+against the fixture before measurement. The fixture uses local files and buffered
+writes, so results reflect the filesystem used by the temporary directory.
+
+For sampled CPU and heap profiles, run the following after building.
+
+```sh
+profile_dir=$(mktemp -d)
+COMMITS=200 FILES=200 RUNS=1 node --cpu-prof --heap-prof \
+  --cpu-prof-dir "$profile_dir" --heap-prof-dir "$profile_dir" \
+  benchmarks/history-scan.mjs
+```
+
+The profiles cover the whole process, including fixture creation. Heap changes
+are measured between samples and can vary with garbage collection. The heap
+profile provides sampled allocation attribution. `deltaActions` counts JSON
+parses whose top-level key identifies a Delta action. Parquet pages use binary
+decoding and are outside that count.
+
+A local Node 24 comparison with 200 commits, 200 single-row files, and three
+samples per operation produced these median elapsed times. The same benchmark
+was run against the repository baseline and the working tree.
+
+| Operation | Baseline | Working tree |
+| --- | ---: | ---: |
+| History, 1 entry | 7.946 ms | 1.576 ms |
+| History, 20 entries | 7.548 ms | 1.210 ms |
+| Full history | 16.408 ms | 9.312 ms |
+| Row scan | 35.737 ms | 28.516 ms |
+| Columnar scan | 47.446 ms | 47.389 ms |
+
+The limited-history calls reduced filesystem `lstat` operations from 1,607 to
+207 and `stat` operations from 200 to zero. Full history recorded 274 Delta
+action JSON parses in each build. Both scan paths opened 200 data files in this
+fixture. Timings vary with hardware, filesystem, and system load.
