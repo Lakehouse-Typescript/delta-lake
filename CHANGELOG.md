@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-20
+
+### Breaking changes
+
+- Use `append()` and `overwrite()` for row or column batches. These replace
+  `appendColumnar()` and `overwriteColumnar()`.
+- Use `ColumnarBatch` in place of `ColumnarAppend`.
+
+### Table operations
+
+- Add ordered, conditional MERGE clauses with SQL join and assignment expressions.
+- Open catalog-managed tables through a provider-neutral commit adapter.
+- Stream columnar batches through `scanColumnar()` and `appendBatches()`.
+- Read persisted operation metrics with `operationMetrics()`.
+- Validate the requested restore schema before publishing the commit.
 
 ### New adapter
 
@@ -11,6 +25,13 @@
 
 ### Other changes
 
+- Accept rows and column vectors through `append()` and `overwrite()`.
+- Support column vectors for all Delta schema types and change-enabled tables.
+- Replan row mutations with an opt-in `retries` count.
+- Read Delta log compaction files when reconstructing snapshots.
+- Return integral history `readVersion` values as `bigint` consistently.
+- Honor write cancellation during staging and report create progress.
+- Skip files excluded by overwrite predicates using Delta file statistics.
 - Report append and overwrite progress through `onProgress` callbacks.
 - Write zoned timestamps from an ISO string, an exact `bigint`, or a `Date`.
 - Push supported SQL predicates into Delta scans while retaining SQL-side
@@ -19,6 +40,8 @@
   read error as `cause`.
 - Wrap other storage read failures as `IO_FAILURE` and retain the original
   error as `cause`.
+- Use lower-bound-only dependency ranges for runtime, optional, peer, and
+  development dependencies.
 
 ## 0.2.0
 

@@ -1,6 +1,6 @@
 {
   "name": "delta-typescript",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Read and write Delta Lake tables in TypeScript and JavaScript with cloud storage and browser reads.",
@@ -90,16 +90,16 @@
     "docs:api": "node scripts/build-api-docs.mjs"
   },
   "dependencies": {
-    "@types/node": "24.19.4",
-    "buffer": "^6.0.3",
-    "immutable": "5.2.1",
+    "@types/node": ">=24.19.4",
+    "buffer": ">=6.0.3",
+    "immutable": ">=5.2.1",
     "parquet-typescript": ">=0.2.0"
   },
   "peerDependencies": {
-    "@aws-sdk/client-s3": "^3.1183.0",
-    "@azure/core-auth": "^1.11.0",
-    "@azure/storage-blob": "^12.34.0",
-    "@google-cloud/storage": "^9.0.0"
+    "@aws-sdk/client-s3": ">=3.1183.0",
+    "@azure/core-auth": ">=1.11.0",
+    "@azure/storage-blob": ">=12.34.0",
+    "@google-cloud/storage": ">=9.0.0"
   },
   "peerDependenciesMeta": {
     "@aws-sdk/client-s3": {
@@ -116,18 +116,19 @@
     }
   },
   "devDependencies": {
-    "@aws-sdk/client-s3": "3.1183.0",
-    "@azure/core-auth": "1.11.0",
-    "@azure/storage-blob": "12.34.0",
-    "@google-cloud/storage": "9.0.0",
+    "@aws-sdk/client-s3": ">=3.1183.0",
+    "@azure/core-auth": ">=1.11.0",
+    "@azure/storage-blob": ">=12.34.0",
+    "@google-cloud/storage": ">=9.0.0",
+    "avro-type": ">=0.1.0",
     "iceberg-sql": ">=0.5.0",
-    "oxlint": "1.95.0",
-    "typedoc": "0.28.20",
-    "typescript": "6.0.3"
+    "oxlint": ">=1.95.0",
+    "typedoc": ">=0.28.20",
+    "typescript": ">=6.0.3"
   },
   "overrides": {
     "typedoc": {
-      "minimatch": "11.0.10"
+      "minimatch": ">=11.0.10"
     }
   }
 }
