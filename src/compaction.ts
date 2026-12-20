@@ -8,7 +8,7 @@ import { throwIfAborted } from './progress.js';
 import type { ProgressCallback } from './progress.js';
 import type { DeltaField } from './schema.js';
 import { parquetWriteOptions } from './parquet-write-options.js';
-import type { ColumnarAppend, CompactionBatch } from './writer.js';
+import type { ColumnarBatch, CompactionBatch } from './writer.js';
 
 interface CompactionOptions {
   readonly signal?: AbortSignal;
@@ -21,7 +21,7 @@ const maxInputFiles = 128;
 
 export async function compactionColumns(
   storage: DeltaStorage, files: readonly AddFile[], fields: readonly DeltaField[],
-): Promise<ColumnarAppend | undefined> {
+): Promise<ColumnarBatch | undefined> {
   const groups: ArrayLike<unknown>[][] = [];
   let rowCount = 0;
   for await (const parts of mapInBatches(files, 8, (file) => readFlatColumns(storage, file, fields))) {

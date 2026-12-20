@@ -1,4 +1,4 @@
-export type WriteColumn = readonly unknown[] | Int32Array | BigInt64Array;
+export type WriteColumn = unknown[] | Int32Array | BigInt64Array;
 
 type Statistic = string | number | bigint | boolean;
 

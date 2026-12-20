@@ -78,10 +78,10 @@ test('reads flat and partitioned columns through optimized and fallback paths', 
     }],
   };
   const nested = await createTable(await storageFor(t, 'nested'), nestedSchema, {
-    rows: [{ id: 1, profile: { name: 'Ada' } }],
+    rows: [{ id: 1, profile: { name: 'User01' } }],
   });
   assert.deepEqual(await nested.readColumnar(), {
-    columns: { id: [1], profile: [{ name: 'Ada' }] }, rowCount: 1,
+    columns: { id: [1], profile: [{ name: 'User01' }] }, rowCount: 1,
   });
 });
 

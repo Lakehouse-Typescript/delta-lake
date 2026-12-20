@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import {
+  createTable, DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, FileStorage, openTable, s,
+} from '../dist/index.js';
+import { tempDirectory } from './temp-directory.mjs';
+
+const schema = s.struct({ id: s.integer() });
+
+async function tablePath(t) {
+  return join(await tempDirectory(t, 'delta-write-reliability-'), 'table');
+}
+
+async function dataFiles(path) {
+  return (await readdir(path, { recursive: true })).filter((name) => name.endsWith('.parquet')).sort();
+}
+
+test('honors cancellation before creating or writing a table', async (t) => {
+  const path = await tablePath(t);
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  controller.abort(reason);
+  await assert.rejects(createTable(path, schema, { rows: [{ id: 1 }], signal: controller.signal }), (error) => error === reason);
+  await assert.rejects(stat(path), { code: 'ENOENT' });
+
+  const table = await createTable(path, schema);
+  await assert.rejects(table.append([], { signal: controller.signal }), (error) => error === reason);
+  await assert.rejects(table.overwrite([], { signal: controller.signal }), (error) => error === reason);
+  assert.equal((await table.latest()).version, 0n);
+});
+
+test('cleans staged files when progress cancels creation or mutation', async (t) => {
+  const path = await tablePath(t);
+  const controller = new AbortController();
+  const reason = new Error('stop writing');
+  let progress = 0;
+  await assert.rejects(createTable(path, schema, {
+    rows: [{ id: 1 }, { id: 2 }], maxRowsPerFile: 1, signal: controller.signal,
+    onProgress: () => {progress++; controller.abort(reason);},
+  }), (error) => error === reason);
+  assert.ok(progress > 0);
+  assert.deepEqual(await dataFiles(path), []);
+
+  const table = await createTable(path, schema, { rows: [{ id: 1 }] });
+  const originalFiles = await dataFiles(path);
+  for (const operation of ['append', 'update', 'overwrite']) {
+    const next = new AbortController();
+    const options = {
+      signal: next.signal, maxRowsPerFile: 1,
+      onProgress: () => next.abort(reason),
+    };
+    let write;
+    if (operation === 'append') {write = table.append([{ id: 2 }, { id: 3 }], options);}
+    else if (operation === 'update') {write = table.update({ ...options, where: 'id = 1', values: { id: 2 } });}
+    else {write = table.overwrite([{ id: 2 }], options);}
+    await assert.rejects(write, (error) => error === reason);
+    assert.equal((await table.latest()).version, 0n);
+    assert.deepEqual(await dataFiles(path), originalFiles);
+  }
+});
+
+test('reports a commit that has already been published when cancellation arrives', async (t) => {
+  const path = await tablePath(t);
+  const controller = new AbortController();
+  class PublishingStorage extends FileStorage {
+    async create(key, contents) {
+      const result = await super.create(key, contents);
+      if (key === '_delta_log/00000000000000000001.json' && result) {controller.abort();}
+      return result;
+    }
+  }
+  const table = await createTable(new PublishingStorage(path), schema, { rows: [{ id: 1 }] });
+  const written = await table.append([{ id: 2 }], { signal: controller.signal });
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(written.version, 1n);
+  assert.deepEqual((await written.read()).map(({ id }) => id).sort(), [1, 2]);
+});
+
+test('replans opted-in mutations against the latest snapshot', async (t) => {
+  const path = await tablePath(t);
+  class CompetingStorage extends FileStorage {
+    armed = false;
+    async create(key, contents) {
+      if (this.armed && key === '_delta_log/00000000000000000001.json') {
+        this.armed = false;
+        await (await openTable(path)).append([{ id: 2 }]);
+      }
+      return super.create(key, contents);
+    }
+  }
+  const storage = new CompetingStorage(path);
+  const table = await createTable(storage, schema, { rows: [{ id: 1 }] });
+  storage.armed = true;
+  const updated = await table.update({ where: 'id >= 1', values: { id: 9 }, retries: 2 });
+  assert.equal(updated.version, 2n);
+  assert.deepEqual(await updated.read(), [{ id: 9 }, { id: 9 }]);
+  const committed = new Set();
+  for (let version = 0; version <= 2; version++) {
+    const bytes = await storage.read(`_delta_log/${String(version).padStart(20, '0')}.json`);
+    for (const line of new TextDecoder().decode(bytes).trim().split('\n')) {
+      const { add } = JSON.parse(line);
+      if (add) {committed.add(add.path);}
+    }
+  }
+  assert.deepEqual((await dataFiles(path)).filter((name) => name.startsWith('part-')), [...committed].sort());
+});
+
+test('requires explicit replanning and rejects unsafe retry inputs', async (t) => {
+  const path = await tablePath(t);
+  const original = await createTable(path, schema, { rows: [{ id: 1 }] });
+  const latest = await original.append([{ id: 2 }]);
+  await assert.rejects(original.delete({ where: 'id = 1' }), DeltaCommitConflictError);
+  const removed = await original.delete({ where: 'id >= 1', retries: 1 });
+  assert.equal(removed.version, 2n);
+  assert.deepEqual(await removed.read(), []);
+  const merged = await latest.merge([{ id: 3 }], { keys: ['id'], retries: 1 });
+  assert.deepEqual(await merged.read(), [{ id: 3 }]);
+  const replaced = await original.overwrite([{ id: 4 }], { retries: 1 });
+  assert.deepEqual(await replaced.read(), [{ id: 4 }]);
+  let calls = 0;
+  await assert.rejects(replaced.delete({ where: () => {calls++; return true;}, retries: 1 }), /without callbacks/);
+  await assert.rejects(replaced.update({ where: 'id = 4', values: () => {calls++; return {};}, retries: 1 }), /without callbacks/);
+  await assert.rejects(replaced.overwrite([], { schema, retries: 1 }), /schema replacement/);
+  await assert.rejects(replaced.delete({ where: 'id = 4', retries: -1 }), /non-negative integer/);
+  assert.equal(calls, 0);
+  await replaced.addColumns([{ name: 'label', type: 'string', nullable: true, metadata: {} }]);
+  await assert.rejects(replaced.delete({ where: 'id = 4', retries: 1 }), { deltaCode: 'COMMIT_CONFLICT' });
+});
+
+test('does not retry an unknown publication outcome', async (t) => {
+  const path = await tablePath(t);
+  class UncertainStorage extends FileStorage {
+    attempts = 0;
+    async create(key, contents) {
+      const result = await super.create(key, contents);
+      if (key === '_delta_log/00000000000000000001.json') {
+        this.attempts++;
+        throw new Error('lost response');
+      }
+      return result;
+    }
+  }
+  const storage = new UncertainStorage(path);
+  const table = await createTable(storage, schema, { rows: [{ id: 1 }] });
+  await assert.rejects(table.update({ where: 'id = 1', values: { id: 2 }, retries: 3 }), DeltaCommitOutcomeUnknownError);
+  assert.equal(storage.attempts, 1);
+  assert.deepEqual(await (await openTable(path)).read(), [{ id: 2 }]);
+});

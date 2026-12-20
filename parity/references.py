@@ -282,6 +282,24 @@ class RustReference(PythonReference):
         merger.execute()
         return self.changed_version(path)
 
+    def merge_clauses(self, path, rows, schema, options):
+        merger = self.table(path).merge(self.arrow(rows, schema), options["on"],
+                                        source_alias="source", target_alias="target")
+        for clause in options.get("whenMatched", []):
+            if clause["action"] == "delete":
+                merger = merger.when_matched_delete(predicate=clause.get("condition"))
+            else:
+                merger = merger.when_matched_update(updates=clause["set"], predicate=clause.get("condition"))
+        for clause in options.get("whenNotMatched", []):
+            merger = merger.when_not_matched_insert(updates=clause["values"], predicate=clause.get("condition"))
+        for clause in options.get("whenNotMatchedBySource", []):
+            if clause["action"] == "delete":
+                merger = merger.when_not_matched_by_source_delete(predicate=clause.get("condition"))
+            else:
+                merger = merger.when_not_matched_by_source_update(updates=clause["set"], predicate=clause.get("condition"))
+        merger.execute()
+        return self.changed_version(path)
+
     def add_columns(self, path, fields):
         self.table(path).alter.add_columns(list(Schema.from_json(json.dumps({"type": "struct", "fields": fields})).fields))
         return self.changed_version(path)
@@ -466,6 +484,24 @@ class SparkReference(PythonReference):
             merger = merger.whenMatchedDelete()
         if unmatched == "insert":
             merger = merger.whenNotMatchedInsertAll()
+        merger.execute()
+        return self.changed_version(path)
+
+    def merge_clauses(self, path, rows, schema, options):
+        source = self.dataframe(rows, schema).alias("source")
+        merger = self.table(path).alias("target").merge(source, options["on"])
+        for clause in options.get("whenMatched", []):
+            if clause["action"] == "delete":
+                merger = merger.whenMatchedDelete(condition=clause.get("condition"))
+            else:
+                merger = merger.whenMatchedUpdate(set=clause["set"], condition=clause.get("condition"))
+        for clause in options.get("whenNotMatched", []):
+            merger = merger.whenNotMatchedInsert(values=clause["values"], condition=clause.get("condition"))
+        for clause in options.get("whenNotMatchedBySource", []):
+            if clause["action"] == "delete":
+                merger = merger.whenNotMatchedBySourceDelete(condition=clause.get("condition"))
+            else:
+                merger = merger.whenNotMatchedBySourceUpdate(set=clause["set"], condition=clause.get("condition"))
         merger.execute()
         return self.changed_version(path)
 

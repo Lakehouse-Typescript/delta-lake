@@ -12,6 +12,24 @@ const schema = struct(field('id'));
 
 const directory = (t) => tempDirectory(t, 'delta-restore-');
 
+test('validates the restored schema before publishing a commit', async (t) => {
+  const original = await createTable(await directory(t), schema, { rows: [{ id: 1 }] });
+  const current = await original.addColumns([field('label', 'string', true)]);
+
+  await assert.rejects(current.restore(0, { schema: current.schema }), {
+    deltaCode: 'INVALID_OPERATION', message: /schema mismatch/,
+  });
+  const unchanged = await current.latest();
+  assert.equal(unchanged.version, current.version);
+  assert.deepEqual(unchanged.schema, current.schema);
+  assert.deepEqual(await unchanged.read(), [{ id: 1, label: null }]);
+
+  const restored = await current.restore(0, { schema });
+  assert.equal(restored.version, current.version + 1n);
+  assert.deepEqual(restored.schema, schema);
+  assert.deepEqual(await restored.read(), [{ id: 1 }]);
+});
+
 test('restore preserves mapped column names and the column ID high-water mark', async (t) => {
   for (const columnMapping of ['name', 'id']) {
     let table = await createTable(await directory(t), schema, { columnMapping, rows: [{ id: 1 }] });

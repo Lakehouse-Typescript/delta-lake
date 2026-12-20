@@ -24,6 +24,12 @@ interface DeltaSqlTable {
     readonly where?: unknown;
     readonly signal?: AbortSignal;
   }): AsyncIterable<object, unknown, unknown>;
+  scanColumnar?(options: {
+    readonly columns?: readonly string[];
+    readonly where?: unknown;
+    readonly signal?: AbortSignal;
+    readonly batchSize?: number;
+  }): AsyncIterable<{ readonly rowCount: number; readonly columns: object }, unknown, unknown>;
 }
 
 interface SqlBatch {
@@ -61,6 +67,10 @@ function batch(rowCount: number, columns: readonly SqlValue[][]): SqlBatch {
       },
     })),
   };
+}
+
+function isVector(value: unknown): value is ArrayLike<unknown> {
+  return typeof value === 'object' && value !== null && 'length' in value && typeof value.length === 'number';
 }
 
 type SqlField = {
@@ -191,6 +201,22 @@ export function deltaSource(
       });
       const selected = projected.map(({ column }) => column.name);
       const filter = where && deltaPredicate(where, byName);
+      if (table.scanColumnar) {
+        for await (const input of table.scanColumnar({
+          columns: selected, batchSize, ...(filter && { where: filter }), ...(signal && { signal }),
+        })) {
+          signal?.throwIfAborted();
+          const values = projected.map(({ column, convert }) => {
+            const vector = own(input.columns, column.name);
+            if (!isVector(vector) || vector.length !== input.rowCount) {
+              throw new DeltaError('CORRUPT_DATA', `Invalid Delta column vector ${column.name}`);
+            }
+            return Array.from({ length: input.rowCount }, (_, index) => convert(vector[index]));
+          });
+          yield batch(input.rowCount, values);
+        }
+        return;
+      }
       let values: SqlValue[][] = projected.map(() => []);
       let rowCount = 0;
       for await (const row of table.scan({

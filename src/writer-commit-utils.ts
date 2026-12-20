@@ -10,8 +10,9 @@ import { serializePartition, signedLongValue } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import type { WriteExpressions } from './expressions.js';
 import type { ProgressCallback } from './progress.js';
-import type { ColumnarAppend, CompactionBatch, PreparedFile, RewriteEvent } from './writer-files.js';
+import type { ColumnarBatch, CompactionBatch, PreparedFile, RewriteEvent } from './writer-files.js';
 import { partitionValuesFor } from './writer-schema.js';
+import type { RowMetrics } from './operation-metrics.js';
 
 export interface Plan {
   readonly operation: string;
@@ -23,7 +24,9 @@ export interface Plan {
   readonly rows: readonly Row[];
   readonly compaction?: AsyncIterable<CompactionBatch, void, unknown> | undefined;
   readonly rewriteEvents?: AsyncIterable<RewriteEvent, void, unknown> | undefined;
-  readonly columnar?: ColumnarAppend | undefined;
+  readonly columnar?: ColumnarBatch | undefined;
+  readonly columnarBatches?: AsyncIterable<ColumnarBatch, void, unknown> | undefined;
+  readonly rowMetrics?: RowMetrics | undefined;
   readonly changes?: readonly Row[] | undefined;
   readonly remove?: readonly AddFile[] | undefined;
   readonly actions?: readonly Action[] | undefined;
@@ -33,6 +36,7 @@ export interface Plan {
   readonly beforeStage?: (() => Promise<void>) | undefined;
   readonly maxRowsPerFile?: number | undefined;
   readonly onProgress?: ProgressCallback | undefined;
+  readonly signal?: AbortSignal | undefined;
   readonly dataChange?: boolean | undefined;
   readonly rowIdHighWaterMark?: bigint | undefined;
   readonly rowTrackingDomainMetadataPresent?: boolean | undefined;

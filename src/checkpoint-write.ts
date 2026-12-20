@@ -13,6 +13,7 @@ import type { AddFile, ColumnMappingMode, Metadata, RemoveFile } from './protoco
 import { dateToEpochDays, decimalType, decimalUnscaled, isRecord, normalizeValue, own, parsePartition } from './schema.js';
 import type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
+import { catalogCheckpoint } from './catalog-storage.js';
 
 const field = (name: string, type: DeltaType): DeltaField => ({ name, type, nullable: true, metadata: {} });
 const struct = (...fields: DeltaField[]): DeltaSchema => ({ type: 'struct', fields });
@@ -239,6 +240,7 @@ interface Sidecar {
 }
 
 export async function writeCheckpoint(storage: DeltaStorage, state: SnapshotState, options: CheckpointOptions): Promise<string> {
+  await catalogCheckpoint(storage, state.version);
   const create = storage.create?.bind(storage);
   if (!create) {throw new DeltaError('INVALID_OPERATION', 'Delta storage is read-only');}
   const { metadata, protocol, schema, version } = state;

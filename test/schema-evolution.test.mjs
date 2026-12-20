@@ -11,6 +11,21 @@ const id = field('id', 'integer', false);
 
 const directory = (t) => tempDirectory(t, 'delta-schema-');
 
+test('applies source schema projection to column vectors', async (t) => {
+  const path = await directory(t);
+  const schema = struct(id, field('entry', struct(field('name', 'string'))));
+  const table = await createTable(path, schema, { rows: [{ id: 1, entry: { name: 'first' } }] });
+  const sourceSchema = struct(field('ID', 'integer', false),
+    field('ENTRY', struct(field('Name', 'string'), field('points', 'integer'))));
+  const updated = await table.append({
+    rowCount: 1, columns: { ID: [2], ENTRY: [{ Name: 'second', points: 7 }] },
+  }, { sourceSchema });
+  assert.deepEqual((await updated.read()).sort((a, b) => a.id - b.id), [
+    { id: 1, entry: { name: 'first', points: null } },
+    { id: 2, entry: { name: 'second', points: 7 } },
+  ]);
+});
+
 test('retries concurrent append schema changes and assigns mapped fields once', async (t) => {
   const path = await directory(t);
   const original = await createTable(path, struct(id), { columnMapping: 'id', rows: [{ id: 0 }] });

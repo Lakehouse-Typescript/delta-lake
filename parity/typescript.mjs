@@ -58,6 +58,8 @@ async function run({ op, path, ...args }) {
       return (await table.merge(args.rows, {
         keys: args.keys, whenMatched: args.matched, whenNotMatched: args.unmatched,
       })).version;
+    case 'merge_clauses':
+      return (await table.merge(args.rows, { ...args.options, sourceSchema: args.schema })).version;
     case 'add_columns':
       return (await table.addColumns(args.fields)).version;
     case 'history':

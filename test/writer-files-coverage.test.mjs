@@ -113,7 +113,7 @@ test('stages grouped local files and handles writer upload failures', async (t) 
   t.after(() => rm(byteRoot, { recursive: true, force: true }));
   const byteTable = await createTable(byteRoot, schema(field('payload', 'string', false)));
   const payloads = Array.from({ length: 5 }, () => randomBytes(1_700_000).toString('base64'));
-  const byteResult = await byteTable.appendColumnar({ rowCount: payloads.length, columns: { payload: payloads } }, {
+  const byteResult = await byteTable.append({ rowCount: payloads.length, columns: { payload: payloads } }, {
     maxRowsPerFile: 1,
   });
   assert.equal(byteResult.files().length, 5);
@@ -138,7 +138,7 @@ test('stages grouped local files and handles writer upload failures', async (t) 
   collisionTable._storage[stageFiles] = async (entries) => entries.map(([key]) => ({
     key, async publish() { return false; }, async discard() {},
   }));
-  await assert.rejects(collisionTable.appendColumnar({
+  await assert.rejects(collisionTable.append({
     rowCount: 5, columns: { id: new Int32Array([1, 2, 3, 4, 5]) },
   }, { maxRowsPerFile: 1 }), /data file path collision/);
 
@@ -150,7 +150,7 @@ test('stages grouped local files and handles writer upload failures', async (t) 
   logStorage[stageFile] = (key, contents) => key.includes('_delta_log/')
     ? Promise.reject(new Error('injected commit stage failure'))
     : stage.call(logStorage, key, contents);
-  await assert.rejects(logTable.appendColumnar({ rowCount: 1, columns: { id: new Int32Array([1]) } }),
+  await assert.rejects(logTable.append({ rowCount: 1, columns: { id: new Int32Array([1]) } }),
     /injected commit stage failure/);
   assert.equal((await openTable(logRoot)).files().length, 0);
 });

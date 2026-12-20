@@ -193,5 +193,6 @@ test('validates change-feed ranges, support, and decoded change types', async (t
     path: cdcPath, size: bytes.length, dataChange: false, partitionValues: {},
   } }));
   await assert.rejects(Array.fromAsync(appended.changes(1)), /Invalid Delta change type/);
-  await assert.rejects(appended.appendColumnar({ rowCount: 1, columns: { id: new Int32Array([2]) } }), /without change data feed/);
+  const updated = await appended.append({ rowCount: 1, columns: { id: new Int32Array([2]) } });
+  assert.deepEqual(await updated.read(), [{ id: 1 }, { id: 2 }]);
 });

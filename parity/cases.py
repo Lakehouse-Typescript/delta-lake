@@ -54,6 +54,7 @@ TEMPLATES = {
     "03-create-partitioned": None, "12-filter-partition": "partitioned",
     "13-read-null-partition": "partitioned", "34-overwrite-dynamic-partitions": "partitioned",
     "45-cdf-insert": "cdf", "46-cdf-rewrite": "cdf",
+    "51-merge-clauses": "cdf",
     "21-replay-checkpoint": "checkpoint", "47-compact": "partitioned",
 }
 
@@ -357,6 +358,32 @@ def run_case(case, engine, path):
             source = [row(1, 100), row(2, 200, "east"), row(3, 300, None)]
             call("merge", rows=source, keys=["id", "region"])
             rows([row(1, 100), *BASE_ROWS[1:], *source[1:]])
+        verify_version(1)
+        return
+
+    if case == "51-merge-clauses":
+        source = [row(1, 0, "delete"), row(2, 3, "increment"), row(5, 7, "add"), row(7, 0, "ignore")]
+        options = {
+            "on": "source.id = target.id",
+            "whenMatched": [
+                {"action": "delete", "condition": "source.region = 'delete'"},
+                {"action": "update", "condition": "source.region = 'increment'", "set": {"value": "target.value + source.value"}},
+            ],
+            "whenNotMatched": [{"action": "insert", "condition": "source.region = 'add'",
+                                "values": {"id": "source.id", "value": "source.value", "region": "'new'"}}],
+            "whenNotMatchedBySource": [
+                {"action": "delete", "condition": "target.id = 4"},
+                {"action": "update", "set": {"region": "'stale'"}},
+            ],
+        }
+        call("merge_clauses", rows=source, schema=BASE, options=options)
+        rows([row(2, 23, "west"), row(3, 30, "stale"), row(5, 7, "new")])
+        expected = [(row(1, 10), "delete"), (row(2, 20, "west"), "update_preimage"),
+                    (row(2, 23, "west"), "update_postimage"), (row(3, 30, None), "update_preimage"),
+                    (row(3, 30, "stale"), "update_postimage"), (row(4, 40), "delete"), (row(5, 7, "new"), "insert")]
+        expected = [{**item, "_change_type": kind, "_commit_version": 1, "_commit_timestamp": True}
+                    for item, kind in expected]
+        expectation("merge changes", SORTED(expected), SORTED(call("changes", start=1, end=1)))
         verify_version(1)
         return
 

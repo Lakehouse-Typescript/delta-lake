@@ -55,10 +55,10 @@ test('validates existing rows before adding CHECK and enforces it on columnar an
   const incoming = Array.from({ length: 1001 }, (_, i) => ({ id: i + 1 }));
   const priorFiles = await readdir(path);
   await assert.rejects(table.append(incoming, { maxRowsPerFile: 32 }), /CHECK constraint failed/);
-  await assert.rejects(table.appendColumnar({ rowCount: 2, columns: { id: new Int32Array([2, -1]) } }), /CHECK constraint failed/);
+  await assert.rejects(table.append({ rowCount: 2, columns: { id: new Int32Array([2, -1]) } }), /CHECK constraint failed/);
   assert.deepEqual(await readdir(path), priorFiles);
   table = await table.setColumnDefault('tag', "'one'");
-  table = await table.appendColumnar({ rowCount: 2, columns: { id: new Int32Array([2, 3]) } });
+  table = await table.append({ rowCount: 2, columns: { id: new Int32Array([2, 3]) } });
   assert.deepEqual((await table.read()).sort((a, b) => a.id - b.id), [{ id: 1, tag: null }, { id: 2, tag: 'one' }, { id: 3, tag: 'one' }]);
   table = await table.dropConstraint('positive');
   table = await table.setColumnDefault('tag', null);

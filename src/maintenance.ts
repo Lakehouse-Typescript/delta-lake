@@ -278,7 +278,8 @@ export async function removeVacuumCandidates(
 async function validCheckpoint(storage: DeltaStorage, checkpoint: Checkpoint): Promise<boolean> {
   try {
     await loadSnapshot(storage, {
-      latest: checkpoint.version, checkpoints: [checkpoint], commits: new Map<bigint, string>(), modificationTimes: new Map<bigint, number>(),
+      latest: checkpoint.version, checkpoints: [checkpoint], compactions: [],
+      commits: new Map<bigint, string>(), modificationTimes: new Map<bigint, number>(),
     });
     return true;
   } catch {

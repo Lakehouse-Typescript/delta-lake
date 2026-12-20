@@ -1,10 +1,11 @@
 export { DeltaTable } from './table.js';
 export type {
-  AppendOptions, ChangeRow, ChangeType, CreateOptions, DeleteOptions, FilterOptions, HistoryOptions, MergeOptions, OpenOptions, OverwriteOptions,
-  ReadOptions, ReplaceSchemaOptions, RowPredicate, RowTrackingMetadata, RowWithTracking, SnapshotOptions, SnapshotSchemaOptions,
+  AppendOptions, ChangeRow, ChangeType, ConflictRetryOptions, CreateOptions, DeleteOptions, ExpressionMergeOptions, FilterOptions, HistoryOptions,
+  KeyMergeOptions, MergeAssignments, MergeBySourceClause, MergeInsertClause, MergeMatchedClause, MergeOptions, OpenOptions, OverwriteOptions,
+  ReadOptions, ReplaceSchemaOptions, RowPredicate, RowTrackingMetadata, RowWithTracking, SnapshotOptions, SnapshotSchemaOptions, StreamingAppendOptions,
   TableLocation, UpdateOptions, WriteOptions,
 } from './table.js';
-export type { ColumnarReadResult } from './table-read.js';
+export type { ColumnarReadResult, ColumnarScanOptions } from './table-read.js';
 export type { CheckpointOptions } from './checkpoint-write.js';
 export type { VacuumOptions } from './maintenance.js';
 export type { PropertyChanges } from './properties.js';
@@ -16,6 +17,9 @@ export type { HttpHeaders, HttpStorageLister, HttpStorageOptions } from './http-
 export { R2BindingStorage } from './r2-binding-storage.js';
 export type { R2BindingObject, R2BindingObjectMetadata, R2BindingStorageOptions, R2BucketBinding } from './r2-binding-storage.js';
 export { UnityCatalogClient } from './unity-catalog.js';
+export { openCatalogTable } from './catalog.js';
+export type { CatalogOpenOptions } from './catalog.js';
+export type { CatalogCommit, CatalogCommitProposal, CatalogMaintenance, CatalogTable, DeltaCatalog } from './catalog-types.js';
 export type {
   UnityCatalogClientOptions, UnityCatalogCredentials, UnityCatalogOpenOptions, UnityCatalogOperation,
   UnityCatalogStorageFactory, UnityCatalogTable,
@@ -29,7 +33,8 @@ export { inferSchema, s } from './schema-builder.js';
 export type { DeltaRow, DeltaWriteRow, TypedDeltaSchema } from './schema-builder.js';
 export type { ColumnPath } from './schema-evolution.js';
 export type { ProgressCallback, ProgressOperation, ProgressUpdate } from './progress.js';
-export type { ColumnarAppend } from './writer.js';
+export type { OperationMetrics } from './operation-metrics.js';
+export type { ColumnarBatch } from './writer.js';
 export { DEFAULT } from './expressions.js';
 export type { AddFile, ColumnMappingMode, CommitInfo, DomainMetadata, Metadata, Protocol } from './protocol.js';
 export { UnsupportedDeltaFeatureError } from './protocol.js';

@@ -119,7 +119,7 @@ test('handles source columnar writes, selected overwrite, schema replacement, me
   const path = await directory(t);
   const initialSchema = schema(field('id'), field('label', 'string', true));
   let table = await createTable(path, initialSchema, { rows: [{ id: 1, label: 'a' }, { id: 2, label: 'b' }] });
-  table = await table.appendColumnar({ rowCount: 1, columns: { id: new Int32Array([3]), label: ['c'] } }, { sourceSchema: initialSchema });
+  table = await table.append({ rowCount: 1, columns: { id: new Int32Array([3]), label: ['c'] } }, { sourceSchema: initialSchema });
   assert.equal((await table.read()).length, 3);
   await assert.rejects(table.overwrite([{ id: 9, label: 'bad' }], { where: () => false }), /do not satisfy the overwrite predicate/);
   await assert.rejects(table.overwrite([], { where: () => true, dynamicPartitions: true }), /separate write modes/);

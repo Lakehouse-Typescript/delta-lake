@@ -9,6 +9,8 @@ import { dataFileRowCount, readDataRows } from './parquet.js';
 import { actionKey, changeDataEnabled, checkWriter, columnMapping, columnMappingMaxId, inCommitTimestampsEnabled, json, readSchema, versionNumber, type Action, type AddFile, type ChangeFile, type Metadata, type Protocol } from './protocol.js';
 import { own } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
+import { assertSnapshotSchema } from './schema-compatibility.js';
+import { catalogMaintenance } from './catalog-storage.js';
 import type { DeltaStorage } from './storage.js';
 import { statsForDeletionVector } from './statistics.js';
 import { changeField } from './writer.js';
@@ -139,12 +141,14 @@ export abstract class DeltaTableMaintenance<
   Self extends DeltaTableMaintenance<Self, RowType, WriteRow>, RowType extends object = Row, WriteRow extends object = RowType,
 > extends DeltaTableSchema<Self, RowType, WriteRow> {
 /** @internal */
-protected async _restore(version: number | bigint): Promise<Self> {
+protected async _restore(version: number | bigint, expectedSchema?: DeltaSchema): Promise<Self> {
     const targetVersion = versionNumber(version);
     if (targetVersion >= this.version) {throw new DeltaError('INVALID_OPERATION', 'Restore requires a version older than the current snapshot');}
     const previous = await this._snapshotAtVersion(targetVersion);
     const { active, protocol } = this._state;
     const { schema, metadata, clusteringColumns } = prepareRestoreSnapshot(this._state, previous);
+    if (expectedSchema !== undefined) {assertSnapshotSchema(schema, expectedSchema);}
+    await catalogMaintenance(this._storage, 'restore', this.version);
     const remove = [...active].flatMap(([key, file]) => previous.active.has(key) ? [] : [file]);
     checkWriter(protocol, this._state.metadata, this._state.schema, remove.length > 0);
     const actions: Action[] = [
@@ -159,6 +163,7 @@ protected async _restore(version: number | bigint): Promise<Self> {
 
 async vacuumDryRun(options: VacuumOptions = {}): Promise<string[]> {
     const latest = await this._latestSnapshot();
+    await catalogMaintenance(this._storage, 'vacuum', latest.version);
     return (await vacuumCandidates(this._storage, latest, options)).map(({ key }) => key).sort();
   }
 
@@ -166,6 +171,7 @@ async vacuum(options: VacuumOptions = {}): Promise<string[]> {
     throwIfAborted(options.signal);
     await assertSnapshotIdentity(this._storage, this._state);
     const latest = await this._latestSnapshot();
+    await catalogMaintenance(this._storage, 'vacuum', latest.version);
     const { metadata, protocol, schema, version } = latest;
     if (metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table changed identity before vacuum');}
     checkWriter(protocol, metadata, schema, false);
@@ -183,12 +189,15 @@ async vacuum(options: VacuumOptions = {}): Promise<string[]> {
   }
 
 async metadataCleanupDryRun(): Promise<string[]> {
-    return metadataCleanupCandidates(this._storage, await this._latestSnapshot());
+    const latest = await this._latestSnapshot();
+    await catalogMaintenance(this._storage, 'metadataCleanup', latest.version);
+    return metadataCleanupCandidates(this._storage, latest);
   }
 
 async metadataCleanup(): Promise<string[]> {
     await assertSnapshotIdentity(this._storage, this._state);
     const latest = await this._latestSnapshot();
+    await catalogMaintenance(this._storage, 'metadataCleanup', latest.version);
     const { metadata, protocol, schema, version } = latest;
     checkWriter(protocol, metadata, schema, false);
     const candidates = await metadataCleanupCandidates(this._storage, latest);

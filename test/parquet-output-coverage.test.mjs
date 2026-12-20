@@ -56,6 +56,17 @@ test('rejects unsafe Variant structures and invalid Parquet writer inputs', () =
   assert.throws(() => prepareDataWriter(fields, 'none').encode([[1, 2]], 1), { deltaCode: 'INVALID_ARGUMENT' });
 });
 
+test('writes frozen normalized columns without changing their values', () => {
+  const ids = Object.freeze([1, 2, 3]);
+  const labels = Object.freeze(['alpha', 'beta', 'gamma']);
+  const encoded = prepareDataWriter([field('id', 'integer', false), field('label', 'string', false)], 'none')
+    .encode([ids, labels], 3);
+
+  assert.ok(encoded.bytes.byteLength > 0);
+  assert.deepEqual(ids, [1, 2, 3]);
+  assert.deepEqual(labels, ['alpha', 'beta', 'gamma']);
+});
+
 test('handles equal, missing, and mixed Variant path statistics', () => {
   const field = variantField;
   const equalValues = writeDataRows([

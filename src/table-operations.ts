@@ -14,13 +14,14 @@ import { containsType } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 import { checkChangeColumns, commitPlan, getRowTrackingValues, preserveRowTracking } from './writer.js';
-import type { ColumnarAppend, CompactionBatch, RewriteEvent } from './writer.js';
+import type { ColumnarBatch, CompactionBatch, RewriteEvent } from './writer.js';
 import { statsForDeletionVector } from './statistics.js';
 import { durabilityProperty, clockProperties, checkWriteDurability, usesInvariants, materializedRowIdProperty, materializedRowCommitVersionProperty, rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, rowIdHighWaterMark, validatedRowTrackingStates, validateRowIdHighWaterMark, changed, preserveWriteExpressions, type RowTrackingDefaults } from './table-support.js';
 import type { WriteOptions } from './table.js';
 import { schemaBackedReadRow } from './read-row.js';
 import { DeltaTableCore } from './table-core.js';
 import { throwIfAborted } from './progress.js';
+import type { RowMetrics } from './operation-metrics.js';
 
 function schemaProtocol(schema: DeltaSchema, baseProtocol: Protocol): Protocol {
   const readers: string[] = [];
@@ -62,6 +63,7 @@ interface RewriteContext<RowType extends object = Row> {
   readonly expressions: WriteExpressions | undefined;
   readonly cdf: boolean;
   readonly useVectors: boolean;
+  readonly signal: AbortSignal | undefined;
 }
 
 function trackedRewriteRows(
@@ -130,26 +132,29 @@ async function rewriteVectorAction(
 }
 
 async function* rewriteFile<RowType extends object>(context: RewriteContext<RowType>, file: AddFile): AsyncGenerator<RewriteEvent, void, unknown> {
+  throwIfAborted(context.signal);
   const match = context.bound ? context.bound.forFile(file, new Set(context.metadata.partitionColumns), context.mapping) : true;
   if (match === false) {return;}
   yield { type: 'begin', file };
   const positions: number[] = [];
   const vector: RewriteVector | undefined = context.useVectors
     ? { positions: [], previous: [], selected: [], visible: 0 } : undefined;
-  const selection = vector || context.tracking ? {
+  const selection = {
+    signal: context.signal,
     ...(context.tracking ? { unmappedFields: new Set(context.trackingFields) } : {}),
     onPhysicalRow: (index: number) => {
       positions.push(index);
       if (vector) {vector.positions.push(index);}
     },
     ...(vector ? { onMaskedRow: (index: number) => vector.previous.push(index) } : {}),
-  } : undefined;
+  };
   const fields = [...context.schema.fields, ...context.trackingFields];
   const defaults = context.tracking ? rowTrackingDefaults(file) : undefined;
   let touched = false;
   for await (const sourceBatch of readDataBatches(
     context.storage, file, fields, context.metadata.partitionColumns, context.mapping, undefined, selection,
   )) {
+    throwIfAborted(context.signal);
     const rows = trackedRewriteRows(sourceBatch, positions, file, context.tracking, defaults);
     positions.length = 0;
     const batch = transformRewriteBatch(rows, vector, context);
@@ -207,20 +212,28 @@ protected async _collectRewrites<FilterRow extends object = Row>(
     files: Iterable<AddFile, void, unknown> = this._state.active.values(),
     expressions?: WriteExpressions,
     timeZone = 'UTC',
-  ): Promise<{ rewriteEvents: AsyncIterable<RewriteEvent, void, unknown> }> {
+    signal?: AbortSignal,
+  ): Promise<{ rewriteEvents: AsyncIterable<RewriteEvent, void, unknown>; rowMetrics: RowMetrics }> {
     const { schema, protocol, metadata } = this._state;
     const tracking = rowTrackingProperties(protocol, metadata).enabled ? rowTrackingFields(protocol, metadata, schema) : undefined;
     const filter = bindRowFilter(where, schema, 'write filter', timeZone);
+    const rowMetrics = { updated: 0, deleted: 0 };
+    const measuredTransform = (row: Row): Row | null | undefined => {
+      const result = transform(row);
+      if (result === null) {rowMetrics.deleted++;}
+      else if (result !== undefined) {rowMetrics.updated++;}
+      return result;
+    };
     const context: RewriteContext<FilterRow> = {
       storage: this._storage, schema, metadata, mapping: columnMapping(protocol, metadata), tracking,
       trackingFields: materializedTrackingFields(tracking), bound: filter.bound,
-      callback: filter.callback, transform, expressions,
-      cdf: this._changeData(), useVectors: deletionVectorsEnabled(protocol, metadata),
+      callback: filter.callback, transform: measuredTransform, expressions,
+      cdf: this._changeData(), useVectors: deletionVectorsEnabled(protocol, metadata), signal,
     };
     const rewriteEvents = (async function* () {
       for (const file of files) {yield* rewriteFile(context, file);}
     })();
-    return { rewriteEvents };
+    return { rewriteEvents, rowMetrics };
   }
 
 /** @internal */
@@ -246,7 +259,9 @@ protected async _write(
       actions?: readonly Action[] | undefined;
       sidecars?: readonly { readonly key: string; readonly bytes: Uint8Array }[] | undefined;
       dataChange?: boolean | undefined;
-      columnar?: ColumnarAppend | undefined;
+      columnar?: ColumnarBatch | undefined;
+      columnarBatches?: AsyncIterable<ColumnarBatch, void, unknown> | undefined;
+      rowMetrics?: RowMetrics | undefined;
       compaction?: AsyncIterable<CompactionBatch, void, unknown> | undefined;
       rewriteEvents?: AsyncIterable<RewriteEvent, void, unknown> | undefined;
       allowRowTrackingHighWaterMarkAdvance?: boolean | undefined;
@@ -291,7 +306,7 @@ protected async _write(
     }
     const actions = await commitPlan(this._storage, {
       operation, parameters, version, maxRowsPerFile: options.maxRowsPerFile,
-      onProgress: options.onProgress,
+      onProgress: options.onProgress, signal: options.signal,
       ...extra, rows, protocol, metadata, schema, actions: metadataActions, inCommitTimestamp,
       rowIdHighWaterMark: rowIdHighWaterMark(base),
       rowTrackingDomainMetadataPresent: base.domainMetadata.has('delta.rowTracking'),

@@ -48,5 +48,6 @@
   {"id":"47-compact","operation":"Compact small data files","observe":"Rows are preserved, eligible files consolidate, and rewrite actions have dataChange=false"},
   {"id":"48-restore","operation":"Restore a prior table version","observe":"A new commit restores historical file membership and rows without deleting later history"},
   {"id":"49-set-properties","operation":"Set and unset table properties","observe":"Metadata updates are versioned and append-only behavior follows the current property"},
-  {"id":"50-vacuum-dry-run","operation":"Preview vacuum candidates","observe":"Expired inactive files are reported, active files are preserved, and the dry-run changes no files"}
+  {"id":"50-vacuum-dry-run","operation":"Preview vacuum candidates","observe":"Expired inactive files are reported, active files are preserved, and the dry-run changes no files"},
+  {"id":"51-merge-clauses","operation":"Merge with ordered conditions and expressions","observe":"Matched and unmatched clauses produce the expected rows and change feed"}
 ]

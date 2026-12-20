@@ -1,10 +1,10 @@
-import { DeltaError, requireDefined } from './errors.js';
+import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
 import { requireColumns } from './column-projection.js';
-import { commitTimestamps, listLog, readCommitBatches } from './log.js';
+import { commitTimestamps, listLog, readCommit, readCommitBatches } from './log.js';
 import { readDataBatches, readFlatColumns } from './parquet.js';
 import { prepareRowFilterScan } from './row-filter.js';
 import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
-import { columnMapping, inCommitTimestampsEnabled, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
+import { columnMapping, inCommitTimestampsEnabled, versionNumber, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
 import { own, parsePartition, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, validateRowIdHighWaterMark, type RowTrackingDefaults } from './table-support.js';
 import type { HistoryOptions, ReadOptions, RowWithTracking } from './table.js';
@@ -13,13 +13,19 @@ import { schemaBackedReadRow } from './read-row.js';
 import { unwrapPreservedVariantValue } from './variant.js';
 import { DeltaTableOperations } from './table-operations.js';
 import { throwIfAborted } from './progress.js';
-import type { ColumnarAppend } from './writer.js';
+import type { ColumnarBatch } from './writer.js';
+import { decodeOperationMetrics, type OperationMetrics } from './operation-metrics.js';
 
 type BoundReadPredicate = NonNullable<RowFilterBinding['bound']>;
 type ReadTracking = ReturnType<typeof rowTrackingFields> | undefined;
-export interface ColumnarReadResult<RowType extends object = Row, Columns extends keyof RowType = keyof RowType> extends ColumnarAppend<Pick<RowType, Columns>> {
+export interface ColumnarReadResult<RowType extends object = Row, Columns extends keyof RowType = keyof RowType> extends ColumnarBatch<Pick<RowType, Columns>> {
   readonly columns: { readonly [Key in Columns]: readonly RowType[Key][] };
 }
+
+export type ColumnarScanOptions<RowType extends object = Row> = ReadOptions<RowType> & {
+  /** Maximum number of rows per batch, defaulting to 4,096. */
+  readonly batchSize?: number;
+};
 
 type ScanFilter = RowScanFilter;
 
@@ -125,6 +131,14 @@ function projectScanRow(row: Row, projected: readonly DeltaField[], tracking: Re
 }
 
 export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>, RowType extends object = Row> extends DeltaTableOperations<Self> {
+  /** Returns metrics recorded in the selected commit, when available. */
+  async operationMetrics(version: number | bigint = this.version): Promise<OperationMetrics | undefined> {
+    const selected = versionNumber(version);
+    if (selected > this.version) {throw new DeltaVersionError(`Delta version ${selected} is unavailable`);}
+    const info = this._state.recentCommits.get(selected)
+      ?? (await readCommit(this._storage, selected)).find((action) => action.commitInfo)?.commitInfo;
+    return decodeOperationMetrics(info);
+  }
   /** @internal */
   protected async _prepareScan(
     { columns, where, timeZone = 'UTC', limit, includeRowTracking = false, signal, onProgress }: ReadOptions<RowType> = {},
@@ -303,6 +317,38 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
     }
   }
 
+  scanColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
+    options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true; readonly batchSize?: number },
+  ): AsyncGenerator<ColumnarReadResult<RowWithTracking<Pick<RowType, Columns[number]>>>, void, unknown>;
+
+  scanColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
+    options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly batchSize?: number },
+  ): AsyncGenerator<ColumnarReadResult<Pick<RowType, Columns[number]>>, void, unknown>;
+
+  scanColumnar(options: ColumnarScanOptions<RowType> & { readonly includeRowTracking: true }): AsyncGenerator<ColumnarReadResult<RowWithTracking<RowType>>, void, unknown>;
+  scanColumnar(options?: ColumnarScanOptions<RowType>): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown>;
+
+  async *scanColumnar({ batchSize = 4096, ...options }: ColumnarScanOptions<RowType> = {}): AsyncGenerator<object, void, unknown> {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1) {throw new DeltaError('INVALID_ARGUMENT', 'Columnar batch size must be a positive safe integer');}
+    const names = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
+    if (options.includeRowTracking) {names.push('_metadata');}
+    const empty = (): Record<string, unknown[]> => Object.fromEntries(names.map((name) => [name, []]));
+    let columns = empty();
+    let count = 0;
+    for await (const batch of this._scanBatches(options)) {
+      for (const row of batch) {
+        throwIfAborted(options.signal);
+        for (const name of names) {requireDefined(columns[name]).push(unwrapPreservedVariantValue(own(row, name), true));}
+        if (++count === batchSize) {
+          yield schemaBackedColumnarResult<RowType>(columns, count);
+          columns = empty();
+          count = 0;
+        }
+      }
+    }
+    if (count) {yield schemaBackedColumnarResult<RowType>(columns, count);}
+  }
+
 read<const Columns extends readonly Extract<keyof RowType, string>[]>(
   options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true },
 ): Promise<Array<RowWithTracking<Pick<RowType, Columns[number]>>>>;
@@ -398,7 +444,7 @@ async history(options: HistoryOptions = {}): Promise<(CommitInfo & { version: bi
     if (options === null || typeof options !== 'object') {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta history options');}
     const { limit = Infinity } = options;
     if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 0)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta history limit');}
-    const index = await listLog(this._storage);
+    const index = await listLog(this._storage, undefined, true);
     const versions = [...index.commits.keys()].filter((version) => version <= this.version)
       .sort((a, b) => a > b ? -1 : 1).slice(0, limit);
     const { recentCommits } = this._state;

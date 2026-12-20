@@ -166,12 +166,14 @@ test('uses functional update patches and validates columnar source names', async
   const table = await createTable(await directory(t), tableSchema, { rows: [{ id: 1 }] });
   const updated = await table.update({ where: { op: 'eq', column: 'id', value: 1 }, values: (row) => ({ id: row.id + 1 }) });
   assert.deepEqual(await updated.read(), [{ id: 2 }]);
-  await assert.rejects(updated.appendColumnar({ rowCount: 1, columns: { other: [3] } }, {
+  await assert.rejects(updated.append({ rowCount: 1, columns: { other: [3] } }, {
     sourceSchema: tableSchema,
   }), /Unknown Delta source column/);
 
-  const cdf = await createTable(await directory(t), tableSchema, { changeDataFeed: true });
-  await assert.rejects(cdf.overwriteColumnar({ rowCount: 0, columns: {} }), /without change data feed/);
+  const cdf = await createTable(await directory(t), tableSchema, { changeDataFeed: true, rows: [{ id: 1 }] });
+  const replaced = await cdf.overwrite({ rowCount: 1, columns: { id: [2] } });
+  assert.deepEqual((await Array.fromAsync(replaced.changes(1))).map(({ id, _change_type }) => [id, _change_type]),
+    [[1, 'delete'], [2, 'insert']]);
 });
 
 

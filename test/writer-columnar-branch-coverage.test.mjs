@@ -68,9 +68,10 @@ test('copies supported typed columns and routes one or multiple partition keys',
 });
 
 test('validates columnar types and writes Variant columns with preserved JSON nulls', async () => {
-  await assert.rejects(commitPlan(storage(), plan(schema(field('ratio', 'double')), {
-    columnar: { rowCount: 1, columns: { ratio: [1] } },
-  })), /supports integer, long, string and Variant/);
+  const doubles = await commitPlan(storage(), plan(schema(field('ratio', 'double')), {
+    columnar: { rowCount: 1, columns: { ratio: [1.25] } },
+  }));
+  assert.equal(doubles.filter(({ add }) => add).length, 1);
   await assert.rejects(commitPlan(storage(), plan(schema(field('id')), {
     columnar: { rowCount: 1, columns: null },
   })), /column vectors by name/);
@@ -105,7 +106,8 @@ test('validates column vectors when compaction uses the row fallback', async () 
   await assert.rejects(compact({ rowCount: -1, columns: {} }), /columnar row count/);
   await assert.rejects(compact({ rowCount: 1.5, columns: {} }), /columnar row count/);
   await assert.rejects(compact({ rowCount: 1, columns: null }), /column vectors by name/);
-  await assert.rejects(compact({ rowCount: 1, columns: {} }, schema(field('ratio', 'double'))), /supports integer, long, string and Variant/);
+  const doubles = await compact({ rowCount: 1, columns: { ratio: [1.25] } }, schema(field('ratio', 'double')));
+  assert.equal(doubles.filter(({ add }) => add).length, 1);
   await assert.rejects(compact({ rowCount: 1, columns: { unknown: [1] } }), /Unknown Delta column/);
   await assert.rejects(compact({ rowCount: 1, columns: { id: null } }), /invalid vector length/);
   await assert.rejects(compact({ rowCount: 1, columns: { id: 1 } }), /invalid vector length/);

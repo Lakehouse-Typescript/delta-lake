@@ -136,12 +136,12 @@ export function actionKey(file: { readonly path: string; readonly deletionVector
 
 const readerFeatures = new Set([
   'columnMapping', 'deletionVectors', 'timestampNtz', 'v2Checkpoint', 'typeWidening', 'typeWidening-preview',
-  'vacuumProtocolCheck', 'variantType', 'variantShredding',
+  'vacuumProtocolCheck', 'variantType', 'variantShredding', 'catalogManaged',
 ]);
 const writableFeatures = new Set([
   'appendOnly', 'invariants', 'checkConstraints', 'changeDataFeed', 'generatedColumns',
   'columnMapping', 'identityColumns', 'deletionVectors', 'timestampNtz', 'v2Checkpoint', 'typeWidening', 'typeWidening-preview', 'materializePartitionColumns',
-  'inCommitTimestamp', 'vacuumProtocolCheck', 'allowColumnDefaults', 'domainMetadata', 'rowTracking', 'clustering', 'variantType', 'variantShredding',
+  'inCommitTimestamp', 'vacuumProtocolCheck', 'allowColumnDefaults', 'domainMetadata', 'rowTracking', 'clustering', 'variantType', 'variantShredding', 'catalogManaged',
 ]);
 
 const legacyWriterFeatures: readonly (readonly string[])[] = [
@@ -189,6 +189,7 @@ function checkReaderFeatures(protocol: Protocol): void {
   }
   checkFeaturePair(protocol, 'variantType');
   checkFeaturePair(protocol, 'variantShredding');
+  checkFeaturePair(protocol, 'catalogManaged');
   if (protocol.readerFeatures?.includes('variantShredding') || protocol.writerFeatures?.includes('variantShredding')) {
     checkFeaturePair(protocol, 'variantType', 'Delta variantShredding requires the variantType reader and writer features');
   }

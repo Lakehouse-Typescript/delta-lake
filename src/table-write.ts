@@ -1,47 +1,31 @@
-import { setTimeout as delay } from 'node:timers/promises';
-import type { SnapshotState } from './log.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { clusteringDomain, clusteringProvider, compareRowsByClusteringColumns, parseClusteringColumns } from './clustering.js';
 import { compactionBins, fastCompactionBatch } from './compaction.js';
-import { DEFAULT } from './expressions.js';
-import type { WriteExpressions } from './expressions.js';
 import { normalizeReplacement } from './flat-row-normalizer.js';
 import { requireColumns } from './column-projection.js';
 import { DeltaCommitConflictError } from './log.js';
 import { readDataBatches, readDataRows } from './parquet.js';
 import { bindPartitionKey } from './partition.js';
-import { bindPredicate } from './predicate.js';
 import { bindRowFilter } from './row-filter.js';
-import { checkWriter, columnMapping, columnMappingMaxId, type Action, type AddFile, type Metadata, type Protocol } from './protocol.js';
-import { checkRow, minLong, normalizeField, normalizeRow, own, requireRow, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { checkWriter, columnMapping, columnMappingMaxId, type AddFile } from './protocol.js';
+import { minLong, normalizeRow, requireRow, rowNormalizer, validateSchema, type DeltaSchema, type Row } from './schema.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
-import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarAppend, type CompactionBatch, type RewriteEvent } from './writer.js';
-import { isChangeType, materializedRowIdProperty, materializedRowCommitVersionProperty, rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, clusteringFileIsSorted, transactionId, changed, preserveWriteExpressions, mergeIdentityHighWaterMarks, mergeKey } from './table-support.js';
-import type { DeltaTable, DeleteOptions, WriteOptions, OverwriteOptions, ReplaceSchemaOptions, AppendOptions, MergeOptions, UpdateOptions } from './table.js';
+import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarBatch, type CompactionBatch, type RewriteEvent } from './writer.js';
+import { materializedRowIdProperty, materializedRowCommitVersionProperty, rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, clusteringFileIsSorted, transactionId, changed, preserveWriteExpressions, mergeIdentityHighWaterMarks } from './table-support.js';
+import type { DeltaTable, ConflictRetryOptions, DeleteOptions, WriteOptions, OverwriteOptions, ReplaceSchemaOptions, AppendOptions, StreamingAppendOptions, MergeOptions, KeyMergeOptions, ExpressionMergeOptions, UpdateOptions } from './table.js';
 import { schemaBackedReadRow } from './read-row.js';
 import { DeltaTableRead } from './table-read.js';
 import { throwIfAborted } from './progress.js';
-
-type MergeEvolution = ReturnType<typeof planSourceSchema>;
-type MergeSchemaChange = { schema: DeltaSchema; protocol: Protocol; metadata: Metadata; actions: Action[] };
+import { waitForWriteRetry, writeRetryCount } from './write-retry.js';
+import { expressionMerge } from './table-merge-expressions.js';
+import { catalogMaintenance } from './catalog-storage.js';
+import {
+  validateMergePolicy, validateMergeFields, validateEvolutionKeys, sourceNormalizer, collectMergeSourceRows,
+  mergeSourceFiles, mergeTransform, mergeInserts, normalizeMergeChanges, type MergeSetup,
+} from './table-merge.js';
 
 const defaultAppendConflictRetries = 8;
-const appendConflictRetryInitialDelayMs = 10;
-const appendConflictRetryMaxDelayMs = 250;
-
-async function waitForAppendConflictRetry(attempt: number, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  const maximumDelay = Math.min(
-    appendConflictRetryInitialDelayMs * 2 ** attempt,
-    appendConflictRetryMaxDelayMs,
-  );
-  const delayMs = Math.floor(Math.random() * (maximumDelay + 1));
-  if (delayMs > 0) {
-    await delay(delayMs, undefined, signal === undefined ? undefined : { signal });
-  }
-  signal?.throwIfAborted();
-}
 
 type WriteInput<Options, Field extends string, Fallback extends object> =
   [Options] extends [Readonly<Record<Field, infer Schema extends DeltaSchema>>] ? DeltaWriteRow<Schema> : Fallback;
@@ -49,166 +33,89 @@ type WriteResult<Options, Field extends string, Unchanged> = Field extends keyof
   ? [Options[Field]] extends [undefined] ? Unchanged : DeltaTable : Unchanged;
 type OverwriteResult<Options, Unchanged> = [Options] extends [ReplaceSchemaOptions<infer Schema>]
   ? DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>> : WriteResult<Options, 'schema', Unchanged>;
+type MergeResult<Options, Unchanged> = Options extends ExpressionMergeOptions
+  ? 'evolveSchema' extends keyof Options ? true extends Options['evolveSchema'] ? DeltaTable : Unchanged : Unchanged
+  : WriteResult<Options, 'sourceSchema', Unchanged>;
 
-interface MergeSetup {
-  readonly schema: DeltaSchema;
-  readonly nextSchema: DeltaSchema;
-  readonly metadata: Metadata;
-  readonly protocol: Protocol;
-  readonly fields: readonly DeltaField[];
-  readonly matched: NonNullable<MergeOptions['whenMatched']>;
-  readonly unmatched: NonNullable<MergeOptions['whenNotMatched']>;
-  readonly evolution: MergeEvolution | undefined;
-  readonly extra: MergeSchemaChange | undefined;
-  readonly expressions: WriteExpressions | undefined;
-  readonly sourceByKey: Map<unknown, Row>;
-  readonly withoutKeys: Row[];
-  readonly normalizeOutput: (row: Row) => Row;
-  readonly files: Iterable<AddFile, void, unknown>;
+function isRowInput<Value extends object>(input: readonly Value[] | ColumnarBatch): input is readonly Value[] {
+  return Array.isArray(input);
 }
 
-function validateMergePolicy<RowType extends object>(options: MergeOptions<RowType>): { matched: MergeSetup['matched']; unmatched: MergeSetup['unmatched'] } {
-  if (!options.keys.length) {throw new DeltaError('INVALID_OPERATION', 'Delta merge requires at least one key column');}
-  const matched = options.whenMatched ?? 'update';
-  const unmatched = options.whenNotMatched ?? 'insert';
-  if (!['update', 'delete', 'keep'].includes(matched) || !['insert', 'ignore'].includes(unmatched)) {
-    throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta merge policy');
-  }
-  return { matched, unmatched };
-}
-
-function validateMergeFields(schema: DeltaSchema, keys: readonly string[]): DeltaField[] {
-  const fields = requireColumns(schema, keys);
-  if (fields.some((field) => typeof field.type !== 'string' || field.type === 'binary'
-    || field.type === 'variant' || field.type === 'void')) {
-    throw new DeltaError('INVALID_OPERATION', 'Delta merge keys must be scalar, comparable columns');
-  }
-  return [...fields];
-}
-
-function validateEvolutionKeys(evolution: MergeEvolution | undefined, keys: readonly string[]): void {
-  if (!evolution) {return;}
-  const sourceNames = new Set(evolution.sourceColumns.values());
-  const missing = keys.find((name) => !sourceNames.has(name));
-  if (missing !== undefined) {throw new DeltaError('INVALID_OPERATION', `Missing Delta merge key in source schema: ${missing}`);}
-}
-
-function sourceNormalizer(
-  schema: DeltaSchema, evolution: MergeEvolution | undefined, expressions: WriteExpressions | undefined,
-): (row: Row) => Row {
-  if (evolution) {return evolution.normalize;}
-  const sourceColumns = new Set(schema.fields.map(({ name }) => name));
-  if (expressions) {return (row) => {checkRow(row, sourceColumns); return row;};}
-  return (row) => {
-    checkRow(row, sourceColumns);
-    const normalized: Row = {};
-    for (const field of schema.fields) {
-      if (Object.hasOwn(row, field.name)) {setRowValue(normalized, field.name, normalizeField(row, field));}
-    }
-    return normalized;
-  };
-}
-
-function mergeSourceKey(
-  row: Row, fields: readonly DeltaField[], keys: readonly string[], expressions: WriteExpressions | undefined,
-): unknown {
-  const values = expressions ? Object.fromEntries(fields.map((field) => {
-    const value = own(row, field.name);
-    return [field.name, value == null || value === DEFAULT ? null : normalizeField(row, field)];
-  })) : row;
-  return mergeKey(values, keys);
-}
-
-function collectMergeSourceRows(
-  source: readonly Row[], keys: readonly string[], fields: readonly DeltaField[],
-  evolution: MergeEvolution | undefined, normalize: (row: Row) => Row, expressions: WriteExpressions | undefined,
-): { sourceByKey: Map<unknown, Row>; withoutKeys: Row[] } {
-  const sourceByKey = new Map<unknown, Row>();
-  const withoutKeys: Row[] = [];
-  for (const input of source) {
-    const row = normalize(input);
-    const projected = evolution ? evolution.project(row) : row;
-    const key = mergeSourceKey(projected, fields, keys, expressions);
-    if (key === undefined) {withoutKeys.push(row); continue;}
-    if (sourceByKey.has(key)) {throw new DeltaError('INVALID_OPERATION', 'Delta merge has multiple source rows for a key');}
-    sourceByKey.set(key, row);
-  }
-  return { sourceByKey, withoutKeys };
-}
-
-function mergeSourceFiles(
-  sourceByKey: ReadonlyMap<unknown, Row>, keys: readonly string[], schema: DeltaSchema,
-  active: SnapshotState['active'], metadata: Metadata, protocol: Protocol,
-): Iterable<AddFile, void, unknown> {
-  if (!sourceByKey.size) {return [];}
-  if (keys.length !== 1 || sourceByKey.size > 4096) {return active.values();}
-  const membership = bindPredicate({ op: 'in', column: requireDefined(keys[0]), values: [...sourceByKey.keys()] }, schema);
-  const partitions = new Set(metadata.partitionColumns);
-  const mapping = columnMapping(protocol, metadata);
-  return [...active.values()].filter((file) => membership.forFile(file, partitions, mapping) !== false);
-}
-
-function mergeTransform(setup: MergeSetup, seen: Set<unknown>): (row: Row) => Row | null | undefined {
-  return (row) => {
-    const key = mergeKey(row, setup.fields.map(({ name }) => name));
-    const match = key === undefined ? undefined : setup.sourceByKey.get(key);
-    if (!match) {return;}
-    seen.add(requireDefined(key));
-    if (setup.matched === 'keep') {return;}
-    if (setup.matched === 'delete') {return null;}
-    const patch = setup.evolution ? setup.evolution.merge(row, match) : match;
-    if (setup.expressions) {return setup.expressions.update(row, patch);}
-    return setup.normalizeOutput({ ...row, ...patch });
-  };
-}
-
-function mergeInserts(setup: MergeSetup, seen: ReadonlySet<unknown>): Row[] {
-  if (setup.unmatched !== 'insert') {return [];}
-  const remaining = [...setup.sourceByKey].filter(([key]) => !seen.has(key)).map(([, row]) => row);
-  const inserts = [...setup.withoutKeys, ...remaining];
-  if (!setup.evolution && !setup.expressions) {return inserts;}
-  return inserts.map((row) => setup.normalizeOutput(setup.evolution ? setup.evolution.project(row) : row));
-}
-
-function normalizeMergeChanges(changes: Row[], setup: MergeSetup): void {
-  if (setup.nextSchema === setup.schema) {return;}
-  for (let index = 0; index < changes.length; index++) {
-    const { _change_type, ...row } = requireDefined(changes[index]);
-    if (!isChangeType(_change_type)) {throw new DeltaError('INVALID_METADATA', 'Invalid Delta change type');}
-    changes[index] = changed(setup.normalizeOutput(row), _change_type);
-  }
-}
 export abstract class DeltaTableWrite<
   Self extends DeltaTableWrite<Self, RowType, WriteRow>, RowType extends object = Row, WriteRow extends object = RowType,
 > extends DeltaTableRead<Self, RowType> {
-  append<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
-    rows: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[], options?: Options,
-  ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
-  async append(rows: readonly object[], options: AppendOptions = {}): Promise<object> {
-    return this._append(Array.from(rows, requireRow), options);
+  private async _mutate(
+    options: ConflictRetryOptions & Pick<WriteOptions, 'signal'>, canReplan: boolean, operation: (table: Self) => Promise<Self>,
+  ): Promise<Self> {
+    const retries = writeRetryCount(options.retries, 0, 'Mutation');
+    if (retries && !canReplan) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Conflict retries require a mutation without callbacks or schema replacement');
+    }
+    let table = this._sameSnapshot();
+    const refresh = async (): Promise<Self> => {
+      throwIfAborted(options.signal);
+      const latest = await table._refreshForWrite();
+      const base = this._state;
+      const next = latest._state;
+      if (base.metadata.id !== next.metadata.id || base.metadata.schemaString !== next.metadata.schemaString
+        || JSON.stringify(base.metadata.partitionColumns) !== JSON.stringify(next.metadata.partitionColumns)
+        || JSON.stringify(base.protocol) !== JSON.stringify(next.protocol)) {
+        throw new DeltaError('COMMIT_CONFLICT', 'Delta table definition changed during mutation; plan again on the latest snapshot');
+      }
+      return latest;
+    };
+    if (retries) {table = await refresh();}
+    for (let attempt = 0; ; attempt++) {
+      throwIfAborted(options.signal);
+      try {return await operation(table);}
+      catch (error) {
+        if (!(error instanceof DeltaCommitConflictError) || attempt >= retries) {throw error;}
+        await waitForWriteRetry(attempt, options.signal);
+        table = await refresh();
+      }
+    }
   }
 
-  appendColumnar<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
-    input: ColumnarAppend<WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>>, options?: Options,
+  append<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
+    input: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[] | ColumnarBatch<WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>>,
+    options?: Options,
   ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
-  async appendColumnar(input: ColumnarAppend, options: AppendOptions = {}): Promise<object> {
-    if (this._changeData()) {throw new DeltaError('INVALID_OPERATION', 'Columnar append currently supports tables without change data feed');}
-    return this._append([], options, input);
+  async append(input: readonly object[] | ColumnarBatch, options: AppendOptions = {}): Promise<object> {
+    throwIfAborted(options.signal);
+    return isRowInput(input)
+      ? this._append(Array.from(input, requireRow), options)
+      : this._append([], options, input);
+  }
+
+  /** Atomically appends a one-shot stream of batches. Conflicts are returned to the caller. */
+  async appendBatches(
+    batches: AsyncIterable<ColumnarBatch<WriteRow>, void, unknown> | Iterable<ColumnarBatch<WriteRow>, void, unknown>,
+    options: StreamingAppendOptions = {},
+  ): Promise<Self> {
+    throwIfAborted(options.signal);
+    const transaction = transactionId(options.transaction);
+    let table = this._sameSnapshot();
+    if (transaction) {
+      table = await this._refreshForWrite();
+      if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
+      if ((table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version)) {return table;}
+    }
+    const stream = (async function* () {for await (const batch of batches) {yield batch;}})();
+    return table._write('WRITE', [], { mode: 'Append' }, options, { columnarBatches: stream, transaction });
   }
 
 /** @internal */
-protected async _append(rows: readonly Row[], options: AppendOptions, columnar?: ColumnarAppend): Promise<Self> {
+protected async _append(rows: readonly Row[], options: AppendOptions, columnar?: ColumnarBatch): Promise<Self> {
     const transaction = transactionId(options.transaction);
-    const retries = options.retries ?? defaultAppendConflictRetries;
-    if (!Number.isSafeInteger(retries) || retries < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Append retries must be a non-negative integer');}
+    const retries = writeRetryCount(options.retries, defaultAppendConflictRetries, 'Append');
     let table: Self = this._sameSnapshot();
     for (let attempt = 0; ; attempt++) {
+      throwIfAborted(options.signal);
       if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
       if (transaction && (table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version)) {return table;}
       if (columnar === undefined && rows.length === 0 && !transaction && options.sourceSchema === undefined) {return table;}
       try {
         if (columnar !== undefined) {
-          if (table._changeData()) {throw new DeltaError('INVALID_OPERATION', 'Columnar append currently supports tables without change data feed');}
           columnar = captureColumnarInput(columnar);
         }
         if (options.sourceSchema === undefined) {
@@ -218,21 +125,16 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
         const evolution = planSourceSchema(schema, options.sourceSchema, protocol, metadata);
         const extra = evolution.schema === schema ? {} : table._schemaChange(evolution.schema, evolution.configuration);
         if (columnar) {
-          const columns = Object.fromEntries(Object.entries(columnar.columns).map(([name, vector]) => {
-            const target = evolution.sourceColumns.get(name);
-            if (target === undefined) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta source column: ${name}`);}
-            return [target, vector];
-          }));
-          return await table._write('WRITE', [], { mode: 'Append' }, options, {
-            ...extra, transaction, columnar: { ...columnar, columns },
-          });
+          const unknown = Object.keys(columnar.columns).find((name) => !evolution.sourceColumns.has(name));
+          if (unknown !== undefined) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta source column: ${unknown}`);}
         }
-        const incoming = Array.from(rows, (row) => evolution.project(evolution.normalize(row)));
+        const source = columnar ? rowsFromColumns(columnar, options.sourceSchema) : rows;
+        const incoming = Array.from(source, (row) => evolution.project(evolution.normalize(row)));
         if (incoming.length === 0 && evolution.schema === schema && !transaction) {return table;}
         return await table._write('WRITE', incoming, { mode: 'Append' }, options, { ...extra, transaction });
       } catch (error) {
         if (!(error instanceof DeltaCommitConflictError) || attempt >= retries) {throw error;}
-        await waitForAppendConflictRetry(attempt, options.signal);
+        await waitForWriteRetry(attempt, options.signal);
         table = await table._refreshForWrite();
       }
     }
@@ -241,14 +143,32 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
   overwrite<const Options extends OverwriteOptions<RowType> = Exclude<
     OverwriteOptions<RowType>, ReplaceSchemaOptions
   >>(
-    rows: readonly WriteInput<NoInfer<Options>, 'schema', WriteRow>[], options?: Options,
+    input: readonly WriteInput<NoInfer<Options>, 'schema', WriteRow>[] | ColumnarBatch<WriteInput<NoInfer<Options>, 'schema', WriteRow>>,
+    options?: Options,
   ): Promise<OverwriteResult<Options, Self>>;
-  async overwrite(rows: readonly Row[], options: OverwriteOptions<RowType> = {}): Promise<object> {
-    return this._overwrite(rows, options);
+  async overwrite(input: readonly Row[] | ColumnarBatch, options: OverwriteOptions<RowType> = {}): Promise<object> {
+    throwIfAborted(options.signal);
+    const captured = isRowInput(input) ? input : captureColumnarInput(input);
+    return this._mutate(options, typeof options.where !== 'function' && options.schema === undefined,
+      (table) => table._overwriteInput(captured, options));
+  }
+
+  private async _overwriteInput(input: readonly Row[] | ColumnarBatch, options: OverwriteOptions<RowType>): Promise<Self> {
+    if (isRowInput(input)) {return this._overwrite(input, options);}
+    const columnar = input;
+    if (options.where !== undefined || options.dynamicPartitions === true || options.schema !== undefined
+      || options.partitionBy !== undefined || this._changeData()) {
+      return this._overwrite(rowsFromColumns(columnar, options.schema ?? this._state.schema), options);
+    }
+    this._checkRewrite();
+    return this._write('WRITE', [], { mode: 'Overwrite' }, options, {
+      remove: [...this._state.active.values()], columnar,
+    });
   }
 
 /** @internal */
 protected async _overwrite(rows: readonly Row[], options: OverwriteOptions<RowType>): Promise<Self> {
+    throwIfAborted(options.signal);
     const { where, dynamicPartitions, schema, partitionBy } = options;
     if (where !== undefined && dynamicPartitions === true || (where !== undefined || dynamicPartitions === true) && schema !== undefined) {
       throw new DeltaError('INVALID_OPERATION', 'Predicate overwrite, dynamic partition overwrite, and schema replacement are separate write modes');
@@ -281,31 +201,15 @@ protected async _overwrite(rows: readonly Row[], options: OverwriteOptions<RowTy
     const cdf = this._changeData();
     const materialized = cdf && expressions ? Array.from(rows, expressions.insert) : rows;
     const changes = cdf ? [
-      ...(await this.read()).map((row) => changed(requireRow(row), 'delete')),
+      ...(await this.read(options.signal ? { signal: options.signal } : {})).map((row) => changed(requireRow(row), 'delete')),
       ...materialized.map((row) => changed(expressions ? row : normalizeRow(row, this._state.schema), 'insert')),
     ] : undefined;
     return this._rewrite('WRITE', materialized, { mode: 'Overwrite' }, options, changes, expressions);
   }
 
-  overwriteColumnar<const Options extends OverwriteOptions<RowType> = Exclude<
-    OverwriteOptions<RowType>, ReplaceSchemaOptions
-  >>(
-    input: ColumnarAppend<WriteInput<NoInfer<Options>, 'schema', WriteRow>>, options?: Options,
-  ): Promise<OverwriteResult<Options, Self>>;
-  async overwriteColumnar(input: ColumnarAppend, options: OverwriteOptions<RowType> = {}): Promise<object> {
-    if (options.where !== undefined || options.dynamicPartitions === true || options.schema !== undefined) {
-      const schema = options.schema ?? this._state.schema;
-      return this._overwrite(rowsFromColumns(input, schema), options);
-    }
-    this._checkRewrite();
-    if (this._changeData()) {throw new DeltaError('INVALID_OPERATION', 'Columnar overwrite currently supports tables without change data feed');}
-    return this._write('WRITE', [], { mode: 'Overwrite' }, options, {
-      remove: [...this._state.active.values()], columnar: captureColumnarInput(input),
-    });
-  }
-
 /** @internal */
 protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptions<RowType>): Promise<Self> {
+    throwIfAborted(options.signal);
     const { schema, protocol, metadata, active } = this._state;
     const expressions = checkWriter(protocol, metadata, schema, false);
     const incoming = Array.from(rows, expressions?.insert ?? rowNormalizer(schema));
@@ -318,16 +222,17 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
       ? rowTrackingFields(protocol, metadata, schema) : undefined;
     const trackingFields = materializedTrackingFields(tracking);
     const storage = this._storage;
+    const signal = options.signal;
     const scan = async function* (file: AddFile): AsyncGenerator<Row, void, unknown> {
       if (!tracking) {
-        yield* readDataRows(storage, file, schema.fields, metadata.partitionColumns, mapping);
+        yield* readDataRows(storage, file, schema.fields, metadata.partitionColumns, mapping, undefined, { signal });
         return;
       }
       const positions: number[] = [];
       const defaults = rowTrackingDefaults(file);
       for await (const sourceBatch of readDataBatches(storage, file, [...schema.fields, ...trackingFields],
         metadata.partitionColumns, mapping, undefined, {
-          unmappedFields: new Set(trackingFields), onPhysicalRow: (position) => positions.push(position),
+          unmappedFields: new Set(trackingFields), onPhysicalRow: (position) => positions.push(position), signal,
         })) {
         for (let index = 0; index < sourceBatch.length; index++) {
           const source = requireDefined(sourceBatch[index]);
@@ -339,13 +244,17 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
       }
     };
     const where = options.where;
-    const matches = where === undefined
+    const filter = where === undefined
       ? undefined
-      : bindRowFilter(where, schema, 'overwrite filter', options.timeZone).matches;
+      : bindRowFilter(where, schema, 'overwrite filter', options.timeZone);
+    const matches = filter?.matches;
+    const partitionNames = new Set(metadata.partitionColumns);
 
     if (matches) {
       if (incoming.some((row) => !matches(schemaBackedReadRow<RowType>(row)))) {throw new DeltaError('INVALID_OPERATION', 'Incoming rows do not satisfy the overwrite predicate');}
       for (const file of active.values()) {
+        throwIfAborted(signal);
+        if (filter?.bound?.forFile(file, partitionNames, mapping) === false) {continue;}
         const kept: Row[] = [];
         let matched = false;
         for await (const row of scan(file)) {
@@ -364,6 +273,7 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
       const key = bindPartitionKey(partitions, mapping);
       const replaced = new Set(incoming.map(key.forRow));
       for (const file of active.values()) {
+        throwIfAborted(signal);
         if (!replaced.has(key.forFile(file.partitionValues))) {continue;}
         remove.push(file);
         if (changes) {for await (const row of scan(file)) {changes.push(changed(row, 'delete'));}}
@@ -374,14 +284,23 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
   }
 
 async delete(options: DeleteOptions<RowType>): Promise<Self> {
+  return this._mutate(options ?? {}, typeof options?.where !== 'function', (table) => table._delete(options));
+}
+
+private async _delete(options: DeleteOptions<RowType>): Promise<Self> {
     const where = options?.where;
     const expressions = this._checkRewrite();
     if (!where) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta delete predicate');}
-    const plan = await this._collectRewrites(() => null, where, this._state.active.values(), expressions, options.timeZone);
+  const plan = await this._collectRewrites(() => null, where, this._state.active.values(), expressions, options.timeZone, options.signal);
     return this._write('DELETE', [], {}, options, { ...plan, writeExpressions: expressions });
   }
 
 async update(options: UpdateOptions<RowType>): Promise<Self> {
+  const canReplan = typeof options?.where !== 'function' && typeof options?.values !== 'function';
+  return this._mutate(options ?? {}, canReplan, (table) => table._update(options));
+}
+
+private async _update(options: UpdateOptions<RowType>): Promise<Self> {
     const where = options?.where;
     const values = options?.values;
     const expressions = this._checkRewrite();
@@ -391,12 +310,12 @@ async update(options: UpdateOptions<RowType>): Promise<Self> {
     const plan = await this._collectRewrites((row) => {
       const patch = typeof values === 'function' ? values(schemaBackedReadRow<RowType>(row)) : values;
       return expressions ? expressions.update(row, patch) : normalize({ ...row, ...patch });
-    }, where, this._state.active.values(), expressions, options.timeZone);
+    }, where, this._state.active.values(), expressions, options.timeZone, options.signal);
     return this._write('UPDATE', [], {}, options, { ...plan, writeExpressions: expressions });
   }
 
 /** @internal */
-protected _prepareMerge(source: readonly Row[], options: MergeOptions<RowType>): MergeSetup {
+protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType>): MergeSetup {
     const { schema, metadata, protocol, active } = this._state;
     const { matched, unmatched } = validateMergePolicy(options);
     const fields = validateMergeFields(schema, options.keys);
@@ -417,11 +336,21 @@ protected _prepareMerge(source: readonly Row[], options: MergeOptions<RowType>):
 
   merge<const Options extends MergeOptions<RowType>>(
     source: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[], options: Options,
-  ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
+  ): Promise<MergeResult<Options, Self>>;
   async merge(source: readonly Row[], options: MergeOptions<RowType>): Promise<object> {
+    return this._mutate(options ?? {}, true, (table) => table._merge(source, options));
+  }
+
+  private async _merge(source: readonly Row[], options: MergeOptions<RowType>): Promise<Self> {
+    if (options?.on !== undefined && options.keys !== undefined) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Delta merge keys and a SQL merge condition are mutually exclusive');
+    }
+    if (options?.on !== undefined) {return this._mergeExpression(source, options);}
+    if (!options || !Array.isArray(options.keys)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta merge keys or a SQL merge condition');}
     const setup = this._prepareMerge(source, options);
     const seen = new Set<unknown>();
-    const plan = await this._collectRewrites(mergeTransform(setup, seen), undefined, setup.files, setup.expressions);
+    const plan = await this._collectRewrites(mergeTransform(setup, seen), undefined, setup.files, setup.expressions, 'UTC', options.signal);
+    plan.rowMetrics.source = source.length;
   const changeData = this._changeData();
   const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {
     for await (const event of plan.rewriteEvents) {
@@ -432,18 +361,59 @@ protected _prepareMerge(source: readonly Row[], options: MergeOptions<RowType>):
       } else {yield event;}
     }
     const inserts = mergeInserts(setup, seen);
+    plan.rowMetrics.inserted = inserts.length;
     if (inserts.length) {yield { type: 'rows', rows: inserts };}
     if (changeData && inserts.length) {
       yield { type: 'changes', rows: inserts.map((row) => changed(row, 'insert')) };
     }
   })();
   return this._write('MERGE', [], {}, options, {
-    ...setup.extra, rewriteEvents, writeExpressions: setup.expressions,
+    ...setup.extra, rewriteEvents, rowMetrics: plan.rowMetrics, writeExpressions: setup.expressions,
   });
+  }
+
+  private async _mergeExpression(source: readonly Row[], options: ExpressionMergeOptions<RowType>): Promise<Self> {
+    const { schema, metadata, protocol, active } = this._state;
+    if (options.evolveSchema !== undefined && typeof options.evolveSchema !== 'boolean') {
+      throw new DeltaError('INVALID_ARGUMENT', 'Expected a boolean Delta merge schema evolution setting');
+    }
+    if (options.evolveSchema && options.sourceSchema === undefined) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Delta merge schema evolution requires a source schema');
+    }
+    const evolution = options.evolveSchema && options.sourceSchema
+      ? planSourceSchema(schema, options.sourceSchema, protocol, metadata) : undefined;
+    const nextSchema = evolution?.schema ?? schema;
+    const extra = evolution && nextSchema !== schema ? this._schemaChange(nextSchema, evolution.configuration) : undefined;
+    const removesFiles = Boolean(options.whenMatched?.length || options.whenNotMatchedBySource?.length);
+    const expressions = checkWriter(extra?.protocol ?? protocol, extra?.metadata ?? metadata, nextSchema, removesFiles);
+    const merge = expressionMerge(source, options, schema, nextSchema, evolution, expressions);
+    const files = source.length || options.whenNotMatchedBySource?.length ? active.values() : [];
+    const plan = await this._collectRewrites(merge.transform, undefined, files, expressions, options.timeZone, options.signal);
+    plan.rowMetrics.source = source.length;
+    const changeData = this._changeData();
+    const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {
+      for await (const event of plan.rewriteEvents) {
+        if (event.type === 'changes' && nextSchema !== schema) {
+          const changes = [...event.rows];
+          normalizeMergeChanges(changes, {
+            schema, nextSchema, expressions, normalizeOutput: rowNormalizer(nextSchema),
+          });
+          yield { ...event, rows: changes };
+        } else {yield event;}
+      }
+      const inserts = merge.inserts();
+      plan.rowMetrics.inserted = inserts.length;
+      if (inserts.length) {yield { type: 'rows', rows: inserts };}
+      if (changeData && inserts.length) {
+        yield { type: 'changes', rows: inserts.map((row) => changed(row, 'insert')) };
+      }
+    })();
+    return this._write('MERGE', [], {}, options, { ...extra, rewriteEvents, rowMetrics: plan.rowMetrics, writeExpressions: expressions });
   }
 
 async optimize(options: WriteOptions & { readonly copyRowGroups?: boolean } = {}): Promise<Self> {
     throwIfAborted(options.signal);
+    await catalogMaintenance(this._storage, 'optimize', this.version);
     const { active, metadata, schema, protocol } = this._state;
     const maxRows = options.maxRowsPerFile ?? 100_000;
     if (!Number.isSafeInteger(maxRows) || maxRows < 1) {throw new DeltaError('INVALID_ARGUMENT', 'maxRowsPerFile must be a positive safe integer');}

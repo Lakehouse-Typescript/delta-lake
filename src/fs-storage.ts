@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { dirname, isAbsolute, parse, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { throwIfAborted } from './progress.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
@@ -242,6 +242,30 @@ export class FileStorage implements DeltaStorage {
 
   async listFrom(directory: string, firstName: string): Promise<readonly StorageEntry[]> {
     return (await this.list(directory)).filter(({ name }) => name >= firstName);
+  }
+
+  async listWithModificationTimes(directory: string): Promise<readonly StorageEntry[]> {
+    const path = await this.#containedPath(directory);
+    try {
+      const files = (await readdir(path, { withFileTypes: true })).filter((entry) => entry.isFile());
+      const entries: StorageEntry[] = [];
+      for (let start = 0; start < files.length; start += 32) {
+        const batch = await Promise.all(files.slice(start, start + 32).map(async ({ name }) => {
+          try {
+            const info = await lstat(join(path, name));
+            return info.isFile() ? { name, modifiedAt: info.mtimeMs } : undefined;
+          } catch (error) {
+            if (hasErrorCode(error, 'ENOENT')) {return undefined;}
+            throw error;
+          }
+        }));
+        for (const entry of batch) {if (entry !== undefined) {entries.push(entry);}}
+      }
+      return entries;
+    } catch (error) {
+      if (hasErrorCode(error, 'ENOENT')) {return [];}
+      throw error;
+    }
   }
 
   async directoryIdentity(directory: string): Promise<string | undefined> {

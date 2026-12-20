@@ -179,6 +179,14 @@ function normalizeRemove(file: RemoveFile): RemoveFile {
   };
 }
 
+function normalizeCommitInfo(input: Action): Action {
+  const readVersion = input.commitInfo?.readVersion;
+  if (input.commitInfo && typeof readVersion === 'number' && Number.isSafeInteger(readVersion)) {
+    return { commitInfo: { ...input.commitInfo, readVersion: BigInt(readVersion) } };
+  }
+  return input;
+}
+
 function normalizeAction(input: unknown): Action {
   if (!isAction(input)) {
     if (isRecord(input)) {
@@ -210,7 +218,7 @@ function normalizeAction(input: unknown): Action {
     const { lastUpdated: _lastUpdated, ...transaction } = input.txn;
     return { txn: transaction };
   }
-  return input;
+  return normalizeCommitInfo(input);
 }
 
 export function decodeActions(bytes: Uint8Array, filename: string): Action[] {

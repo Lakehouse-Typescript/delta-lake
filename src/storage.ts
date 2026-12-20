@@ -18,6 +18,8 @@ export interface StorageFile {
 /** Keys are decoded, slash-separated paths relative to the table root. */
 export interface DeltaStorage {
   list(directory: string): Promise<readonly StorageEntry[]>;
+  /** Lists files with their modification times when the storage can provide them efficiently. */
+  listWithModificationTimes?(directory: string): Promise<readonly StorageEntry[]>;
   /** Returns entries whose names are at or after the inclusive lexical lower bound. */
   listFrom?(directory: string, firstName: string): Promise<readonly StorageEntry[]>;
   /** Identifies the current directory generation, stable through ordinary writes. */

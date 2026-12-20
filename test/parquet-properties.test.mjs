@@ -38,7 +38,7 @@ test('Parquet properties apply to new row groups and replace incompatible groups
   const ids = BigInt64Array.from({ length: 300 }, (_, index) => 9_007_199_254_740_991n + BigInt(index));
   const labels = Array.from(ids, (_, index) => index % 7 ? `group-${index % 2}` : null);
   const expected = [{ id: 0n, label: 'old' }, ...Array.from(ids, (id, index) => ({ id, label: labels[index] }))];
-  table = await table.appendColumnar({ rowCount: ids.length, columns: { id: ids, label: labels } });
+  table = await table.append({ rowCount: ids.length, columns: { id: ids, label: labels } });
   const newFile = table.files().find(({ path }) => path !== old.path);
   const file = await assertParquet(root, newFile.path, 'UNCOMPRESSED', 'DATA_PAGE');
   assert.ok(file.row_groups[0].columns[1].meta_data.dictionary_page_offset > 0n);
@@ -64,7 +64,7 @@ test('DataPageV1 preserves nested rows and change data, and properties can switc
   const rows = [
     { id: 1, payload: null },
     { id: 2, payload: { amount: '100002.4567', ids: [], labels: new Map() } },
-    { id: 3, payload: { amount: '-1.4321', ids: [null, 71], labels: new Map([['東京', null], ['ok', 'yes']]) } },
+    { id: 3, payload: { amount: '-1.4321', ids: [null, 71], labels: new Map([['花束', null], ['ok', 'yes']]) } },
   ];
   table = await table.append(rows);
   await assertParquet(root, table.files()[0].path, 'GZIP', 'DATA_PAGE');

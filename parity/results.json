@@ -11,7 +11,7 @@
     "spark-delta"
   ],
   "typescriptRuntime": "node",
-  "elapsedSeconds": 116.8,
+  "elapsedSeconds": 80.6,
   "operations": [
     {
       "id": "01-create-empty",
@@ -501,6 +501,17 @@
         "typescript": "pass",
         "delta-rs": "pass",
         "spark-delta": "pass"
+      }
+    },
+    {
+      "id": "51-merge-clauses",
+      "results": {
+        "typescript": "pass",
+        "delta-rs": "pass",
+        "spark-delta": "pass",
+        "cross-read delta-rs": "pass",
+        "cross-read spark-delta": "pass",
+        "cross-read rust-kernel": "pass"
       }
     }
   ]

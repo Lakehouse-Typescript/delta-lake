@@ -13,6 +13,7 @@ import type { Metadata, Protocol } from './protocol.js';
 import { containsType, isRecord, requireRow, validateSchema } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
+import { throwIfAborted } from './progress.js';
 import { checkChangeColumns, assignMapping, captureColumnarInput, commitPlan } from './writer.js';
 import type { CreateOptions, TableLocation } from './table.js';
 import {
@@ -161,6 +162,7 @@ function createMetadata(
 export async function createTable<RowType extends object = Row>(
   location: TableLocation, initialSchema: DeltaSchema, options: CreateOptions<RowType>,
 ): Promise<{ storage: DeltaStorage; state: SnapshotState }> {
+  throwIfAborted(options.signal);
   validateSchema(initialSchema);
   if (options.rows !== undefined && options.columnar !== undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors');}
   const columnar = options.columnar ? captureColumnarInput(options.columnar) : undefined;
@@ -183,6 +185,7 @@ export async function createTable<RowType extends object = Row>(
     rowIdHighWaterMark: options.rowTracking ? -1n : undefined,
     rowTrackingDomainMetadataPresent: false,
     maxRowsPerFile: options.maxRowsPerFile,
+    signal: options.signal, onProgress: options.onProgress,
   });
   const snapshot = await captureSnapshotIdentity(storage, snapshotAfterCommit(0n, actions));
   await checkpointIfDue(storage, snapshot);

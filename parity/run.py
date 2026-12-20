@@ -18,7 +18,7 @@ WRITES = {
     "31-idempotent-append", "32-overwrite", "33-overwrite-predicate", "34-overwrite-dynamic-partitions",
     "37-overwrite-schema", "38-add-nullable-column", "39-delete-predicate", "40-delete-all",
     "41-update-expression", "42-merge-upsert", "43-merge-delete", "44-merge-composite",
-    "45-cdf-insert", "46-cdf-rewrite", "47-compact", "48-restore", "49-set-properties",
+    "45-cdf-insert", "46-cdf-rewrite", "47-compact", "48-restore", "49-set-properties", "51-merge-clauses",
 }
 
 
@@ -53,8 +53,8 @@ def main():
     args = parser.parse_args()
 
     manifest = json.loads((HERE / "operations.json").read_text())
-    if len(manifest) != 50 or len({case["id"] for case in manifest}) != 50:
-        raise RuntimeError("The operation manifest must define 50 unique case IDs")
+    if len(manifest) != 51 or len({case["id"] for case in manifest}) != 51:
+        raise RuntimeError("The operation manifest must define 51 unique case IDs")
     selected = [case for case in manifest if not args.case or any(case["id"].startswith(prefix) for prefix in args.case)]
     if not selected:
         parser.error("No matching operation IDs")

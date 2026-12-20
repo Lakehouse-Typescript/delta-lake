@@ -11,12 +11,12 @@ import type { Action, AddFile, ColumnMappingMode } from './protocol.js';
 import { isRecord, maxLong, minLong, normalizeValue, serializePartition, VARIANT_NULL } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 
-export interface ColumnarAppend<RowType extends object = Row> {
+export interface ColumnarBatch<RowType extends object = Row> {
   readonly rowCount: number;
   readonly columns: Readonly<Partial<{ readonly [Key in keyof RowType]: ArrayLike<RowType[Key]> }>>;
 }
 
-export type CompactionBatch = { readonly rows: readonly Row[] } | { readonly file: PreparedFile } | { readonly columnar: ColumnarAppend };
+export type CompactionBatch = { readonly rows: readonly Row[] } | { readonly file: PreparedFile } | { readonly columnar: ColumnarBatch };
 
 export type RewriteEvent =
   | { readonly type: 'begin'; readonly file: AddFile }
@@ -34,9 +34,9 @@ export interface PreparedFile {
   encode(): EncodedParquet | Promise<EncodedParquet>;
 }
 
-const capturedColumnarInputs = new WeakSet<ColumnarAppend>();
+const capturedColumnarInputs = new WeakSet<ColumnarBatch>();
 
-export function captureColumnarInput(input: ColumnarAppend): ColumnarAppend {
+export function captureColumnarInput(input: ColumnarBatch): ColumnarBatch {
   if (capturedColumnarInputs.has(input)) {return input;}
   const { rowCount, columns } = columnarInputShape(input);
   const entries: [string, ArrayLike<unknown>][] = [];
@@ -48,23 +48,27 @@ export function captureColumnarInput(input: ColumnarAppend): ColumnarAppend {
     if (values.length !== rowCount) {throw new DeltaError('INVALID_ARGUMENT', `Column ${name} has an invalid vector length`);}
     entries.push([name, values]);
   }
-  const captured: ColumnarAppend = { rowCount, columns: Object.fromEntries(entries) };
+  const captured: ColumnarBatch = { rowCount, columns: Object.fromEntries(entries) };
   capturedColumnarInputs.add(captured);
   return captured;
 }
 
-export function captureColumns(input: ColumnarAppend, schema: DeltaSchema): WriteColumn[] {
+export function captureColumns(input: ColumnarBatch, schema: DeltaSchema): WriteColumn[] {
+  if (!supportsColumnarSchema(schema)) {
+    throw new DeltaError('UNSUPPORTED_FEATURE', 'The columnar fast path supports integer, long, string and Variant fields');
+  }
   const { rowCount, columns, fields } = validateColumnarInput(input, schema);
   const owned = capturedColumnarInputs.has(input);
   return fields.map((field) => captureFieldColumn(field, columns[field.name], rowCount, owned));
 }
 
-function validateColumnarInput(input: ColumnarAppend, schema: DeltaSchema) {
+export function supportsColumnarSchema(schema: DeltaSchema): boolean {
+  return schema.fields.every(({ type }) => type === 'integer' || type === 'long' || type === 'string' || type === 'variant');
+}
+
+function validateColumnarInput(input: ColumnarBatch, schema: DeltaSchema) {
   const { rowCount, columns } = columnarInputShape(input);
   const fields = schema.fields;
-  if (fields.some(({ type }) => type !== 'integer' && type !== 'long' && type !== 'string' && type !== 'variant')) {
-    throw new DeltaError('UNSUPPORTED_FEATURE', 'Columnar append currently supports integer, long, string and Variant fields');
-  }
   const names = new Set(fields.map(({ name }) => name));
   for (const key of Object.keys(columns)) {
     if (!names.has(key)) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta column: ${key}`);}
@@ -72,14 +76,14 @@ function validateColumnarInput(input: ColumnarAppend, schema: DeltaSchema) {
   return { rowCount, columns, fields };
 }
 
-function columnarInputShape(input: ColumnarAppend) {
+function columnarInputShape(input: ColumnarBatch) {
   const { rowCount, columns } = input;
   if (!Number.isSafeInteger(rowCount) || rowCount < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta columnar row count');}
   if (!isRecord(columns)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta column vectors by name');}
   return { rowCount, columns };
 }
 
-function columnVectors(columns: ColumnarAppend['columns'], rowCount: number): [string, ArrayLike<unknown>][] {
+function columnVectors(columns: ColumnarBatch['columns'], rowCount: number): [string, ArrayLike<unknown>][] {
   const vectors: [string, ArrayLike<unknown>][] = [];
   for (const [name, vector] of Object.entries(columns)) {
     if (vector === undefined) {continue;}
@@ -134,13 +138,13 @@ function normalizeColumnValues(field: DeltaField, vector: ArrayLike<unknown> | u
   });
 }
 
-export function rowsFromColumns(input: ColumnarAppend, schema: DeltaSchema): Row[] {
+export function rowsFromColumns(input: ColumnarBatch, schema: DeltaSchema): Row[] {
   const { rowCount, columns } = validateColumnarInput(input, schema);
   const vectors = columnVectors(columns, rowCount);
   return Array.from({ length: rowCount }, (_, row) => Object.fromEntries(vectors.map(([name, vector]) => [name, vector[row]])));
 }
 
-export function prepareColumnarFiles(input: ColumnarAppend, schema: DeltaSchema, fields: readonly DeltaField[],
+export function prepareColumnarFiles(input: ColumnarBatch, schema: DeltaSchema, fields: readonly DeltaField[],
   partitions: readonly DeltaField[], mapping: ColumnMappingMode, maxRows: number, options: ParquetWriteOptions,
   clusteringColumns: readonly ClusteringColumn[], statisticsColumns: readonly ClusteringColumn[],
 ): PreparedFile[] {

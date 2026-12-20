@@ -16,7 +16,7 @@ const directory = (t) => tempDirectory(t, 'delta-review-regressions-');
 
 test('round trips non-ASCII flat strings across write pages and optimize', async (t) => {
   const path = await directory(t);
-  const rows = Array.from({ length: 300 }, (_, id) => ({ id, label: `東京-${id}-🧊` }));
+  const rows = Array.from({ length: 300 }, (_, id) => ({ id, label: `花束-${id}-🧊` }));
   const table = await createTable(path, struct(field('id', 'integer', false), field('label', 'string')), {
     rows, maxRowsPerFile: 256,
   });

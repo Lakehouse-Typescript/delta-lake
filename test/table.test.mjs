@@ -37,12 +37,12 @@ test('columnar overwrite replaces the pinned snapshot and validates input before
   const path = await directory(t);
   const table = await createTable(path, schema(field('id', 'long', false), field('text', 'string')), { rows: [{ id: 4 }] });
   const columns = { id: new Int32Array([1, 2, 3]), text: ['a', null, 'c'] };
-  const updated = await table.overwriteColumnar({ rowCount: 3, columns }, { maxRowsPerFile: 2 });
+  const updated = await table.overwrite({ rowCount: 3, columns }, { maxRowsPerFile: 2 });
   assert.equal(updated.version, 1n);
   assert.equal(updated.files().length, 2);
   assert.deepEqual(await table.read(), [{ id: 4n, text: null }]);
   assert.deepEqual(await updated.read(), [{ id: 1n, text: 'a' }, { id: 2n, text: null }, { id: 3n, text: 'c' }]);
-  await assert.rejects(updated.overwriteColumnar({ rowCount: 1, columns }), /invalid vector length/);
+  await assert.rejects(updated.overwrite({ rowCount: 1, columns }), /invalid vector length/);
   assert.equal((await updated.latest()).version, 1n);
 });
 
@@ -221,7 +221,7 @@ test('validates and partitions a flat batch before staging its files', async (t)
     field('id', 'long', false), field('region', 'string', true), field('label', 'string', true),
   ), { partitionBy: ['region'], columnMapping: 'id' });
   const rows = Array.from({ length: 600 }, (_, id) => ({
-    id: BigInt(id), region: id % 2 ? 'west' : null, label: id % 5 === 0 ? null : ['', '東京'][Number(id % 3 === 0)],
+    id: BigInt(id), region: id % 2 ? 'west' : null, label: id % 5 === 0 ? null : ['', '花束'][Number(id % 3 === 0)],
   }));
   const appended = await table.append(rows.map((row) => ({ ...row, id: Number(row.id) })), { maxRowsPerFile: 300 });
   assert.equal(appended.files().length, 2);
@@ -314,24 +314,24 @@ test('columnar append captures typed vectors, splits files and rejects invalid i
   const path = await directory(t);
   const table = await createTable(path, schema(field('id', 'long', false), field('label', 'string')));
   const id = new BigInt64Array([1n, 2n, 9_007_199_254_740_993n]);
-  const label = ['x', null, '東京'];
-  const writing = table.appendColumnar({ rowCount: 3, columns: { id, label } }, { maxRowsPerFile: 2 });
+  const label = ['x', null, '花束'];
+  const writing = table.append({ rowCount: 3, columns: { id, label } }, { maxRowsPerFile: 2 });
   id[0] = -1n;
   label[1] = 'changed';
   const updated = await writing;
   assert.equal(updated.files().length, 2);
   assert.deepEqual(await (await openTable(path)).read(), [
-    { id: 1n, label: 'x' }, { id: 2n, label: null }, { id: 9_007_199_254_740_993n, label: '東京' },
+    { id: 1n, label: 'x' }, { id: 2n, label: null }, { id: 9_007_199_254_740_993n, label: '花束' },
   ]);
-  await assert.rejects(updated.appendColumnar({ rowCount: 2, columns: { id } }), /invalid vector length/);
-  await assert.rejects(updated.appendColumnar({ rowCount: 1, columns: { id: [null] } }), /non-nullable/);
+  await assert.rejects(updated.append({ rowCount: 2, columns: { id } }), /invalid vector length/);
+  await assert.rejects(updated.append({ rowCount: 1, columns: { id: [null] } }), /non-nullable/);
   class MisreportedLength extends Int32Array {
     get length() { return 3; }
   }
-  await assert.rejects(updated.appendColumnar({ rowCount: 3, columns: { id: new MisreportedLength([1, 2]) } }), /invalid vector length/);
+  await assert.rejects(updated.append({ rowCount: 3, columns: { id: new MisreportedLength([1, 2]) } }), /invalid vector length/);
   assert.equal((await updated.latest()).version, 1n);
   const extremes = new Int32Array([-2_147_483_648, -1, 0, 2_147_483_647]);
-  const appended = await updated.appendColumnar({ rowCount: extremes.length, columns: { id: extremes } });
+  const appended = await updated.append({ rowCount: extremes.length, columns: { id: extremes } });
   assert.deepEqual((await appended.read()).slice(3), Array.from(extremes, (value) => ({ id: BigInt(value), label: null })));
 });
 
@@ -343,7 +343,7 @@ test('columnar append routes mapped composite partitions and splits each partiti
   const id = new Int32Array([0, 1, 2, 3, 4, 5]);
   const region = ['west', null, 'west', 'west', null, 'west'];
   const bucket = new Int32Array([1, 2, 1, 9, 2, 1]);
-  const result = await table.appendColumnar({ rowCount: id.length, columns: { id, region, bucket } }, { maxRowsPerFile: 2 });
+  const result = await table.append({ rowCount: id.length, columns: { id, region, bucket } }, { maxRowsPerFile: 2 });
   assert.equal(result.files().length, 4);
   const read = await (await openTable(path)).read();
   assert.deepEqual(read.sort((a, b) => Number(a.id - b.id)), Array.from(id, (value, index) => ({

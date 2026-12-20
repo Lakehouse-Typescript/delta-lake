@@ -28,8 +28,8 @@ test('evaluates SQL precedence, comparisons, null rules, and nested identifiers'
     schema,
     'grammar',
   );
-  check({ id: 2, age: 9007199254740993n, active: true, name: 'Ada', nested: { value: 7 }, 'a`b': 9 });
-  assert.throws(() => check({ id: 2, age: 9007199254740993n, active: false, name: 'Ada', nested: { value: 7 }, 'a`b': 9 }), /CHECK constraint failed: grammar/);
+  check({ id: 2, age: 9007199254740993n, active: true, name: 'User01', nested: { value: 7 }, 'a`b': 9 });
+  assert.throws(() => check({ id: 2, age: 9007199254740993n, active: false, name: 'User01', nested: { value: 7 }, 'a`b': 9 }), /CHECK constraint failed: grammar/);
 
   checkConstraint('amount = 12.30BD AND CAST(amount AS STRING) = \'12.30\' AND -amount = -12.30', schema, 'decimal')({
     id: 1, amount: '12.3',
@@ -44,12 +44,12 @@ test('evaluates SQL precedence, comparisons, null rules, and nested identifiers'
 
 test('evaluates supported functions, casts, dates, and timestamps', () => {
   const check = checkConstraint(
-    "length(name) = 2 AND concat('x', coalesce(name, 'fallback')) = 'x東京' "
+    "length(name) = 2 AND concat('x', coalesce(name, 'fallback')) = 'x花束' "
       + "AND abs(-3) = 3 AND CAST('12.3' AS DECIMAL(5,2)) = amount",
     schema,
     'functions',
   );
-  check({ id: 1, name: '東京', amount: '12.30' });
+  check({ id: 1, name: '花束', amount: '12.30' });
 
   const midnight = BigInt(Date.parse('2024-01-02T00:00:00Z')) * 1000n;
   const zoned = BigInt(Date.parse('2024-01-02T03:04:05Z')) * 1000n;

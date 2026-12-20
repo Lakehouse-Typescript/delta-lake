@@ -9,7 +9,7 @@ import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { assertSnapshotSchema } from './schema-compatibility.js';
 import type { ColumnMappingMode } from './protocol.js';
-import type { ColumnarAppend } from './writer.js';
+import type { ColumnarBatch } from './writer.js';
 import type { ReadColumnName, ReadOptionsBase } from './read-options.js';
 import type { RowFilter } from './predicate.js';
 import type { ProgressCallback } from './progress.js';
@@ -61,17 +61,22 @@ export interface WriteOptions {
   readonly onProgress?: ProgressCallback;
 }
 
+export interface ConflictRetryOptions {
+  /** Replan on the latest snapshot after a commit conflict. Defaults to zero for mutations. */
+  readonly retries?: number;
+}
+
 type CreateData<RowType extends object> =
   | { readonly rows?: never; readonly columnar?: never }
   | { readonly rows: readonly RowType[]; readonly columnar?: never }
-  | { readonly rows?: never; readonly columnar: ColumnarAppend<RowType> }
+  | { readonly rows?: never; readonly columnar: ColumnarBatch<RowType> }
 ;
 
 export type CreateOptions<RowType extends object = Row> = CreateSettings & CreateData<RowType>;
 
 type StorageCreateOptions<RowType extends object> = Omit<CreateSettings, keyof FileStorageOptions> & CreateData<RowType>;
 
-export interface FilterOptions extends WriteOptions {
+export interface FilterOptions extends WriteOptions, ConflictRetryOptions {
   readonly timeZone?: string;
 }
 
@@ -92,11 +97,12 @@ export interface ReplaceSchemaOptions<Schema extends DeltaSchema = DeltaSchema> 
   readonly where?: never;
   readonly dynamicPartitions?: never;
   readonly schema: Schema;
+  readonly retries?: 0;
   readonly partitionBy?: readonly string[];
   readonly timeZone?: never;
 }
 
-export type OverwriteOptions<RowType extends object = Row> = WriteOptions & (
+export type OverwriteOptions<RowType extends object = Row> = WriteOptions & ConflictRetryOptions & (
   | {
     readonly where?: never;
     readonly dynamicPartitions?: false;
@@ -121,19 +127,56 @@ export type OverwriteOptions<RowType extends object = Row> = WriteOptions & (
   | ReplaceSchemaOptions
 );
 
-export interface AppendOptions extends WriteOptions {
+export interface AppendOptions extends WriteOptions, ConflictRetryOptions {
   readonly sourceSchema?: DeltaSchema;
   readonly transaction?: { readonly appId: string; readonly version: number | bigint };
   /** Retries after a commit conflict; defaults to eight with bounded jittered backoff. */
   readonly retries?: number;
 }
 
-export interface MergeOptions<RowType extends object = Row> extends WriteOptions {
+export interface StreamingAppendOptions extends WriteOptions {
+  /** A repeated transaction is skipped before the input is consumed. */
+  readonly transaction?: AppendOptions['transaction'];
+}
+
+export interface KeyMergeOptions<RowType extends object = Row> extends WriteOptions, ConflictRetryOptions {
   readonly keys: readonly ReadColumnName<RowType>[];
+  readonly on?: never;
   readonly sourceSchema?: DeltaSchema;
   readonly whenMatched?: 'update' | 'delete' | 'keep';
   readonly whenNotMatched?: 'insert' | 'ignore';
 }
+
+/** SQL expressions use the `source` and `target` aliases. */
+export type MergeAssignments<RowType extends object = Row> = Readonly<Partial<Record<ReadColumnName<RowType>, string>>>;
+
+export type MergeMatchedClause<RowType extends object = Row> =
+  | { readonly action: 'update'; readonly condition?: string; readonly set?: MergeAssignments<RowType> }
+  | { readonly action: 'delete'; readonly condition?: string };
+
+export interface MergeInsertClause<RowType extends object = Row> {
+  readonly action: 'insert';
+  readonly condition?: string;
+  readonly values?: MergeAssignments<RowType>;
+}
+
+export type MergeBySourceClause<RowType extends object = Row> =
+  | { readonly action: 'update'; readonly condition?: string; readonly set: MergeAssignments<RowType> }
+  | { readonly action: 'delete'; readonly condition?: string };
+
+export interface ExpressionMergeOptions<RowType extends object = Row> extends WriteOptions, ConflictRetryOptions {
+  readonly on: string;
+  readonly keys?: never;
+  readonly sourceSchema?: DeltaSchema;
+  /** Add source columns to the target schema when necessary. Defaults to false. */
+  readonly evolveSchema?: boolean;
+  readonly timeZone?: string;
+  readonly whenMatched?: readonly MergeMatchedClause<RowType>[];
+  readonly whenNotMatched?: readonly MergeInsertClause<RowType>[];
+  readonly whenNotMatchedBySource?: readonly MergeBySourceClause<RowType>[];
+}
+
+export type MergeOptions<RowType extends object = Row> = KeyMergeOptions<RowType> | ExpressionMergeOptions<RowType>;
 
 export type ChangeType = 'insert' | 'delete' | 'update_preimage' | 'update_postimage';
 
@@ -256,10 +299,11 @@ export class DeltaTable<RowType extends object = Row, WriteRow extends object = 
   ): Promise<DeltaTable<DeltaRow<Schema>, DeltaWriteRow<Schema>>>;
   restore(version: number | bigint, options?: SnapshotSchemaOptions): Promise<DeltaTable>;
   async restore(version: number | bigint, options: SnapshotSchemaOptions = {}): Promise<object> {
-    const restored = await this._restore(version);
-    return options.schema === undefined
+    const { schema } = options;
+    const restored = await this._restore(version, schema);
+    return schema === undefined
       ? restored
-      : DeltaTable.#fromSnapshot(this._storage, restored._state, options);
+      : new DeltaTable(this._storage, restored._state, true);
   }
 
   private constructor(storage: DeltaStorage, state: SnapshotState, checkRebaseSchema: boolean) {

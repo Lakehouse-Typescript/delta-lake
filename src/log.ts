@@ -7,16 +7,18 @@ import { parseClusteringColumns } from './clustering.js';
 import { DeltaError, DeltaVersionError, hasErrorCode, requireDefined } from './errors.js';
 export { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaVersionError } from './errors.js';
 import {
-  actionKey, checkReader, columnMapping, json, readSchema,
+  actionKey, checkReader, columnMapping, inCommitTimestampsEnabled, json, readSchema,
   versionName, versionNumber, UnsupportedDeltaFeatureError,
 } from './protocol.js';
 import type { Action, AddFile, CommitInfo, DomainMetadata, Metadata, Protocol, RemoveFile, TransactionId } from './protocol.js';
 import { action, decodeActions, readCommit } from './log-actions.js';
+import { logCompactions, type LogCompaction } from './log-compaction.js';
 export { decodeActions, readCommit } from './log-actions.js';
 import { commitTimestamp, commitTimestamps, inCommitTimestampStart, nextInCommitTimestamp, versionAtTimestamp } from './log-timestamps.js';
 export { commitTimestamp, commitTimestamps, inCommitTimestampStart, nextInCommitTimestamp, versionAtTimestamp };
 import { maxLong, minLong, type DeltaSchema } from './schema.js';
-import type { DeltaStorage } from './storage.js';
+import { readStorage, type DeltaStorage, type StorageEntry } from './storage.js';
+import { isCatalogStorage } from './catalog-storage.js';
 
 const encoder = new TextEncoder();
 
@@ -31,6 +33,7 @@ export interface SnapshotState {
   readonly transactions: ReadonlyMap<string, TransactionId>;
   readonly transactionCutoff?: bigint | undefined;
   readonly storageIdentity?: string;
+  readonly catalogManaged?: true;
   readonly recentCommits: ReadonlyMap<bigint, CommitInfo>;
 }
 
@@ -38,6 +41,7 @@ export interface LogIndex {
   readonly commits: ReadonlyMap<bigint, string>;
   readonly modificationTimes: ReadonlyMap<bigint, number>;
   readonly checkpoints: readonly Checkpoint[];
+  readonly compactions: readonly LogCompaction[];
   readonly latest: bigint | undefined;
 }
 
@@ -46,10 +50,15 @@ export interface SnapshotOptions {
   readonly timestamp?: Date | number | string;
 }
 
-export async function listLog(storage: DeltaStorage, firstVersion?: bigint): Promise<LogIndex> {
-  const entries = firstVersion !== undefined && storage.listFrom
-    ? await storage.listFrom('_delta_log', versionName(firstVersion))
-    : await storage.list('_delta_log');
+export async function listLog(storage: DeltaStorage, firstVersion?: bigint, withModificationTimes = false): Promise<LogIndex> {
+  let entries: readonly StorageEntry[];
+  if (withModificationTimes && storage.listWithModificationTimes) {
+    entries = await storage.listWithModificationTimes('_delta_log');
+  } else if (firstVersion !== undefined && storage.listFrom) {
+    entries = await storage.listFrom('_delta_log', versionName(firstVersion));
+  } else {
+    entries = await storage.list('_delta_log');
+  }
   const commits = new Map<bigint, string>();
   const modificationTimes = new Map<bigint, number>();
   const candidates = checkpoints(entries).filter((entry) => entry.version <= maxLong);
@@ -63,7 +72,7 @@ export async function listLog(storage: DeltaStorage, firstVersion?: bigint): Pro
     if (modifiedAt !== undefined) {modificationTimes.set(version, modifiedAt);}
     if (latest === undefined || version > latest) {latest = version;}
   }
-  return { commits, modificationTimes, checkpoints: candidates, latest };
+  return { commits, modificationTimes, checkpoints: candidates, compactions: logCompactions(entries), latest };
 }
 
 
@@ -85,6 +94,7 @@ export function transactionExpired({ lastUpdated }: TransactionId, cutoff: bigin
 }
 
 class Replay {
+  readonly catalogManaged: boolean;
   protocol: Protocol | undefined;
   metadata: Metadata | undefined;
   active: ActiveFiles;
@@ -93,7 +103,8 @@ class Replay {
   readonly transactions: Map<string, TransactionId>;
   readonly recentCommits: Map<bigint, CommitInfo>;
 
-  constructor(base?: SnapshotState) {
+  constructor(base?: SnapshotState | Replay, catalogManaged = base?.catalogManaged === true) {
+    this.catalogManaged = catalogManaged;
     this.protocol = base?.protocol;
     this.metadata = base?.metadata;
     this.active = base?.active ?? new ActiveFiles();
@@ -148,8 +159,12 @@ class Replay {
       || !this.protocol.writerFeatures?.includes('domainMetadata'))) {
       throw new DeltaError('UNSUPPORTED_FEATURE', 'Invalid Delta protocol: domain metadata requires the domainMetadata writer feature');
     }
-    if (this.protocol.writerFeatures?.some((feature) => feature === 'catalogManaged' || feature === 'catalogOwned')) {
+    if (this.protocol.writerFeatures?.includes('catalogOwned')
+      || this.protocol.writerFeatures?.includes('catalogManaged') && !this.catalogManaged) {
       throw new UnsupportedDeltaFeatureError('A catalog is required to open this Delta table');
+    }
+    if (this.protocol.writerFeatures?.includes('catalogManaged') && !inCommitTimestampsEnabled(this.protocol, this.metadata)) {
+      throw new DeltaError('INVALID_METADATA', 'Catalog-managed Delta tables require in-commit timestamps');
     }
     const schema = readSchema(this.protocol, this.metadata);
     const clusteringEnabled = this.protocol.writerFeatures?.includes('clustering') === true;
@@ -178,8 +193,51 @@ class Replay {
       active: this.active, removed: this.removed, domainMetadata: this.domainMetadata,
       transactions: this.transactions, recentCommits: this.recentCommits,
       transactionCutoff: transactionRetentionCutoff(table.metadata),
+      ...(this.catalogManaged ? { catalogManaged: true } : {}),
     };
   }
+}
+
+async function replayVersions(
+  storage: DeltaStorage, index: LogIndex, versions: readonly bigint[], initial: Replay,
+): Promise<Replay> {
+  if (!versions.length) {return initial;}
+  const last = requireDefined(versions.at(-1));
+  const compacted = new Map<bigint, LogCompaction[]>();
+  for (const entry of index.compactions ?? []) {
+    if (entry.last > last) {continue;}
+    const candidates = compacted.get(entry.first) ?? [];
+    candidates.push(entry);
+    compacted.set(entry.first, candidates);
+  }
+  let replay = initial;
+  let offset = 0;
+  while (offset < versions.length) {
+    const version = requireDefined(versions[offset]);
+    let used = false;
+    for (const candidate of compacted.get(version) ?? []) {
+      try {
+        const filename = `_delta_log/${candidate.name}`;
+        const actions = decodeActions(await readStorage(storage, filename), filename);
+        if (!actions.length) {continue;}
+        const next = new Replay(replay);
+        next.apply(actions);
+        replay = next;
+        offset += Number(candidate.last - candidate.first + 1n);
+        used = true;
+        break;
+      } catch {
+        // Compactions are optional. The original commits remain available for replay.
+      }
+    }
+    if (used) {continue;}
+    const start = offset++;
+    while (offset < versions.length && !compacted.has(requireDefined(versions[offset]))) {offset++;}
+    for await (const batch of readCommitBatches(storage, versions.slice(start, offset))) {
+      for (const { version: commitVersion, actions } of batch) {replay.apply(actions, commitVersion);}
+    }
+  }
+  return replay;
 }
 
 export function snapshotAfterCommit(version: bigint, actions: readonly Action[], base?: SnapshotState): SnapshotState {
@@ -244,10 +302,7 @@ async function extendSnapshot(storage: DeltaStorage, index: LogIndex, base: Snap
     if (!(error instanceof DeltaVersionError)) {throw error;}
     return;
   }
-  const replay = new Replay(base);
-  for await (const batch of readCommitBatches(storage, versions)) {
-    for (const { version, actions } of batch) {replay.apply(actions, version);}
-  }
+  const replay = await replayVersions(storage, index, versions, new Replay(base));
   return withStorageIdentity(replay.snapshot(target), base.storageIdentity);
 }
 
@@ -288,7 +343,7 @@ export async function loadSnapshot(
   for (const checkpoint of candidates) {
     const first = (checkpoint?.version ?? -1n) + 1n;
     if (target - first + 1n > BigInt(index.commits.size)) {continue;}
-    const replay = new Replay();
+    let replay = new Replay(undefined, isCatalogStorage(storage));
     if (checkpoint) {
       try {
         replay.apply(await loadCheckpoint(storage, checkpoint, decodeActions, action));
@@ -306,9 +361,7 @@ export async function loadSnapshot(
       lastError = error;
       continue;
     }
-    for await (const batch of readCommitBatches(storage, versions)) {
-      for (const { version, actions } of batch) {replay.apply(actions, version);}
-    }
+    replay = await replayVersions(storage, index, versions, replay);
     return withStorageIdentity(replay.snapshot(target), identity ?? await storage.directoryIdentity?.('_delta_log'));
   }
   throw new DeltaVersionError(`Delta version ${target} cannot be reconstructed`, { cause: lastError });
@@ -356,7 +409,7 @@ export async function* replayChangeCommits(
       base = await loadSnapshot(storage, index, first);
     }
   }
-  const replay = new Replay(base);
+  const replay = new Replay(base, isCatalogStorage(storage));
   let table: Pick<SnapshotState, 'protocol' | 'metadata' | 'schema'> | undefined = base;
   for (let version = first; version <= last; version++) {
     if (!index.commits.has(version)) {throw new DeltaVersionError(`Change data for Delta version ${version} is unavailable`);}

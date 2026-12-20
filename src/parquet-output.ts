@@ -364,18 +364,18 @@ export function prepareDataWriter(
   const names = physical.map((field) => physicalName(field, isUnmapped(field) ? 'none' : mode));
   const bind = (columns: readonly WriteColumn[]) => names.map((name, index) => ({ name, data: requireDefined(columns[index]) }));
   const encode = (columnData: ReturnType<typeof bind>): EncodedParquet => {
-    const rawData = columnData.map(({ name, data }, index) => {
-      if (requireDefined(physical[index]).type === 'long') {
+    const rawData: { name: string; data: unknown[] | Int32Array | BigInt64Array }[] = columnData.map(({ name, data }, index) => {
+      if (requireDefined(physical[index]).type === 'long' && !(data instanceof BigInt64Array)) {
         return { name, data: Array.from(data, (value) => typeof value === 'number' ? BigInt(value) : value) };
       }
-      return { name, data: Array.from(data) };
+      return { name, data };
     });
     const variantPlans = new Map<number, VariantShredding>();
     const encodedVariants = new Map<number, (EncodedParquetVariant | null)[]>();
     rawData.forEach((column, index) => {
       const field = requireDefined(physical[index]);
       if (field.type !== 'variant') {return;}
-      const variants = column.data.map((value) => value === undefined ? null
+      const variants = Array.from(column.data, (value) => value === undefined ? null
         : encodeVariantValue(value));
       encodedVariants.set(index, variants);
       const plan = options.variantShredding ? variantShredding.planVariantShredding(variants, 100) : undefined;
@@ -405,8 +405,11 @@ export function prepareDataWriter(
       const plan = variantPlans.get(index);
       let nullCount = 0;
       for (const value of requireDefined(rawData[index]).data) {if (value === undefined) {nullCount++;}}
+      const rawValues = requireDefined(rawData[index]).data;
       const pathBounds = options.variantShredding
-        ? variantPathBounds(requireDefined(rawData[index]).data, plan) : undefined;
+        ? variantPathBounds(Array.isArray(rawValues) ? rawValues : Array.from(
+          { length: rawValues.length }, (_, position) => rawValues[position],
+        ), plan) : undefined;
       bounds.set(requireDefined(names[index]), { nullCount, ...pathBounds });
     }
     return bounds.size ? { bytes: encoded.bytes, bounds } : { bytes: encoded.bytes };

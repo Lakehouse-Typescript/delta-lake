@@ -73,7 +73,7 @@ test('compaction falls back to Parquet counts and copies compatible row groups',
     nullable: true, metadata: {},
   }] };
   const nested = await createTable(await directory(t), nestedSchema, { rows: [
-    { profile: { name: 'Ada' } }, { profile: { name: 'Lin' } },
+    { profile: { name: 'User01' } }, { profile: { name: 'User17' } },
   ] });
   const [nestedFile] = nested.files();
   await assert.rejects(Array.fromAsync(nested._compactionBatches([[nestedFile]], false, 1)),

@@ -52,15 +52,15 @@ test('plans source schema additions and case-insensitive nested patches', () => 
   assert.equal(plan.schema.fields[1].type.fields[1].nullable, true);
   assert.equal(plan.schema.fields[3].name, 'tag');
   assert.equal(plan.sourceColumns.get('ID'), 'id');
-  assert.deepEqual(plan.normalize({ ID: 4, profile: { NAME: 'Ada', age: 36 }, items: [1, null], tag: 'new' }), {
-    ID: 4, profile: { NAME: 'Ada', age: 36 }, items: [1, null], tag: 'new',
+  assert.deepEqual(plan.normalize({ ID: 4, profile: { NAME: 'User01', age: 36 }, items: [1, null], tag: 'new' }), {
+    ID: 4, profile: { NAME: 'User01', age: 36 }, items: [1, null], tag: 'new',
   });
-  assert.deepEqual(plan.project({ ID: 4, profile: { NAME: 'Ada', age: 36 }, items: [1, null], tag: 'new' }), {
-    id: 4, profile: { name: 'Ada', age: 36 }, items: [1, null], tag: 'new',
+  assert.deepEqual(plan.project({ ID: 4, profile: { NAME: 'User01', age: 36 }, items: [1, null], tag: 'new' }), {
+    id: 4, profile: { name: 'User01', age: 36 }, items: [1, null], tag: 'new',
   });
-  assert.deepEqual(plan.merge({ id: 4, profile: { name: 'Ada', age: 36 }, tag: 'old' }, {
+  assert.deepEqual(plan.merge({ id: 4, profile: { name: 'User01', age: 36 }, tag: 'old' }, {
     id: 4, profile: { age: 37 },
-  }), { profile: { name: 'Ada', age: 37 } });
+  }), { profile: { name: 'User01', age: 37 } });
   assert.throws(() => plan.normalize({ ID: 4, extra: true }), /Unknown Delta column/);
   assert.throws(() => planSourceSchema(target, struct(field('new', 'integer', true, { CURRENT_DEFAULT: '1' })), {
     minReaderVersion: 1, minWriterVersion: 1,

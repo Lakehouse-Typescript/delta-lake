@@ -26,6 +26,10 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
       }
     },
   });
+  await table.append({ rowCount: 1, columns: { id: new Int32Array([2]), at: [new Date()] } });
+  await table.overwrite({ rowCount: 1, columns: { id: [3], at: [0n] } }, { retries: 1 });
+  // @ts-expect-error Column vectors must match the table schema.
+  await table.append({ rowCount: 1, columns: { id: ['wrong'], at: [0n] } });
   await table.overwrite([{ id: 3, at: 0n, label: null }], {
     onProgress: (update) => {
       if (update.operation === 'write') {
@@ -37,6 +41,16 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
   await table.append([{ id: 1, at: Date.now() }]);
   expectType<{ id: number; label: string | null; at: bigint }>(first(await table.read()));
   await table.merge([{ id: 1, at: '2024-01-01T00:00:00Z' }], { keys: ['id'] });
+  const merged = await table.merge([{ id: 1, at: 0n }], {
+    on: 'source.id = target.id',
+    whenMatched: [{ action: 'update', set: { label: 'source.label' } }],
+    whenNotMatchedBySource: [{ action: 'delete', condition: 'target.id < 0' }],
+  });
+  expectType<number>(first(await merged.read()).id);
+  // @ts-expect-error Merge assignments must name a table column.
+  await table.merge([{ id: 1, at: 0n }], { on: 'source.id = target.id', whenMatched: [{ action: 'update', set: { missing: '1' } }] });
+  // @ts-expect-error Key and expression merge options are mutually exclusive.
+  await table.merge([{ id: 1, at: 0n }], { keys: ['id'], on: 'source.id = target.id' });
   // @ts-expect-error Merge keys must name a table column.
   await table.merge([{ id: 1, at: 0n }], { keys: ['unknownKey'] });
   // @ts-expect-error A required insert field must be supplied.
@@ -87,6 +101,8 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
   const replacement = s.struct({ status: s.string() });
   const overwritten = await table.overwrite([{ status: 'ready' }], { schema: replacement });
   expectType<string>(first(await overwritten.read()).status);
+  // @ts-expect-error Schema replacement uses a single attempt.
+  await table.overwrite([{ status: 'ready' }], { schema: replacement, retries: 1 });
   // @ts-expect-error Overwrite values must follow the replacement schema.
   await table.overwrite([{ id: 1, at: 0n }], { schema: replacement });
 

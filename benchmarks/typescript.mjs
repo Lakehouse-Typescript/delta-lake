@@ -32,9 +32,9 @@ async function execute({ kind, path, table, schema, scanColumns, caseSpec, rows,
     case 'files': return table.files().map(({ path }) => path).sort();
     case 'read': return table.read({ columns: scanColumns, where, limit });
     case 'create': await createTable(path, schema, { ...storageOptions, rows, columnar: vectors }); return;
-    case 'append': await table.appendColumnar(vectors); return;
+    case 'append': await table.append(vectors); return;
     case 'overwrite':
-      if (vectors) {await table.overwriteColumnar(vectors);}
+      if (vectors) {await table.overwrite(vectors);}
       else {await table.overwrite(rows, { dynamicPartitions: true });}
       return;
     case 'delete': await table.delete({ where }); return;

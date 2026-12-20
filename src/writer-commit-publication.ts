@@ -26,6 +26,10 @@ export async function publishPlannedCommit(
       published = await publish(storage, plan.version, actions);
     }
   } catch (error) {
+    if (error instanceof DeltaCommitConflictError) {
+      await cleanup(storage, created);
+      throw error;
+    }
     if (isConditionalRequestConflict(error)) {
       let transactionId: unknown;
       try {
