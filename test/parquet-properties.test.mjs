@@ -4,11 +4,15 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { parquetMetadata } from './parquet-utils.mjs';
 import { createTable, openTable } from '../dist/index.js';
-import { parquetPageVersion, parquetWriteCodec, parquetWriteOptions } from '../dist/parquet-write-options.js';
+import {
+  parquetPageRowLimitProperty, parquetPageSizeProperty, parquetPageVersion,
+  parquetPageVersionProperty, parquetRowGroupSizeProperty, parquetWriteCodec,
+  parquetWriteOptions, parquetCodecProperty,
+} from '../dist/parquet-write-options.js';
 import { tempDirectory } from './temp-directory.mjs';
 
-const codec = 'delta.parquet.compression.codec';
-const pageVersion = 'delta.parquet.format.version';
+const codec = parquetCodecProperty;
+const pageVersion = parquetPageVersionProperty;
 const field = (name, type, nullable = false) => ({ name, type, nullable, metadata: {} });
 const struct = (...fields) => ({ type: 'struct', fields });
 
@@ -91,6 +95,25 @@ test('DataPageV1 preserves nested rows and change data, and properties can switc
   assert.deepEqual(await table.read(), rows);
 });
 
+test('Parquet sizing properties apply to new row groups and pages', async (t) => {
+  const root = await directory(t);
+  const schema = struct(field('id', 'long'), field('label', 'string', true));
+  let table = await createTable(root, schema, { rows: [] });
+  table = await table.setProperties({
+    [codec]: 'snappy',
+    [pageVersion]: '2.0.0',
+    [parquetRowGroupSizeProperty]: '400',
+    [parquetPageSizeProperty]: '128',
+    [parquetPageRowLimitProperty]: '7',
+  });
+  const rows = Array.from({ length: 80 }, (_, id) => ({ id: BigInt(id), label: `value-${id}` }));
+  table = await table.append(rows, { maxRowsPerFile: rows.length });
+  const metadata = await assertParquet(root, table.files()[0].path, 'SNAPPY', 'DATA_PAGE_V2');
+  assert.ok(metadata.row_groups.length > 1);
+  assert.equal(metadata.row_groups.reduce((sum, group) => sum + Number(group.num_rows), 0), rows.length);
+  assert.deepEqual(await table.read(), rows);
+});
+
 test('parses all Parquet write options and compression codecs', () => {
   assert.deepEqual(parquetWriteOptions({}), { codec: 'ZSTD', pageVersion: 1 });
   assert.deepEqual(parquetWriteOptions({ 'delta.enableVariantShredding': 'true' }), {
@@ -99,6 +122,21 @@ test('parses all Parquet write options and compression codecs', () => {
   assert.deepEqual(parquetWriteOptions({ 'delta.enableVariantShredding': 'false' }), {
     codec: 'ZSTD', pageVersion: 1, variantShredding: false,
   });
+  assert.deepEqual(parquetWriteOptions({
+    [codec]: 'snappy',
+    [pageVersion]: '2.0.0',
+    [parquetRowGroupSizeProperty]: '134217728',
+    [parquetPageSizeProperty]: '1048576',
+    [parquetPageRowLimitProperty]: '20000',
+  }), {
+    codec: 'SNAPPY', pageVersion: 2, rowGroupSizeBytes: 134_217_728,
+    pageSizeBytes: 1_048_576, pageRowLimit: 20_000,
+  });
+  for (const property of [parquetRowGroupSizeProperty, parquetPageSizeProperty, parquetPageRowLimitProperty]) {
+    for (const value of ['0', '-1', '1.5', 'Infinity', '9007199254740992']) {
+      assert.throws(() => parquetWriteOptions({ [property]: value }), /positive safe integer/);
+    }
+  }
   assert.throws(() => parquetWriteOptions({ 'delta.enableVariantShredding': 'yes' }), /must be true or false/);
   assert.equal(parquetPageVersion('1.0.0'), 1);
   assert.equal(parquetPageVersion('2.0.15'), 2);

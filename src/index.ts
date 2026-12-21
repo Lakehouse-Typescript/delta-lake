@@ -6,6 +6,7 @@ export type {
   TableLocation, UpdateOptions, WriteOptions,
 } from './table.js';
 export type { ColumnarReadResult, ColumnarScanOptions } from './table-read.js';
+export type { ArrowBatch } from './arrow-exchange.js';
 export type { CheckpointOptions } from './checkpoint-write.js';
 export type { VacuumOptions } from './maintenance.js';
 export type { PropertyChanges } from './properties.js';

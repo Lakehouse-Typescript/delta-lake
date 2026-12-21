@@ -14,7 +14,7 @@ This package runs on Node.js, Bun, and Deno.
 
 ## Quick start
 
-Use Node.js 24 or later, Bun 1.4.5, or Deno 2.9.6. Install the package:
+Use Node.js 22 or later, Bun 1.4.5, or Deno 2.9.6. Install the package:
 
 ```sh
 npm install delta-typescript

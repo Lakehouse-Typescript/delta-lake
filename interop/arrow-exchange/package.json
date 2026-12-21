@@ -1,0 +1,13 @@
+{
+  "name": "delta-iceberg-arrow-exchange",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "dependencies": {
+    "apache-arrow": ">=21.2.0",
+    "delta-typescript": "file:../..",
+    "iceberg-typescript": ">=0.9.0"
+  }
+}

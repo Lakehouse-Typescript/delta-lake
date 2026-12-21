@@ -85,6 +85,8 @@ const schemaBackedAssertions = new Map([
   ['schemaBackedReadRows', 'RowType[]'],
   ['schemaBackedColumnarResult', 'ColumnarReadResult<RowType, Columns>'],
   ['schemaBackedBrowserRow', 'RowType'],
+  ['arrowBatchToRows', 'RowType[]'],
+  ['arrowBatchesToColumnar', 'ColumnarBatch<RowType>'],
 ]);
 
 function isUncheckedAny(type) {

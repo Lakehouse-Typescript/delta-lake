@@ -27,6 +27,11 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
     },
   });
   await table.append({ rowCount: 1, columns: { id: new Int32Array([2]), at: [new Date()] } });
+  for await (const batch of table.scanArrow()) {
+    const copied = await table.appendArrow(batch);
+    expectType<{ id: number; label: string | null; at: bigint }>(first(await copied.read()));
+    await table.appendArrowBatches([batch]);
+  }
   await table.overwrite({ rowCount: 1, columns: { id: [3], at: [0n] } }, { retries: 1 });
   // @ts-expect-error Column vectors must match the table schema.
   await table.append({ rowCount: 1, columns: { id: ['wrong'], at: [0n] } });

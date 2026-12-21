@@ -15,6 +15,7 @@ import { DeltaTableOperations } from './table-operations.js';
 import { throwIfAborted } from './progress.js';
 import type { ColumnarBatch } from './writer.js';
 import { decodeOperationMetrics, type OperationMetrics } from './operation-metrics.js';
+import { columnarToArrowBatch, type ArrowBatch } from './arrow-exchange.js';
 
 type BoundReadPredicate = NonNullable<RowFilterBinding['bound']>;
 type ReadTracking = ReturnType<typeof rowTrackingFields> | undefined;
@@ -328,7 +329,7 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
   scanColumnar(options: ColumnarScanOptions<RowType> & { readonly includeRowTracking: true }): AsyncGenerator<ColumnarReadResult<RowWithTracking<RowType>>, void, unknown>;
   scanColumnar(options?: ColumnarScanOptions<RowType>): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown>;
 
-  async *scanColumnar({ batchSize = 4096, ...options }: ColumnarScanOptions<RowType> = {}): AsyncGenerator<object, void, unknown> {
+  async *scanColumnar({ batchSize = 4096, ...options }: ColumnarScanOptions<RowType> = {}): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown> {
     if (!Number.isSafeInteger(batchSize) || batchSize < 1) {throw new DeltaError('INVALID_ARGUMENT', 'Columnar batch size must be a positive safe integer');}
     const names = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
     if (options.includeRowTracking) {names.push('_metadata');}
@@ -347,6 +348,33 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
       }
     }
     if (count) {yield schemaBackedColumnarResult<RowType>(columns, count);}
+  }
+
+  /** Scan bounded Apache Arrow RecordBatches with the same projection and filters as `scan()`. */
+  async *scanArrow(options: ColumnarScanOptions<RowType> = {}): AsyncGenerator<ArrowBatch, void, unknown> {
+    const names = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
+    const fields = names.map((name) => {
+      const field = this._state.schema.fields.find((candidate) => candidate.name === name);
+      if (!field) {throw new DeltaError('INVALID_ARGUMENT', `Unknown Delta column: ${name}`);}
+      return field;
+    });
+    if (options.includeRowTracking) {
+      fields.push({
+        name: '_metadata',
+        type: {
+          type: 'struct',
+          fields: [
+            { name: 'row_id', type: 'long', nullable: false, metadata: {} },
+            { name: 'row_commit_version', type: 'long', nullable: false, metadata: {} },
+          ],
+        },
+        nullable: false,
+        metadata: {},
+      });
+    }
+    for await (const columnar of this.scanColumnar(options)) {
+      yield columnarToArrowBatch(fields, columnar.rowCount, columnar.columns);
+    }
   }
 
 read<const Columns extends readonly Extract<keyof RowType, string>[]>(

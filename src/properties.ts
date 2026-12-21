@@ -1,6 +1,10 @@
 import { DeltaError, requireDefined } from './errors.js';
 import { retentionMillis } from './retention.js';
-import { parquetCodecProperty, parquetPageVersion, parquetPageVersionProperty, parquetWriteCodec } from './parquet-write-options.js';
+import {
+  parquetCodecProperty, parquetPageRowLimitProperty, parquetPageSizeProperty,
+  parquetPageVersion, parquetPageVersionProperty, parquetRowGroupSizeProperty,
+  parquetWriteCodec,
+} from './parquet-write-options.js';
 import type { Protocol } from './protocol.js';
 
 export type PropertyChanges = Readonly<Record<string, string | null>>;
@@ -132,6 +136,8 @@ function validatePropertyChange(
     if (value !== null) {parquetWriteCodec(value);}
   } else if (key === parquetPageVersionProperty) {
     if (value !== null) {parquetPageVersion(value);}
+  } else if ([parquetRowGroupSizeProperty, parquetPageSizeProperty, parquetPageRowLimitProperty].includes(key)) {
+    validateIntegerProperty(value, /^\d+$/u, 1, `${key} must be a positive integer`);
   } else if (property.toLowerCase().startsWith('delta.')) {
     throw new DeltaError('UNSUPPORTED_FEATURE', `Unsupported Delta property change: ${property}`);
   }

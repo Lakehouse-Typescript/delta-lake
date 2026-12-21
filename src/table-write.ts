@@ -20,6 +20,8 @@ import { throwIfAborted } from './progress.js';
 import { waitForWriteRetry, writeRetryCount } from './write-retry.js';
 import { expressionMerge } from './table-merge-expressions.js';
 import { catalogMaintenance } from './catalog-storage.js';
+import { type ArrowBatch } from './arrow-exchange.js';
+import { arrowBatchToRows, arrowBatchesToColumnar } from './arrow-exchange-read.js';
 import {
   validateMergePolicy, validateMergeFields, validateEvolutionKeys, sourceNormalizer, collectMergeSourceRows,
   mergeSourceFiles, mergeTransform, mergeInserts, normalizeMergeChanges, type MergeSetup,
@@ -103,6 +105,14 @@ export abstract class DeltaTableWrite<
     const stream = (async function* () {for await (const batch of batches) {yield batch;}})();
     return table._write('WRITE', [], { mode: 'Append' }, options, { columnarBatches: stream, transaction });
   }
+
+  /** Append one Apache Arrow RecordBatch using the table or supplied source schema. */
+  async appendArrow<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
+    batch: ArrowBatch, options?: Options,
+  ): Promise<WriteResult<Options, 'sourceSchema', Self>> {return this.append<Options>(arrowBatchToRows<WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>>(batch, options?.sourceSchema ?? this._state.schema), options);}
+
+  /** Append a synchronous or asynchronous stream of Apache Arrow RecordBatches in one commit. */
+  appendArrowBatches(batches: AsyncIterable<ArrowBatch, void, unknown> | Iterable<ArrowBatch, void, unknown>, options: StreamingAppendOptions = {}): Promise<Self> {return this.appendBatches(arrowBatchesToColumnar<WriteRow>(batches, this._state.schema), options);}
 
 /** @internal */
 protected async _append(rows: readonly Row[], options: AppendOptions, columnar?: ColumnarBatch): Promise<Self> {

@@ -65,6 +65,26 @@ SPARK_LOCAL_IP=127.0.0.1 .parity-env/bin/python benchmarks/run.py \
   --work-dir .benchmark-tables --report benchmark-results.json
 ```
 
+## Delta and Iceberg storage comparison
+
+Build `iceberg-typescript` in its sibling workspace directory, then run this
+benchmark from the Delta package directory:
+
+```sh
+npm run bench:lakehouse-storage -- 900000 50000 100000
+```
+
+The arguments set row count, append chunk size, and maximum rows per data file.
+The report verifies both table row counts and compares each package's writer
+defaults with a profile that uses the same Snappy codec, DataPageV2, row-group
+size, page size, page row limit, and per-file row cap. It reports data-file
+bytes separately from table metadata and transaction-log bytes.
+
+Two runs on 900,000 integer-heavy transfer rows produced 18 data files per
+table. The aligned profile measured 8,240,182 Delta Parquet bytes and 8,248,768
+Iceberg Parquet bytes. The Delta writer defaults measured 10,847,185 Parquet
+bytes for the same rows. Payload sizes were stable across those runs.
+
 For full operation-by-operation checks and cross-reader results, see the
 [parity suite guide](../parity/README.md).
 

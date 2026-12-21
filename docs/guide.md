@@ -106,6 +106,28 @@ const appended = await updatedTable.appendBatches(incomingBatches(), {
 console.log(await appended.operationMetrics());
 ```
 
+For fields with matching names and types, pass batches from Iceberg's
+`scanArrow()` directly to Delta's `appendArrowBatches()`. Delta's Arrow schema
+and buffers preserve exact scalar, nested, decimal, timestamp, and Variant
+values.
+
+```ts
+import { scanArrow } from 'iceberg-typescript/arrow';
+import type { LocalTable } from 'iceberg-typescript/table';
+import type { DeltaTable } from 'delta-typescript';
+
+declare const source: LocalTable;
+declare const destination: DeltaTable;
+
+const copied = await destination.appendArrowBatches(
+  scanArrow(source, { columns: ['id', 'label'], batchSize: 4096 }),
+);
+console.log(copied.version);
+```
+
+Use `appendArrow()` for one batch. Set `sourceSchema` in its options when the
+batch uses a schema that is evolving into the destination schema.
+
 ### Query with embedded SQL
 
 Register a Delta snapshot with either `spark-sql` or `iceberg-sql`.
@@ -477,6 +499,31 @@ For new Parquet files, `delta.parquet.format.version` selects DataPageV1
 (`1.0.0`) or DataPageV2 (`2.x.x`). `delta.parquet.compression.codec` accepts
 `uncompressed`, `none`, `snappy`, `gzip`, `lz4_raw`, and `zstd`. Unset
 settings use DataPageV1 and ZSTD.
+
+Optional sizing properties configure the Parquet layout. Set
+`delta.parquet.row-group-size-bytes`, `delta.parquet.page-size-bytes`, and
+`delta.parquet.page-row-limit` to positive integers. Their writer defaults are
+128 MiB per row group, 1 MiB per page, and 20,000 rows per page.
+
+### Use a measured layout for integer-heavy transfers
+
+For the six-column transfer workload in the [storage benchmark](../benchmarks/README.md#delta-and-iceberg-storage-comparison), this profile wrote 8,240,182 Parquet bytes across 18 data files for 900,000 rows:
+
+```ts
+const transferTable = await table.setProperties({
+  'delta.parquet.compression.codec': 'snappy',
+  'delta.parquet.format.version': '2.0.0',
+  'delta.parquet.row-group-size-bytes': '134217728',
+  'delta.parquet.page-size-bytes': '1048576',
+  'delta.parquet.page-row-limit': '20000',
+});
+
+await transferTable.append(batch, { maxRowsPerFile: 100_000 });
+```
+
+The aligned Iceberg profile wrote 8,248,768 Parquet bytes for the same rows.
+This profile is ready for tables where matching those measured settings is
+useful. The properties apply to newly written Parquet files.
 
 ## Write durability
 
