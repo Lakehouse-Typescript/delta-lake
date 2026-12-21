@@ -1,6 +1,6 @@
 {
   "name": "delta-typescript",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Read and write Delta Lake tables in TypeScript and JavaScript with cloud storage and browser reads.",
@@ -33,9 +33,13 @@
     "azure-blob-storage"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=22.15.0"
   },
   "exports": {
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -77,7 +81,8 @@
     "prebuild": "node scripts/clean-dist.mjs",
     "build": "tsc",
     "prepack": "npm run build",
-    "lint": "npm run lint:code && npm run lint:types",
+    "lint": "npm run lint:code && npm run lint:types && npm run lint:errors",
+    "lint:errors": "node scripts/check-error-contracts.mjs",
     "lint:code": "oxlint . --disable-nested-config",
     "lint:types": "node scripts/check-types.mjs",
     "test": "npm run build && node --test",
@@ -85,10 +90,13 @@
     "test:bun": "bun test ./test/",
     "test:deno": "deno test --no-check --node-modules-dir=manual --allow-read --allow-write --allow-env=TMPDIR,TMP,TEMP ./test/*.test.mjs",
     "test:race": "node verification/runtime-race.mjs",
+    "test:interop:arrow": "npm --prefix interop/arrow-exchange install --no-audit --no-fund && npm --prefix interop/arrow-exchange test",
+    "bench:lakehouse-storage": "npm run build && node benchmarks/lakehouse-storage.mjs",
     "docs:api": "node scripts/build-api-docs.mjs"
   },
   "dependencies": {
     "@types/node": ">=24.19.4",
+    "apache-arrow": ">=21.2.0",
     "buffer": ">=6.0.3",
     "immutable": ">=5.2.1",
     "parquet-typescript": ">=0.2.0"
@@ -117,6 +125,7 @@
     "@aws-sdk/client-s3": ">=3.1183.0",
     "@azure/core-auth": ">=1.11.0",
     "@azure/storage-blob": ">=12.34.0",
+    "@babel/parser": ">=7.29.21",
     "@google-cloud/storage": ">=9.0.0",
     "avro-type": ">=0.1.0",
     "iceberg-sql": ">=0.5.0",

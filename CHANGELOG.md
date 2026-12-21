@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 — 2026-12-21
+
+- Exchange Arrow record batches between Iceberg and Delta tables, including
+  schema evolution and nested values.
+- Add configurable Parquet write options and strengthen table property checks.
+- Export stable Delta error definitions through `delta-typescript/errors`.
+- Support Node.js 22.15 and later.
+
 ## 0.4.0 — 2026-12-20
 
 ### Breaking changes
