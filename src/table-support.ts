@@ -273,8 +273,9 @@ export function rowIdHighWaterMark(state: SnapshotState): bigint | undefined {
   const value = state.domainMetadata.get('delta.rowTracking');
   if (!value) {return;}
   const configuration = parseJson(value.configuration);
-  if (!isRecord(configuration) || Object.keys(configuration).length !== 1
-    || !Object.hasOwn(configuration, 'rowIdHighWaterMark')) {
+  if (!isRecord(configuration) || !Object.hasOwn(configuration, 'rowIdHighWaterMark')
+    || Object.keys(configuration).some((key) => key !== 'rowIdHighWaterMark' && key !== 'domainName')
+    || Object.hasOwn(configuration, 'domainName') && configuration.domainName !== 'delta.rowTracking') {
     throw new DeltaError('INVALID_METADATA', 'Invalid Delta row ID high-water mark');
   }
   const highWaterMark = trackingLong(configuration.rowIdHighWaterMark, 'row ID high-water mark');

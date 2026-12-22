@@ -23,7 +23,7 @@ test('streams bounded columnar batches into one commit with change data and metr
   ]);
   const batches = await Array.fromAsync(table.scanColumnar({ columns: ['id'], where: 'id >= 2', batchSize: 1 }));
   assert.equal(batches.length, 2);
-  assert.deepEqual(batches.flatMap(({ columns }) => columns.id).sort(), [2, 3]);
+  assert.deepEqual(batches.flatMap(({ columns }) => Array.from(columns.id)).sort(), [2, 3]);
   assert.ok(batches.every(({ rowCount }) => rowCount === 1));
   const tracked = await Array.fromAsync(table.scanColumnar({ columns: ['id'], includeRowTracking: true, limit: 1 }));
   assert.equal(tracked[0].columns._metadata[0].row_commit_version, 1n);

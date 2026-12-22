@@ -8,7 +8,7 @@ import { FileStorage } from './fs-storage.js';
 import { captureSnapshotIdentity, listLog, snapshotAfterCommit } from './log.js';
 import type { SnapshotState } from './log.js';
 import { materializePartitionColumnsFeatureProperty } from './properties.js';
-import { json, protocolWithFeatures, readSchema } from './protocol.js';
+import { schemaJson, protocolWithFeatures, readSchema } from './protocol.js';
 import type { Metadata, Protocol } from './protocol.js';
 import { containsType, isRecord, requireRow, validateSchema } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
@@ -152,7 +152,7 @@ function createMetadata(
     ...(options.name === undefined ? {} : { name: options.name }),
     ...(options.description === undefined ? {} : { description: options.description }),
     format: { provider: 'parquet', options: {} },
-    schemaString: json(schema),
+    schemaString: schemaJson(schema),
     partitionColumns: [...(options.partitionBy ?? [])],
     configuration,
     createdTime: Date.now(),
@@ -185,6 +185,7 @@ export async function createTable<RowType extends object = Row>(
     rowIdHighWaterMark: options.rowTracking ? -1n : undefined,
     rowTrackingDomainMetadataPresent: false,
     maxRowsPerFile: options.maxRowsPerFile,
+    maxStringBytes: options.maxStringBytes, timeZone: options.timeZone,
     signal: options.signal, onProgress: options.onProgress,
   });
   const snapshot = await captureSnapshotIdentity(storage, snapshotAfterCommit(0n, actions));

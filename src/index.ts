@@ -1,7 +1,7 @@
 export { DeltaTable } from './table.js';
 export type {
   AppendOptions, ChangeRow, ChangeType, ConflictRetryOptions, CreateOptions, DeleteOptions, ExpressionMergeOptions, FilterOptions, HistoryOptions,
-  KeyMergeOptions, MergeAssignments, MergeBySourceClause, MergeInsertClause, MergeMatchedClause, MergeOptions, OpenOptions, OverwriteOptions,
+  KeyMergeOptions, MergeAssignments, MergeBySourceClause, MergeInsertClause, MergeMatchedClause, MergeOptions, OpenOptions, OptimizeOptions, OverwriteOptions,
   ReadOptions, ReplaceSchemaOptions, RowPredicate, RowTrackingMetadata, RowWithTracking, SnapshotOptions, SnapshotSchemaOptions, StreamingAppendOptions,
   TableLocation, UpdateOptions, WriteOptions,
 } from './table.js';

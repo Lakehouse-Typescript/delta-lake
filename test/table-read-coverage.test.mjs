@@ -25,16 +25,16 @@ test('reads flat and partitioned columns through optimized and fallback paths', 
     ],
   });
   assert.deepEqual(await flat.readColumnar(), {
-    columns: { id: [1, 2, 3], region: ['west', 'east', null] }, rowCount: 3,
+    columns: { id: new Int32Array([1, 2, 3]), region: ['west', 'east', null] }, rowCount: 3,
   });
-  assert.deepEqual(await flat.readColumnar({ columns: ['id'] }), { columns: { id: [1, 2, 3] }, rowCount: 3 });
+  assert.deepEqual(await flat.readColumnar({ columns: ['id'] }), { columns: { id: new Int32Array([1, 2, 3]) }, rowCount: 3 });
   assert.deepEqual(await flat.readColumnar({
     columns: ['id'], where: { op: 'gt', column: 'id', value: 1 },
-  }), { columns: { id: [2, 3] }, rowCount: 2 });
+  }), { columns: { id: new Int32Array([2, 3]) }, rowCount: 2 });
   assert.deepEqual(await flat.readColumnar({
     columns: ['id'], where: (row) => row.id > 1,
-  }), { columns: { id: [2, 3] }, rowCount: 2 });
-  assert.deepEqual(await flat.readColumnar({ columns: ['id'], limit: 1 }), { columns: { id: [1] }, rowCount: 1 });
+  }), { columns: { id: new Int32Array([2, 3]) }, rowCount: 2 });
+  assert.deepEqual(await flat.readColumnar({ columns: ['id'], limit: 1 }), { columns: { id: new Int32Array([1]) }, rowCount: 1 });
 
   const partitioned = await createTable(await storageFor(t, 'partitioned'), schema, {
     partitionBy: ['region'],
@@ -45,14 +45,14 @@ test('reads flat and partitioned columns through optimized and fallback paths', 
     ],
   });
   assert.deepEqual(await partitioned.readColumnar({ columns: ['id', 'region'] }), {
-    columns: { id: [1, 2, 3], region: ['west', 'east', null] }, rowCount: 3,
+    columns: { id: new Int32Array([1, 2, 3]), region: ['west', 'east', null] }, rowCount: 3,
   });
   assert.deepEqual(await partitioned.readColumnar({
     columns: ['id'], where: { op: 'is-null', column: 'region' },
-  }), { columns: { id: [3] }, rowCount: 1 });
+  }), { columns: { id: new Int32Array([3]) }, rowCount: 1 });
 
   const empty = await createTable(await storageFor(t, 'empty'), schema, { rows: [] });
-  assert.deepEqual(await empty.readColumnar({ columns: ['id'] }), { columns: { id: [] }, rowCount: 0 });
+  assert.deepEqual(await empty.readColumnar({ columns: ['id'] }), { columns: { id: new Int32Array() }, rowCount: 0 });
 
   let tracked = await createTable(await storageFor(t, 'tracked'), schema, { rows: [{ id: 10, region: 'north' }] });
   tracked = await tracked.setProperties({ 'delta.enableRowTracking': 'true' });
@@ -64,10 +64,10 @@ test('reads flat and partitioned columns through optimized and fallback paths', 
     columns: ['id'], includeRowTracking: true, where: (row) => row.id === 10,
   }), [{ id: 10, _metadata: { row_id: 0n, row_commit_version: 1n } }]);
   const fallbackEmpty = await empty.readColumnar({ where: 'id > 0' });
-  assert.deepEqual(fallbackEmpty, { columns: { id: [], region: [] }, rowCount: 0 });
+  assert.deepEqual(fallbackEmpty, { columns: { id: new Int32Array(), region: [] }, rowCount: 0 });
 
   empty._prepareScan = async () => undefined;
-  assert.deepEqual(await empty._readFlatColumnar({}), { columns: { id: [], region: [] }, rowCount: 0 });
+  assert.deepEqual(await empty._readFlatColumnar({}), { columns: { id: new Int32Array(), region: [] }, rowCount: 0 });
 
   const nestedSchema = {
     type: 'struct',
@@ -81,7 +81,7 @@ test('reads flat and partitioned columns through optimized and fallback paths', 
     rows: [{ id: 1, profile: { name: 'User01' } }],
   });
   assert.deepEqual(await nested.readColumnar(), {
-    columns: { id: [1], profile: [{ name: 'User01' }] }, rowCount: 1,
+    columns: { id: new Int32Array([1]), profile: [{ name: 'User01' }] }, rowCount: 1,
   });
 });
 
@@ -119,7 +119,7 @@ test('covers read limits, SQL projections, progress, collected batches, and corr
   const mapped = await createTable(await storageFor(t, 'mapped-columnar'), schema, {
     columnMapping: 'name', rows: [{ id: 1, region: 'west' }, { id: 2, region: 'east' }],
   });
-  assert.deepEqual(await mapped.readColumnar({ columns: ['id'] }), { columns: { id: [1, 2] }, rowCount: 2 });
+  assert.deepEqual(await mapped.readColumnar({ columns: ['id'] }), { columns: { id: new Int32Array([1, 2]) }, rowCount: 2 });
 
   let withDeletionVector = await createTable(await storageFor(t, 'deletion-vector-columnar'), schema, {
     deletionVectors: true, rows: [{ id: 1, region: 'west' }, { id: 2, region: 'east' }],
@@ -127,7 +127,7 @@ test('covers read limits, SQL projections, progress, collected batches, and corr
   withDeletionVector = await withDeletionVector.delete({ where: { op: 'eq', column: 'id', value: 1 } });
   assert.ok([...withDeletionVector._state.active.values()].some(({ deletionVector }) => deletionVector));
   assert.deepEqual(await withDeletionVector.readColumnar(), {
-    columns: { id: [2], region: ['east'] }, rowCount: 1,
+    columns: { id: new Int32Array([2]), region: ['east'] }, rowCount: 1,
   });
 
   const tracked = await createTable(await storageFor(t, 'missing-row-tracking'), schema, { rows: [{ id: 1, region: 'west' }] });

@@ -10,6 +10,7 @@ import { physicalName } from './protocol.js';
 import type { Action, AddFile, ColumnMappingMode } from './protocol.js';
 import { isRecord, maxLong, minLong, normalizeValue, serializePartition, VARIANT_NULL } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
+import { defaultMaxStringBytes, validateColumnStrings, writeStringValidator } from './write-strings.js';
 
 export interface ColumnarBatch<RowType extends object = Row> {
   readonly rowCount: number;
@@ -150,6 +151,9 @@ export function prepareColumnarFiles(input: ColumnarBatch, schema: DeltaSchema, 
 ): PreparedFile[] {
   const { rowCount } = input;
   const vectors = captureColumns(input, schema);
+  for (let index = 0; index < schema.fields.length; index++) {
+    validateColumnStrings(requireDefined(schema.fields[index]), requireDefined(vectors[index]), options.maxStringBytes ?? defaultMaxStringBytes);
+  }
   const plan = prepareDataWriter(fields, mapping, undefined, options);
   const positions = new Map(schema.fields.map((field, position) => [field, position]));
   const dataColumns = fields.map((field) => requireDefined(vectors[requireDefined(positions.get(field))]));
@@ -240,6 +244,7 @@ export function prepareFlatFiles(
   rows: readonly Row[], schema: DeltaSchema, fields: readonly DeltaField[], partitions: readonly DeltaField[],
   mapping: ColumnMappingMode, maxRows: number, options: ParquetWriteOptions,
 ): PreparedFile[] {
+  const validate = writeStringValidator(schema.fields, options.maxStringBytes ?? defaultMaxStringBytes);
   const plan = prepareDataWriter(fields, mapping, undefined, options);
   const bind = !partitions.length && flatColumnNormalizer(schema);
   if (bind) {
@@ -249,6 +254,7 @@ export function prepareFlatFiles(
     let current: PreparedFile | undefined;
     let append: ((row: Row, at: number) => void) | undefined;
     for (const row of rows) {
+      validate(row);
       if (!current || current.rowCount === maxRows) {
         const capacity = Math.min(100_000, maxRows, Math.max(0, sizeHint - files.length * maxRows));
         const columns = fields.map(() => new Array<unknown>(capacity));
@@ -281,6 +287,7 @@ export function prepareFlatFiles(
   const groups = new Map<string | null, { values: AddFile['partitionValues']; files: PreparedFile[];
     data: unknown[][]; current?: PreparedFile }>();
   for (const row of rows) {
+    validate(row);
     normalize(row, values);
     const partitionValues = partitionColumns.length > 1
       ? partitionColumns.map(([index, , field]) => serializePartition(values[index], field)) : undefined;

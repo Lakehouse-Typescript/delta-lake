@@ -9,6 +9,8 @@ import type { ParquetWriteOptions } from './parquet-write-options.js';
 import type { DeltaField } from './schema.js';
 import type { Plan } from './writer-commit-utils.js';
 import { checkFieldNames } from './writer-schema.js';
+import { stringByteLimit } from './write-strings.js';
+import { parquetFileRowLimit } from './parquet-limits.js';
 
 export interface CommitSettings {
   readonly dataChange: boolean;
@@ -119,20 +121,21 @@ function shouldMaterializePartitionFields(plan: Plan, fields: readonly DeltaFiel
 
 export function prepareCommitSettings(plan: Plan): CommitSettings {
   const dataChange = plan.dataChange ?? true;
-  const checkedExpressions = checkWriter(plan.protocol, plan.metadata, plan.schema, dataChange && (plan.remove?.length ?? 0) > 0);
+  const checkedExpressions = checkWriter(plan.protocol, plan.metadata, plan.schema, dataChange && (plan.remove?.length ?? 0) > 0, plan.timeZone);
   const expressions = plan.writeExpressions ?? checkedExpressions;
   const mapping = columnMapping(plan.protocol, plan.metadata);
   const clusteringColumns = plan.clusteringColumns ?? [];
   validateClustering(plan);
   checkFieldNames(plan.schema, mapping !== 'none');
 
-  const maxRows = plan.maxRowsPerFile ?? 100_000;
-  if (!Number.isSafeInteger(maxRows) || maxRows < 1) {throw new DeltaError('INVALID_ARGUMENT', 'maxRowsPerFile must be a positive safe integer');}
+  const requestedRows = plan.maxRowsPerFile ?? 100_000;
+  if (!Number.isSafeInteger(requestedRows) || requestedRows < 1) {throw new DeltaError('INVALID_ARGUMENT', 'maxRowsPerFile must be a positive safe integer');}
+  const maxRows = Math.min(requestedRows, parquetFileRowLimit(plan.schema.fields));
   const partitions = plan.schema.fields.filter((field) => plan.metadata.partitionColumns.includes(field.name));
   let dataFields = plan.schema.fields.filter((field) => !plan.metadata.partitionColumns.includes(field.name));
   const configuration = plan.metadata.configuration;
   const rowTracking = rowTrackingSettings(plan);
-  const parquet = parquetWriteOptions(configuration);
+  const parquet = { ...parquetWriteOptions(configuration), maxStringBytes: stringByteLimit(plan.maxStringBytes) };
   const { statisticsColumnList, indexedNames } = statisticsSettings(plan, dataFields, mapping, clusteringColumns);
   if (shouldMaterializePartitionFields(plan, dataFields)) {
     dataFields = [...plan.schema.fields];

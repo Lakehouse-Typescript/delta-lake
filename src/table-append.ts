@@ -1,0 +1,129 @@
+import { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaError } from './errors.js';
+import { sameWriteDefinition, stagedWrite, type StagedWrite } from './staged-write.js';
+import type { SnapshotState } from './log.js';
+import { cleanup } from './writer-commit-utils.js';
+import { minLong, requireRow, type DeltaSchema, type Row } from './schema.js';
+import type { DeltaWriteRow } from './schema-builder.js';
+import { planSourceSchema } from './schema-evolution.js';
+import { captureColumnarInput, rowsFromColumns, type ColumnarBatch } from './writer.js';
+import { transactionId } from './table-support.js';
+import type { DeltaTable, AppendOptions, StreamingAppendOptions } from './table.js';
+import { DeltaTableRead } from './table-read.js';
+import { throwIfAborted } from './progress.js';
+import { waitForWriteRetry, writeRetryCount } from './write-retry.js';
+import type { ArrowBatch } from './arrow-exchange.js';
+import { arrowBatchToRows, arrowBatchesToColumnar } from './arrow-exchange-read.js';
+
+const defaultAppendConflictRetries = 8;
+
+export type WriteInput<Options, Field extends string, Fallback extends object> =
+  [Options] extends [Readonly<Record<Field, infer Schema extends DeltaSchema>>] ? DeltaWriteRow<Schema> : Fallback;
+export type WriteResult<Options, Field extends string, Unchanged> = Field extends keyof Options
+  ? [Options[Field]] extends [undefined] ? Unchanged : DeltaTable : Unchanged;
+
+export function isRowInput<Value extends object>(input: readonly Value[] | ColumnarBatch): input is readonly Value[] {
+  return Array.isArray(input);
+}
+
+export abstract class DeltaTableAppend<
+  Self extends DeltaTableAppend<Self, RowType, WriteRow>, RowType extends object = Row, WriteRow extends object = RowType,
+> extends DeltaTableRead<Self, RowType> {
+  append<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
+    input: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[] | ColumnarBatch<WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>>,
+    options?: Options,
+  ): Promise<WriteResult<Options, 'sourceSchema', Self>>;
+  async append(input: readonly object[] | ColumnarBatch, options: AppendOptions = {}): Promise<object> {
+    throwIfAborted(options.signal);
+    return isRowInput(input)
+      ? this._append(Array.from(input, requireRow), options)
+      : this._append([], options, input);
+  }
+
+  /** Atomically appends a one-shot stream of batches. Conflicts are returned to the caller. */
+  async appendBatches(
+    batches: AsyncIterable<ColumnarBatch<WriteRow>, void, unknown> | Iterable<ColumnarBatch<WriteRow>, void, unknown>,
+    options: StreamingAppendOptions = {},
+  ): Promise<Self> {
+    throwIfAborted(options.signal);
+    const transaction = transactionId(options.transaction);
+    let table = this._sameSnapshot();
+    if (transaction) {
+      table = await this._refreshForWrite();
+      if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
+      if ((table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version)) {return table;}
+    }
+    const stream = (async function* () {for await (const batch of batches) {yield batch;}})();
+    return table._write('WRITE', [], { mode: 'Append' }, options, { columnarBatches: stream, transaction });
+  }
+
+  /** Append one Apache Arrow RecordBatch using the table or supplied source schema. */
+  async appendArrow<const Options extends AppendOptions = Omit<AppendOptions, 'sourceSchema'>>(
+    batch: ArrowBatch, options?: Options,
+  ): Promise<WriteResult<Options, 'sourceSchema', Self>> {return this.append<Options>(arrowBatchToRows<WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>>(batch, options?.sourceSchema ?? this._state.schema), options);}
+
+  /** Append a synchronous or asynchronous stream of Apache Arrow RecordBatches in one commit. */
+  appendArrowBatches(batches: AsyncIterable<ArrowBatch, void, unknown> | Iterable<ArrowBatch, void, unknown>, options: StreamingAppendOptions = {}): Promise<Self> {return this.appendBatches(arrowBatchesToColumnar<WriteRow>(batches, this._state.schema), options);}
+
+/** @internal */
+protected async _append(rows: readonly Row[], options: AppendOptions, columnar?: ColumnarBatch): Promise<Self> {
+    const transaction = transactionId(options.transaction);
+    const retries = writeRetryCount(options.retries, defaultAppendConflictRetries, 'Append');
+    let table: Self = this._sameSnapshot();
+    let retained: { conflict: StagedWrite; base: SnapshotState } | undefined;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        throwIfAborted(options.signal);
+        if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
+        if (transaction && (table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version)) {return table;}
+        if (columnar === undefined && rows.length === 0 && !transaction && options.sourceSchema === undefined) {return table;}
+        try {
+          if (retained && !sameWriteDefinition(retained.base, table._state)) {
+            await cleanup(this._storage, retained.conflict.paths);
+            retained = undefined;
+          }
+          if (retained) {
+            const result = await table._write('WRITE', [], { mode: 'Append' }, options, {
+              actions: retained.conflict.actions, reusedFileMetrics: retained.conflict.metrics,
+            });
+            retained = undefined;
+            return result;
+          }
+          if (columnar !== undefined) {columnar = captureColumnarInput(columnar);}
+          if (options.sourceSchema === undefined) {
+            return await table._write('WRITE', rows, { mode: 'Append' }, options, {
+              transaction, columnar, retainStagedFilesOnConflict: attempt < retries && !transaction,
+            });
+          }
+          return await table._appendSource(rows, options, columnar, options.sourceSchema, transaction);
+        } catch (error) {
+          const staged = stagedWrite(error);
+          if (staged?.kind === 'append') {retained = { conflict: staged, base: table._state };}
+          if (error instanceof DeltaCommitOutcomeUnknownError) {retained = undefined;}
+          if (!(error instanceof DeltaCommitConflictError) || attempt >= retries) {throw error;}
+          await waitForWriteRetry(attempt, options.signal);
+          table = await table._refreshForWrite();
+        }
+      }
+    } finally {
+      if (retained) {await cleanup(this._storage, retained.conflict.paths);}
+    }
+  }
+
+
+  private async _appendSource(
+    rows: readonly Row[], options: AppendOptions, columnar: ColumnarBatch | undefined,
+    sourceSchema: DeltaSchema, transaction: ReturnType<typeof transactionId>,
+  ): Promise<Self> {
+    const { schema, protocol, metadata } = this._state;
+    const evolution = planSourceSchema(schema, sourceSchema, protocol, metadata);
+    const extra = evolution.schema === schema ? {} : this._schemaChange(evolution.schema, evolution.configuration);
+    if (columnar) {
+      const unknown = Object.keys(columnar.columns).find((name) => !evolution.sourceColumns.has(name));
+      if (unknown !== undefined) {throw new DeltaError('INVALID_OPERATION', `Unknown Delta source column: ${unknown}`);}
+    }
+    const source = columnar ? rowsFromColumns(columnar, sourceSchema) : rows;
+    const incoming = Array.from(source, (row) => evolution.project(evolution.normalize(row)));
+    if (incoming.length === 0 && evolution.schema === schema && !transaction) {return this._sameSnapshot();}
+    return this._write('WRITE', incoming, { mode: 'Append' }, options, { ...extra, transaction });
+  }
+}

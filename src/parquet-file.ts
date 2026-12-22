@@ -1,4 +1,5 @@
 import { readParquet } from 'parquet-typescript';
+import { parquetSchema } from 'parquet-typescript/internal';
 import { DeltaError } from './errors.js';
 import type { AddFile } from './protocol.js';
 import { dataLocation, readData } from './storage.js';
@@ -11,7 +12,7 @@ import {
   projectedFooter,
 } from './parquet-engine.js';
 import type { AsyncBuffer, DataFooter, SchemaTree } from './parquet-engine.js';
-import { normalizeParquetError } from './parquet-limits.js';
+import { assertParquetRowGroup, maxParquetFooterBytes, maxParquetPageBytes, maxParquetPageValues, normalizeParquetError, parquetRowCount } from './parquet-limits.js';
 
 export { projectedFooter };
 export type { DataFooter };
@@ -43,9 +44,8 @@ function normalizeRawParquetDates(value: unknown, node: SchemaTree): unknown {
     return dateFromEpochDays(value);
   }
   if (Array.isArray(value)) {
-    const wrapper = node.children[0];
-    const item = wrapper?.children.length === 1 ? wrapper.children[0] : wrapper;
-    return item ? Array.from<unknown, unknown>(value, (entry) => normalizeRawParquetDates(entry, item)) : value;
+    const item = parquetSchema.parquetListElement(node) ?? node;
+    return Array.from<unknown, unknown>(value, (entry) => normalizeRawParquetDates(entry, item));
   }
   if (!isRecord(value)) {return value;}
   const normalized = { ...value };
@@ -119,9 +119,10 @@ export async function dataFooter(
   file: AsyncBuffer,
   _storage: DeltaStorage,
   _path: string,
+  includeColumnStatistics = false,
 ): Promise<DataFooter> {
   try {
-    return await readDataFooter(file);
+    return await readDataFooter(file, includeColumnStatistics);
   } catch (error) {
     throw normalizeParquetError(error);
   }
@@ -150,11 +151,12 @@ export async function readParquetRecords(
   try {
     const file = await parquetFile(storage, path);
     const { metadata, tree } = await dataFooter(file, storage, path);
-    const rowCount = Number(metadata.num_rows);
-    if (!Number.isSafeInteger(rowCount) || rowCount < 0) {
-      throw new DeltaError('CORRUPT_DATA', 'Parquet row count exceeds the supported range');
-    }
-    const rows = await readParquet(parquetFileForRead(file));
+    const rowCount = parquetRowCount(metadata);
+    for (const group of metadata.row_groups) {assertParquetRowGroup(group);}
+    const rows = await readParquet(parquetFileForRead(file), { readLimits: {
+      parquetFooterBytes: maxParquetFooterBytes, parquetStoredPageBytes: maxParquetPageBytes,
+      parquetDecodedPageBytes: maxParquetPageBytes, parquetPageValues: maxParquetPageValues,
+    } });
     if (rows.length !== rowCount) {
       throw new DeltaError('CORRUPT_DATA', 'Unexpected Parquet row count');
     }

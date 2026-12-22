@@ -1,7 +1,7 @@
 import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
 import { requireColumns } from './column-projection.js';
 import { commitTimestamps, listLog, readCommit, readCommitBatches } from './log.js';
-import { readDataBatches, readFlatColumns } from './parquet.js';
+import { openFlatColumns, readDataBatches } from './parquet.js';
 import { prepareRowFilterScan } from './row-filter.js';
 import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
 import { columnMapping, inCommitTimestampsEnabled, versionNumber, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
@@ -10,17 +10,17 @@ import { rowTrackingProperties, rowTrackingFields, materializedTrackingFields, r
 import type { HistoryOptions, ReadOptions, RowWithTracking } from './table.js';
 import type { RowPredicate } from './predicate.js';
 import { schemaBackedReadRow } from './read-row.js';
-import { unwrapPreservedVariantValue } from './variant.js';
 import { DeltaTableOperations } from './table-operations.js';
 import { throwIfAborted } from './progress.js';
 import type { ColumnarBatch } from './writer.js';
 import { decodeOperationMetrics, type OperationMetrics } from './operation-metrics.js';
 import { columnarToArrowBatch, type ArrowBatch } from './arrow-exchange.js';
+import { ColumnarResultBuilder } from './columnar-result.js';
 
 type BoundReadPredicate = NonNullable<RowFilterBinding['bound']>;
 type ReadTracking = ReturnType<typeof rowTrackingFields> | undefined;
 export interface ColumnarReadResult<RowType extends object = Row, Columns extends keyof RowType = keyof RowType> extends ColumnarBatch<Pick<RowType, Columns>> {
-  readonly columns: { readonly [Key in Columns]: readonly RowType[Key][] };
+  readonly columns: { readonly [Key in Columns]: ArrayLike<RowType[Key]> };
 }
 
 export type ColumnarScanOptions<RowType extends object = Row> = ReadOptions<RowType> & {
@@ -62,7 +62,7 @@ function schemaBackedReadRows<RowType extends object>(rows: readonly Row[]): Row
 }
 
 function schemaBackedColumnarResult<RowType extends object, Columns extends keyof RowType = keyof RowType>(
-  columns: Record<string, unknown[]>, rowCount: number,
+  columns: Record<string, ArrayLike<unknown>>, rowCount: number,
 ): ColumnarReadResult<RowType, Columns> {
   return { columns, rowCount } as ColumnarReadResult<RowType, Columns>;
 }
@@ -83,7 +83,7 @@ function partitionColumnValues<RowType extends object>(item: ScanItem, context: 
 function appendFlatColumnGroup(
   group: ArrayLike<unknown>[], item: ScanItem, physicalFields: readonly DeltaField[], selected: readonly DeltaField[],
   fieldValues: Map<DeltaField, ArrayLike<unknown>>, partitionValues: Map<DeltaField, unknown>,
-  columns: Record<string, unknown[]>,
+  columns: ColumnarResultBuilder,
 ): { readonly rowsRead: number; readonly rowsSelected: number } | undefined {
   if (group.length !== physicalFields.length) {return;}
   const length = requireDefined(group[0]).length;
@@ -102,7 +102,7 @@ function appendFlatColumnGroup(
     for (const field of selected) {
       const values = fieldValues.get(field);
       const value = values ? values[rowIndex] : partitionValues.get(field);
-      requireDefined(columns[field.name]).push(unwrapPreservedVariantValue(value, true));
+      columns.append(field.name, value);
     }
   }
   return { rowsRead: length, rowsSelected };
@@ -329,25 +329,33 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
   scanColumnar(options: ColumnarScanOptions<RowType> & { readonly includeRowTracking: true }): AsyncGenerator<ColumnarReadResult<RowWithTracking<RowType>>, void, unknown>;
   scanColumnar(options?: ColumnarScanOptions<RowType>): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown>;
 
-  async *scanColumnar({ batchSize = 4096, ...options }: ColumnarScanOptions<RowType> = {}): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown> {
+  async *scanColumnar(options: ColumnarScanOptions<RowType> = {}): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown> {
+    for await (const batch of this._scanColumnar(options)) {
+      yield schemaBackedColumnarResult<RowType>(batch.columns, batch.rowCount);
+    }
+  }
+
+  private async *_scanColumnar({ batchSize = 4096, ...options }: ColumnarScanOptions<RowType>): AsyncGenerator<{
+    columns: Record<string, ArrayLike<unknown>>; rowCount: number;
+  }, void, unknown> {
     if (!Number.isSafeInteger(batchSize) || batchSize < 1) {throw new DeltaError('INVALID_ARGUMENT', 'Columnar batch size must be a positive safe integer');}
     const names = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
     if (options.includeRowTracking) {names.push('_metadata');}
-    const empty = (): Record<string, unknown[]> => Object.fromEntries(names.map((name) => [name, []]));
+    const empty = () => new ColumnarResultBuilder(names, this._state.schema.fields, batchSize);
     let columns = empty();
     let count = 0;
     for await (const batch of this._scanBatches(options)) {
       for (const row of batch) {
         throwIfAborted(options.signal);
-        for (const name of names) {requireDefined(columns[name]).push(unwrapPreservedVariantValue(own(row, name), true));}
+        for (const name of names) {columns.append(name, own(row, name));}
         if (++count === batchSize) {
-          yield schemaBackedColumnarResult<RowType>(columns, count);
+          yield { columns: columns.finish(), rowCount: count };
           columns = empty();
           count = 0;
         }
       }
     }
-    if (count) {yield schemaBackedColumnarResult<RowType>(columns, count);}
+    if (count) {yield { columns: columns.finish(), rowCount: count };}
   }
 
   /** Scan bounded Apache Arrow RecordBatches with the same projection and filters as `scan()`. */
@@ -372,8 +380,9 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
         metadata: {},
       });
     }
-    for await (const columnar of this.scanColumnar(options)) {
-      yield columnarToArrowBatch(fields, columnar.rowCount, columnar.columns);
+    for await (const columnar of this._scanColumnar(options)) {
+      const columns = Object.fromEntries(fields.map(({ name }) => [name, Array.from(requireDefined(columnar.columns[name]))]));
+      yield columnarToArrowBatch(fields, columnar.rowCount, columns);
     }
   }
 
@@ -421,12 +430,17 @@ async read(options?: ReadOptions<RowType>): Promise<object[]> {
   async readColumnar(options: ReadOptions<RowType> = {}): Promise<{ readonly rowCount: number; readonly columns: object }> {
     const optimized = await this._readFlatColumnar(options);
     if (optimized) {return optimized;}
-    const rows = await this.read(options);
     const names: string[] = [...(options.columns ?? this._state.schema.fields.map(({ name }) => name))];
     if (options.includeRowTracking) {names.push('_metadata');}
-    const columns: Record<string, unknown[]> = Object.fromEntries(names.map((name) => [name, []]));
-    for (const row of rows) {for (const name of names) {requireDefined(columns[name]).push(own(row, name));}}
-    return schemaBackedColumnarResult<RowType>(columns, rows.length);
+    const columns = new ColumnarResultBuilder(names, this._state.schema.fields);
+    let count = 0;
+    for await (const batch of this._scanBatches(options)) {
+      for (const row of batch) {
+        for (const name of names) {columns.append(name, own(row, name));}
+        count++;
+      }
+    }
+    return schemaBackedColumnarResult<RowType>(columns.finish(), count);
   }
 
   private async _readFlatColumnar(options: ReadOptions<RowType>): Promise<ColumnarReadResult<RowType> | undefined> {
@@ -436,13 +450,13 @@ async read(options?: ReadOptions<RowType>): Promise<object[]> {
     const context = await this._prepareScan(options);
     if (!context) {
       const names = options.columns ?? this._state.schema.fields.map(({ name }) => name);
-      return schemaBackedColumnarResult<RowType>(Object.fromEntries(names.map((name) => [name, []])), 0);
+      return schemaBackedColumnarResult<RowType>(new ColumnarResultBuilder(names, this._state.schema.fields).finish(), 0);
     }
     if (context.mode !== 'none') {return;}
     const files = [...this._planScanFiles(context)];
     if (files.some(({ file }) => file.deletionVector)) {return;}
     const selected = context.projected;
-    const columns: Record<string, unknown[]> = Object.fromEntries(selected.map(({ name }) => [name, []]));
+    const columns = new ColumnarResultBuilder(selected.map(({ name }) => name), selected);
     let rowsProcessed = 0;
     let rowsSelected = 0;
     let filesProcessed = 0;
@@ -450,12 +464,13 @@ async read(options?: ReadOptions<RowType>): Promise<object[]> {
       throwIfAborted(context.signal);
       const physicalFields = item.fields.filter((field) => !context.partitions.has(field.name));
       if (!physicalFields.length) {return;}
-      const groups = await readFlatColumns(this._storage, item.file, physicalFields, context.signal);
+      const groups = await openFlatColumns(this._storage, item.file, physicalFields, context.signal);
       if (!groups) {return;}
       const fieldValues = new Map<DeltaField, ArrayLike<unknown>>();
       const partitionValues = partitionColumnValues(item, context);
-      for (const group of groups) {
+      for await (const group of groups) {
         throwIfAborted(context.signal);
+        if (!group) {return;}
         const result = appendFlatColumnGroup(group, item, physicalFields, selected, fieldValues, partitionValues, columns);
         if (result === undefined) {return;}
         rowsProcessed += result.rowsRead;
@@ -465,7 +480,7 @@ async read(options?: ReadOptions<RowType>): Promise<object[]> {
       filesProcessed++;
       context.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: files.length, rowsProcessed });
     }
-    return schemaBackedColumnarResult<RowType>(columns, rowsSelected);
+    return schemaBackedColumnarResult<RowType>(columns.finish(), rowsSelected);
   }
 
 async history(options: HistoryOptions = {}): Promise<(CommitInfo & { version: bigint })[]> {

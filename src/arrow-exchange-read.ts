@@ -129,6 +129,22 @@ function primitiveArrowValue(vector: ArrowVector, index: number, type: string): 
 
 function arrowValue(vector: ArrowVector, index: number, type: DeltaType): unknown {
   if (!vector.isValid(index)) {return null;}
+  if (vector.type.typeId === Type.Dictionary) {
+    const entry = dataAt(vector);
+    const indices: unknown = entry.values;
+    if (!(indices instanceof Int8Array || indices instanceof Int16Array || indices instanceof Int32Array
+      || indices instanceof Uint8Array || indices instanceof Uint16Array || indices instanceof Uint32Array
+      || indices instanceof BigInt64Array || indices instanceof BigUint64Array) || !entry.dictionary) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Arrow dictionary has invalid data');
+    }
+    const key = Number(indices[index]);
+    if (!Number.isSafeInteger(key) || key < 0 || key >= entry.dictionary.length) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Arrow dictionary index is out of range');
+    }
+    return entry.dictionary.data.length === 1
+      ? arrowValue(entry.dictionary, key, type)
+      : arrowValue(entry.dictionary.slice(key, key + 1), 0, type);
+  }
   if (typeof type !== 'string') {return nestedArrowValue(vector, index, type);}
   return primitiveArrowValue(vector, index, type);
 }

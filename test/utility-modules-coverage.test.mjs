@@ -38,8 +38,8 @@ test('rejects unsupported SQL string escapes, syntax, and comments', () => {
 });
 
 test('enforces Parquet page limits and normalizes range failures', () => {
-  assert.equal(maxParquetPageBytes, 256 * 1024 * 1024);
-  assert.equal(maxParquetPageValues, 16 * 1024 * 1024);
+  assert.equal(maxParquetPageBytes, 128 * 1024 * 1024);
+  assert.equal(maxParquetPageValues, 1024 * 1024);
   assert.doesNotThrow(() => assertParquetPageValues(0));
   assert.doesNotThrow(() => assertParquetPageValues(maxParquetPageValues));
   for (const count of [-1, 0.5, Number.NaN, Number.NEGATIVE_INFINITY, maxParquetPageValues + 1]) {

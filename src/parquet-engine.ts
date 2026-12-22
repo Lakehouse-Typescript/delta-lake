@@ -5,7 +5,7 @@ import {
   parquetSchema as parquetSchemaApi,
 } from 'parquet-typescript/internal';
 import type { parquetTypes } from 'parquet-typescript/internal';
-import { maxParquetPageBytes, maxParquetPageValues } from './parquet-limits.js';
+import { assertParquetRowGroup, maxParquetFooterBytes, maxParquetPageBytes, maxParquetPageValues } from './parquet-limits.js';
 
 export type AsyncBuffer = parquetTypes.AsyncBuffer;
 export type ColumnChunk = parquetTypes.ColumnChunk;
@@ -18,10 +18,11 @@ export type SchemaTree = parquetTypes.SchemaTree;
 export interface DataFooter {
   metadata: FileMetaData;
   tree: SchemaTree;
+  orderedFields?: ReadonlySet<SchemaElement>;
   projected?: { metadata: FileMetaData; tree: SchemaTree };
 }
 
-export async function dataFooter(file: AsyncBuffer): Promise<DataFooter> {
+export async function dataFooter(file: AsyncBuffer, includeColumnStatistics = false): Promise<DataFooter> {
   const ranges = {
     size: file.byteLength,
     async read(offset: number, length: number) {
@@ -32,10 +33,20 @@ export async function dataFooter(file: AsyncBuffer): Promise<DataFooter> {
       return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     },
   };
-  const footer = await parquetFooter.readParquetFooter(ranges);
+  const footer = await parquetFooter.readParquetFooter(ranges, undefined, undefined, true, includeColumnStatistics, maxParquetFooterBytes);
+  const metadata = includeColumnStatistics
+    ? parquetFooter.parseParquetFooter(footer.start >= footer.suffixOffset
+      ? footer.suffix.subarray(footer.start - footer.suffixOffset, -8)
+      : new Uint8Array(await file.slice(footer.start, file.byteLength - 8)), false, maxParquetFooterBytes).metadata
+    : footer.metadata;
+  const orders = footer.statistics.typeOrders;
+  const orderedFields = includeColumnStatistics ? new Set(
+    metadata.schema.filter(({ type }) => type !== undefined).filter((_, index) => orders?.[index] === true),
+  ) : undefined;
   return {
-    metadata: footer.metadata,
-    tree: parquetSchemaApi.parquetSchema({ schema: footer.metadata.schema }),
+    metadata,
+    tree: parquetSchemaApi.parquetSchema({ schema: metadata.schema }),
+    ...(orderedFields ? { orderedFields } : {}),
   };
 }
 
@@ -118,6 +129,7 @@ export async function readGroupColumnChunks(
   if (!group) {
     throw new RangeError('Missing Parquet row group');
   }
+  assertParquetRowGroup(group, columns);
   const groupMetadata: FileMetaData = {
     ...selectedMetadata,
     row_groups: [group],

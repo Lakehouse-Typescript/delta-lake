@@ -105,7 +105,7 @@ test('vacuum protects a shared on-disk vector and an absolute alias, even with a
   assert.ok((await stat(join(root, commit(0)))).isFile());
 });
 
-test('checks a stable table head for vacuum and metadata cleanup', async (t) => {
+test('revalidates maintenance candidates when the table advances', async (t) => {
   const root = await directory(t);
   let advance;
   class RacingStorage extends FileStorage {
@@ -123,8 +123,9 @@ test('checks a stable table head for vacuum and metadata cleanup', async (t) => 
   await writeFile(join(root, 'orphan.parquet'), 'expired');
   await makeOld(root, 'orphan.parquet');
   advance = () => table.append([{ id: 1 }]);
-  await assert.rejects(table.vacuum(), /table advanced while planning vacuum/);
-  assert.ok((await stat(join(root, 'orphan.parquet'))).isFile());
+  assert.deepEqual(await table.vacuum(), ['orphan.parquet']);
+  await writeFile(join(root, 'orphan.parquet'), 'expired');
+  await makeOld(root, 'orphan.parquet');
   await editCommit(root, 1, (actions) => actions.push({ protocol: {
     minReaderVersion: 3, minWriterVersion: 7, readerFeatures: ['vacuumProtocolCheck'],
     writerFeatures: ['vacuumProtocolCheck', 'unknownWriterFeature'],
@@ -132,15 +133,16 @@ test('checks a stable table head for vacuum and metadata cleanup', async (t) => 
   await assert.rejects(table.vacuum(), /Unsupported Delta writer feature: unknownWriterFeature/);
   assert.ok((await stat(join(root, 'orphan.parquet'))).isFile());
 
-  const cleanupTable = await createTable(await directory(t), schema);
+  const cleanupRoot = await directory(t);
+  const cleanupTable = await createTable(cleanupRoot, schema);
   const baseLatest = cleanupTable._latestSnapshot.bind(cleanupTable);
   let latestCalls = 0;
   cleanupTable._latestSnapshot = async () => {
-    const latest = await baseLatest();
     latestCalls++;
-    return latestCalls === 2 ? { ...latest, version: latest.version + 1n } : latest;
+    if (latestCalls === 2) {await (await openTable(cleanupRoot)).append([{ id: 2 }]);}
+    return baseLatest();
   };
-  await assert.rejects(cleanupTable.metadataCleanup(), /advanced while planning metadata cleanup/);
+  assert.deepEqual(await cleanupTable.metadataCleanup(), []);
 });
 
 test('a pinned handle cannot vacuum a replacement table at the same version', async (t) => {

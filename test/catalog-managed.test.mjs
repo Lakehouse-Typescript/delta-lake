@@ -121,3 +121,12 @@ test('rejects invalid ratifications and changed table identities', async (t) => 
   catalog.id = 'replacement';
   await assert.rejects(table.latest(), { deltaCode: 'COMMIT_CONFLICT' });
 });
+
+test('rejects a catalog response that omits its latest ratified version', async (t) => {
+  const { catalog } = await fixture(t);
+  const table = await openCatalogTable(catalog, 'catalog.schema.table');
+  await table.append([{ id: 2 }]);
+  catalog.latestVersion = 2n;
+  await assert.rejects(openCatalogTable(catalog, 'catalog.schema.table'), /Latest ratified Delta version 2 is unavailable/);
+  await assert.rejects(table.latest(), /Latest ratified Delta version 2 is unavailable/);
+});

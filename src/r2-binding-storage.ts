@@ -35,6 +35,7 @@ export interface R2BindingStorageOptions {
 }
 
 export class R2BindingStorage implements DeltaStorage {
+  readonly verifyLogIdentity = true;
   readonly #binding: R2BucketBinding;
   readonly #prefix: string;
   readonly #allowExternalFiles: boolean;

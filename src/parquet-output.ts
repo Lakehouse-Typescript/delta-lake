@@ -1,9 +1,10 @@
 import { DeltaError, requireDefined, UnsupportedDeltaFeatureError } from './errors.js';
 import { compareBytes, compareUtf8 } from './byte-order.js';
-import { parquetSchema, parquetWrite, variantScalar, variantShredding } from 'parquet-typescript/internal';
+import { parquetSchema, parquetWrite, parquetWriteByte, parquetWriteFile, variantScalar, variantShredding } from 'parquet-typescript/internal';
 import type { SchemaElement } from './parquet-engine.js';
 import type { EncodedParquet, ParquetColumnBounds, WriteColumn } from './parquet-write-types.js';
 import { parquetWriterProperties, type ParquetWriteOptions } from './parquet-write-options.js';
+import { assertWritableParquetGroups } from './parquet-limits.js';
 import { hasValidNullCount } from './parquet-statistics.js';
 import { unwrapPreservedVariantValue } from './variant.js';
 import type { EncodedParquetVariant } from './variant.js';
@@ -277,7 +278,7 @@ function isMap(value: unknown): value is Map<unknown, unknown> {
 }
 
 function statisticValue(value: unknown, isString: boolean): BoundValue | undefined {
-  if (isString && value instanceof Uint8Array) {return new TextDecoder().decode(value);}
+  if (isString && value instanceof Uint8Array) {return new TextDecoder('utf-8', { ignoreBOM: true }).decode(value);}
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
     return value;
   }
@@ -349,6 +350,58 @@ function columnBounds(
   return bounds;
 }
 
+function writableBound(value: string | number | bigint | boolean | Uint8Array): number | bigint | boolean | Uint8Array {
+  return typeof value === 'string' ? new TextEncoder().encode(value) : value;
+}
+
+function omitNanBounds(encoded: ReturnType<typeof parquetWrite.encodeParquetColumns>): Uint8Array {
+  let changed = false;
+  for (const group of encoded.metadata.row_groups) {
+    for (const column of group.columns) {
+      const stats = column.meta_data?.statistics;
+      if (!stats || !('nan_count' in stats) || typeof stats.nan_count !== 'bigint' || stats.nan_count === 0n) {continue;}
+      // Readers that ignore nan_count can otherwise skip matching NaN values.
+      delete stats.min;
+      delete stats.max;
+      delete stats.min_value;
+      delete stats.max_value;
+      delete stats.is_min_value_exact;
+      delete stats.is_max_value_exact;
+      changed = true;
+    }
+  }
+  if (!changed) {return encoded.bytes;}
+  const { bytes, metadata } = encoded;
+  const trailer = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const footerStart = bytes.byteLength - 8 - trailer.getUint32(bytes.byteLength - 8, true);
+  const output = new parquetWriteByte.ByteWriter(bytes.byteLength);
+  const writer = new parquetWriteFile.ParquetWriter({
+    writer: output, schema: metadata.schema, codec: 'UNCOMPRESSED', createdBy: 'delta-lake',
+  });
+  output.appendBytes(bytes.subarray(4, footerStart));
+  for (const group of metadata.row_groups) {
+    const columns = group.columns.map((column) => {
+      const { statistics, ...meta } = requireDefined(column.meta_data);
+      if (!statistics) {return { ...column, meta_data: meta };}
+      const { min, max, min_value: minValue, max_value: maxValue, ...rest } = statistics;
+      return { ...column, meta_data: {
+        ...meta,
+        statistics: {
+          ...rest, null_count: requireDefined(statistics.null_count),
+          ...(min === undefined ? {} : { min: writableBound(min) }),
+          ...(max === undefined ? {} : { max: writableBound(max) }),
+          ...(minValue === undefined ? {} : { min_value: writableBound(minValue) }),
+          ...(maxValue === undefined ? {} : { max_value: writableBound(maxValue) }),
+        },
+      } };
+    });
+    writer.rowGroups.push({ ...group, columns });
+  }
+  writer.rowCount = metadata.num_rows;
+  writer.finish();
+  return output.getBytes();
+}
+
 export function prepareDataWriter(
   fields: readonly DeltaField[], mode: ColumnMappingMode,
   unmapped?: DeltaField | ReadonlySet<DeltaField>, options: ParquetWriteOptions = {},
@@ -399,6 +452,8 @@ export function prepareDataWriter(
       createdBy: 'delta-lake',
       shreddedVariants,
     });
+    assertWritableParquetGroups(encoded.metadata.row_groups);
+    const bytes = omitNanBounds(encoded);
     const bounds = columnBounds(fileSchema, encoded.metadata.row_groups, physical, names);
     for (let index = 0; index < physical.length; index++) {
       if (requireDefined(physical[index]).type !== 'variant') {continue;}
@@ -412,7 +467,7 @@ export function prepareDataWriter(
         ), plan) : undefined;
       bounds.set(requireDefined(names[index]), { nullCount, ...pathBounds });
     }
-    return bounds.size ? { bytes: encoded.bytes, bounds } : { bytes: encoded.bytes };
+    return bounds.size ? { bytes, bounds } : { bytes };
   };
   return {
     physical, schema,

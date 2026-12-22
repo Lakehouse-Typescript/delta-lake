@@ -72,6 +72,7 @@ interface WriteMetadataContext extends WriteMetadata {
   readonly metadata: Metadata;
   readonly schema: DeltaSchema;
   readonly partitionColumns: ReadonlySet<string>;
+  readonly timeZone: string | undefined;
 }
 
 function collectIdentity(field: DeltaField, path: readonly string[], name: string, context: WriteMetadataContext): void {
@@ -139,7 +140,7 @@ function collectGenerated(field: DeltaField, path: readonly string[], name: stri
   }
   if (context.identities.has(field.name)) {throw new DeltaError('INVALID_ARGUMENT', `Delta identity column cannot have a generated expression: ${name}`);}
   if (context.defaults.has(field.name)) {throw new DeltaError('INVALID_ARGUMENT', `Delta column has both a default and a generated expression: ${name}`);}
-  const compiled = compile(source, context.schema, `generated column ${name}`);
+  const compiled = compile(source, context.schema, `generated column ${name}`, context.timeZone ?? null);
   validateAssignment(compiled.expression, field.type);
   context.generated.set(field.name, { field, ...compiled });
 }
@@ -155,9 +156,9 @@ function visitMetadataType(type: DeltaType, path: readonly string[], context: Wr
   }, path);
 }
 
-function collectWriteMetadata(protocol: Protocol, metadata: Metadata, schema: DeltaSchema): WriteMetadata {
+function collectWriteMetadata(protocol: Protocol, metadata: Metadata, schema: DeltaSchema, timeZone?: string): WriteMetadata {
   const context: WriteMetadataContext = {
-    protocol, metadata, schema,
+    protocol, metadata, schema, timeZone,
     defaults: new Map<string, SqlValue>(), generated: new Map<string, GeneratedDefinition>(),
     identities: new Map<string, IdentityDefinition>(), checks: [],
     partitionColumns: new Set(metadata.partitionColumns),
@@ -171,8 +172,8 @@ function collectWriteMetadata(protocol: Protocol, metadata: Metadata, schema: De
   return context;
 }
 
-export function bindWriteExpressions(protocol: Protocol, metadata: Metadata, schema: DeltaSchema): WriteExpressions | undefined {
-  const { defaults, generated, identities, checks } = collectWriteMetadata(protocol, metadata, schema);
+export function bindWriteExpressions(protocol: Protocol, metadata: Metadata, schema: DeltaSchema, timeZone?: string): WriteExpressions | undefined {
+  const { defaults, generated, identities, checks } = collectWriteMetadata(protocol, metadata, schema, timeZone);
   if (!defaults.size && !generated.size && !identities.size && !checks.length) {return;}
   const order: NonNullable<ReturnType<typeof generated.get>>[] = [];
   const active = new Set<string>();

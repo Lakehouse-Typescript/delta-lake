@@ -1,8 +1,13 @@
 import { DeltaError } from './errors.js';
 import type { DeltaErrorCode } from './errors.js';
+import type { DeltaField, DeltaType } from './schema.js';
 
-export const maxParquetPageBytes = 256 * 1024 * 1024;
-export const maxParquetPageValues = 16 * 1024 * 1024;
+export const maxParquetFooterBytes = 16 * 1024 * 1024;
+export const maxParquetPageBytes = 128 * 1024 * 1024;
+export const maxParquetPageValues = 1024 * 1024;
+export const maxParquetGroupRows = 1024 * 1024;
+const maxParquetColumnValues = 4 * 1024 * 1024;
+const maxParquetGroupValues = 16 * 1024 * 1024;
 const directParquetCodes: readonly DeltaErrorCode[] = [
   'COMMIT_CONFLICT', 'COMMIT_STATE_UNKNOWN', 'CORRUPT_DATA', 'FILE_ALREADY_EXISTS',
   'INTERNAL_ERROR', 'INVALID_ARGUMENT', 'INVALID_METADATA', 'INVALID_OPERATION',
@@ -17,6 +22,64 @@ function assertParquetLimit(value: number, maximum: number, description: string)
 
 export function assertParquetPageValues(count: number): void {
   assertParquetLimit(count, maxParquetPageValues, 'Invalid or oversized Parquet page value count');
+}
+
+export function parquetRowCount(metadata: {
+  readonly num_rows: bigint; readonly row_groups: readonly { readonly num_rows: bigint }[];
+}): number {
+  const count = Number(metadata.num_rows);
+  if (!Number.isSafeInteger(count) || count < 0) {throw new DeltaError('CORRUPT_DATA', 'Invalid Parquet row count');}
+  let total = 0n;
+  for (const group of metadata.row_groups) {
+    if (group.num_rows < 0n) {throw new DeltaError('CORRUPT_DATA', 'Invalid Parquet row group count');}
+    total += group.num_rows;
+  }
+  if (total !== metadata.num_rows) {throw new DeltaError('CORRUPT_DATA', 'Parquet row count does not match its row groups');}
+  return count;
+}
+
+export function assertParquetRowGroup(
+  group: { readonly num_rows: bigint; readonly columns: readonly { readonly meta_data?: {
+    readonly num_values: bigint; readonly path_in_schema: readonly string[];
+  } | undefined }[] }, columns?: readonly string[],
+): void {
+  if (group.num_rows < 0n || group.num_rows > BigInt(maxParquetGroupRows)) {
+    throw new DeltaError('CORRUPT_DATA', 'Invalid or oversized Parquet row group');
+  }
+  const selected = columns && new Set(columns);
+  let total = 0n;
+  for (const { meta_data: metadata } of group.columns) {
+    if (!metadata || selected && !selected.has(metadata.path_in_schema[0] ?? '')) {continue;}
+    if (metadata.num_values < 0n || metadata.num_values > BigInt(maxParquetColumnValues)) {
+      throw new DeltaError('CORRUPT_DATA', 'Invalid or oversized Parquet column value count');
+    }
+    total += metadata.num_values;
+    if (total > BigInt(maxParquetGroupValues)) {
+      throw new DeltaError('CORRUPT_DATA', 'Oversized Parquet row group value count');
+    }
+  }
+}
+
+function leafColumns(type: DeltaType): number {
+  if (typeof type === 'string') {
+    if (type === 'void') {return 0;}
+    return type === 'variant' ? 2 : 1;
+  }
+  if (type.type === 'array') {return leafColumns(type.elementType);}
+  if (type.type === 'map') {return leafColumns(type.keyType) + leafColumns(type.valueType);}
+  return type.fields.reduce((count, field) => count + leafColumns(field.type), 0);
+}
+
+export function parquetFileRowLimit(fields: readonly DeltaField[]): number {
+  const columns = fields.reduce((count, field) => count + leafColumns(field.type), 0);
+  return Math.min(maxParquetGroupRows, Math.max(1, Math.floor(maxParquetGroupValues / Math.max(1, columns))));
+}
+
+export function assertWritableParquetGroups(groups: Parameters<typeof assertParquetRowGroup>[0][]): void {
+  try {for (const group of groups) {assertParquetRowGroup(group);}}
+  catch (cause) {
+    throw new DeltaError('INVALID_ARGUMENT', 'Parquet output exceeds reader limits. Use smaller files or row groups.', { cause });
+  }
 }
 
 export function normalizeParquetError(error: unknown): unknown {

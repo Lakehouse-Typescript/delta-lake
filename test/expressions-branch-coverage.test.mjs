@@ -29,8 +29,9 @@ test('covers SQL literal, arithmetic, comparison, and null branches', () => {
   checkConstraint('NULL + id IS NULL', schema, 'null-arithmetic')({ id: 1 });
   assert.throws(() => checkConstraint('NOT (age > 1)', schema, 'null-negation')({ id: 1, age: null }), /CHECK constraint failed/);
   assert.throws(() => checkConstraint('ratio + id > 0', schema, 'mixed-float'), /explicit common type/);
-  assert.throws(() => checkConstraint('weight = age', schema, 'unsafe-bigint')({ id: 1, weight: 1, age: 9007199254740993n }), /lose integer precision/);
-  assert.throws(() => checkConstraint('ratio = id', schema, 'unsafe-float')({ id: 16777217, ratio: 16777216 }), /lose floating-point precision/);
+  assert.throws(() => checkConstraint('weight = age', schema, 'bigint')({ id: 1, weight: 1, age: 9007199254740993n }), /CHECK constraint failed/);
+  checkConstraint('weight = age', schema, 'rounded-bigint')({ id: 1, weight: 9007199254740992, age: 9007199254740993n });
+  assert.throws(() => checkConstraint('ratio = id', schema, 'mixed-float')({ id: 16777217, ratio: 16777216 }), /CHECK constraint failed/);
   checkConstraint('weight = weight', schema, 'nan-equals')({ id: 1, weight: Number.NaN });
   checkConstraint('weight < ratio', schema, 'nan-right')({ id: 1, weight: 1, ratio: Number.NaN });
   assert.throws(() => checkConstraint('age > 1', schema, 'nullable')({ id: 1, age: null }), /CHECK constraint failed/);

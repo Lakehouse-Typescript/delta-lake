@@ -35,6 +35,10 @@ export interface Plan {
   readonly inCommitTimestamp?: number | undefined;
   readonly beforeStage?: (() => Promise<void>) | undefined;
   readonly maxRowsPerFile?: number | undefined;
+  readonly maxStringBytes?: number | undefined;
+  readonly timeZone?: string | undefined;
+  readonly retainStagedFilesOnConflict?: boolean | undefined;
+  readonly reusedFileMetrics?: { readonly rows: number; readonly bytes: number } | undefined;
   readonly onProgress?: ProgressCallback | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly dataChange?: boolean | undefined;

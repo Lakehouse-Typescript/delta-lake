@@ -21,6 +21,7 @@ export interface RowScanFilter {
   readonly nullOnly: Set<DeltaField>;
   readonly nullColumn: string | undefined;
   readonly bindColumns: BoundPredicate['bindColumns'];
+  readonly mayMatch?: BoundPredicate['mayMatch'];
 }
 
 /** @internal */
@@ -104,6 +105,7 @@ export function prepareRowFilterScan<RowType extends object = Row>(
     nullOnly: new Set([...bound.fields].filter((field) => !bound.valueFields.has(field) && !projectedFields.includes(field))),
     nullColumn: typeof where === 'object' && where?.op === 'is-null' ? where.column : undefined,
     bindColumns: bound.bindColumns,
+    mayMatch: bound.mayMatch,
   } : undefined;
   return { callback, bound, filteredFields, filter };
 }

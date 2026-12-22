@@ -80,6 +80,8 @@ export class CatalogStorage implements DeltaStorage {
   readonly readExternal?: NonNullable<DeltaStorage['readExternal']>;
   readonly statExternal?: NonNullable<DeltaStorage['statExternal']>;
 
+  get latestVersion(): bigint {return this.#table.latestVersion;}
+
   private constructor(catalog: DeltaCatalog, name: string, table: CatalogTable) {
     this.#catalog = catalog;
     this.#name = name;

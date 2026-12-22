@@ -3,7 +3,7 @@ import { deletionMask } from './deletion-vector.js';
 import type { RowMask } from './deletion-vector.js';
 import { dataFooter, parquetFile, projectedFooter } from './parquet-file.js';
 import { readGroupColumnChunks } from './parquet-engine.js';
-import type { ColumnData, FileMetaData } from './parquet-engine.js';
+import type { ColumnData, FileMetaData, SchemaElement, SchemaTree } from './parquet-engine.js';
 import { bindReadValue, physicalMatches, resolveField } from './parquet-read-schema.js';
 import { physicalName } from './protocol.js';
 import type { AddFile, ColumnMappingMode } from './protocol.js';
@@ -11,8 +11,10 @@ import { projectRows } from './row-projection.js';
 import { parsePartition } from './schema.js';
 import type { DeltaField, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
-import { normalizeParquetError } from './parquet-limits.js';
+import { normalizeParquetError, parquetRowCount } from './parquet-limits.js';
 import { decodedValues } from './parquet-values.js';
+import { parquetGroupStatistics } from './parquet-statistics.js';
+import type { RowScanFilter } from './row-filter.js';
 
 function isBigInt64Array(value: unknown): value is BigInt64Array {
   return value instanceof BigInt64Array;
@@ -65,10 +67,10 @@ export function columnValues(chunks: readonly ColumnData[] | undefined, start: n
   return values;
 }
 
-export async function readFlatColumns(
+export async function openFlatColumns(
   storage: DeltaStorage, { path, size }: Pick<AddFile, 'path' | 'size'>, fields: readonly DeltaField[],
   signal?: AbortSignal,
-): Promise<ArrayLike<unknown>[][] | undefined> {
+): Promise<AsyncGenerator<ArrayLike<unknown>[] | undefined, void, unknown> | undefined> {
   try {
     const file = await parquetFile(storage, path, size, signal);
     const footer = await dataFooter(file, storage, path);
@@ -80,25 +82,46 @@ export async function readFlatColumns(
     }) || fields.some((field) => !physicalMatches(field.type, resolveField(field, tree.children, 'none')))) {return;}
     const expected = Number(metadata.num_rows);
     if (!Number.isSafeInteger(expected) || expected < 0) {return;}
-    const groups: ArrayLike<unknown>[][] = [];
     const readMetadata = projectedFooter(footer).metadata;
     let offset = 0;
-    for (const [groupIndex, group] of metadata.row_groups.entries()) {
+    for (const group of metadata.row_groups) {
       const count = Number(group.num_rows);
       if (!Number.isSafeInteger(count) || count < 0) {return;}
       if (offset + count > expected) {return;}
-      if (!count) {continue;}
-      const end = offset + count;
-      const chunks = await readGroupColumnChunks(file, readMetadata, groupIndex, names, signal);
-      const columns = names.map((name) => columnValues(chunks.get(name), offset, end));
-      if (columns.some((values) => values.length !== count)) {return;}
-      groups.push(columns);
-      offset = end;
+      offset += count;
     }
-    if (offset === expected) {return groups;}
+    if (offset !== expected) {return;}
+    return (async function* () {
+      let start = 0;
+      try {
+        for (const [groupIndex, group] of metadata.row_groups.entries()) {
+          const count = Number(group.num_rows);
+          if (!count) {continue;}
+          const end = start + count;
+          const chunks = await readGroupColumnChunks(file, readMetadata, groupIndex, names, signal);
+          const columns = names.map((name) => columnValues(chunks.get(name), start, end));
+          if (columns.some((values) => values.length !== count)) {yield undefined; return;}
+          yield columns;
+          start = end;
+        }
+      } catch (error) {throw normalizeParquetError(error);}
+    })();
   } catch (error) {
     throw normalizeParquetError(error);
   }
+}
+
+export async function readFlatColumns(
+  storage: DeltaStorage, file: Pick<AddFile, 'path' | 'size'>, fields: readonly DeltaField[], signal?: AbortSignal,
+): Promise<ArrayLike<unknown>[][] | undefined> {
+  const reader = await openFlatColumns(storage, file, fields, signal);
+  if (!reader) {return;}
+  const groups: ArrayLike<unknown>[][] = [];
+  for await (const group of reader) {
+    if (!group) {return;}
+    groups.push(group);
+  }
+  return groups;
 }
 
 interface RowSelection {
@@ -113,6 +136,7 @@ interface RowSelection {
     readonly nullOnly: ReadonlySet<DeltaField>;
     readonly nullColumn?: string | undefined;
     bindColumns(readers: (field: DeltaField) => (index: number) => unknown): (index: number) => boolean | null;
+    readonly mayMatch?: RowScanFilter['mayMatch'];
   } | undefined;
 }
 
@@ -132,6 +156,8 @@ interface BatchReadContext {
   readonly columns: string[];
   readonly readMetadata?: Awaited<ReturnType<typeof projectedFooter>>['metadata'];
   readonly groupSizes: number[];
+  readonly nodes: ReadonlyMap<DeltaField, SchemaTree>;
+  readonly orderedFields: ReadonlySet<SchemaElement>;
   readonly filter?: RowSelection['filter'];
   readonly physicalFilter?: RowSelection['physicalFilter'];
   readonly onPhysicalRow?: RowSelection['onPhysicalRow'];
@@ -178,10 +204,9 @@ async function prepareBatchRead(
 ): Promise<BatchReadContext> {
   const { path, size, partitionValues, deletionVector } = fileAction;
   const file = await parquetFile(storage, path, size, selection.signal);
-  const footer = await dataFooter(file, storage, path);
+  const footer = await dataFooter(file, storage, path, Boolean(selection.filter?.mayMatch));
   const mask = deletionVector ? await deletionMask(storage, deletionVector, selection.signal) : undefined;
-  const count = Number(footer.metadata.num_rows);
-  if (!Number.isSafeInteger(count) || count < 0) {throw new DeltaError('CORRUPT_DATA', 'Parquet row count exceeds the supported range');}
+  const count = parquetRowCount(footer.metadata);
   const projection = bindProjection(fields, partitions, mode, footer.tree, partitionValues, unmapped, selection.unmappedFields);
   const columns = batchColumns(projection);
   const projected = columns.length ? projectedFooter(footer) : undefined;
@@ -189,10 +214,17 @@ async function prepareBatchRead(
   if (groupSizes.some((size) => !Number.isSafeInteger(size) || size < 0)) {
     throw new DeltaError('CORRUPT_DATA', 'Parquet row group size exceeds the supported range');
   }
+  const nodes = new Map<DeltaField, SchemaTree>();
+  if (selection.filter?.mayMatch) {
+    for (const { field, name } of projection) {
+      const node = name === undefined ? undefined : footer.tree.children.find(({ element }) => element.name === name);
+      if (node) {nodes.set(field, node);}
+    }
+  }
   return {
     file, metadata: footer.metadata, ...(mask ? { mask } : {}), projection, columns,
     ...(projected ? { readMetadata: projected.metadata } : {}),
-    groupSizes,
+    groupSizes, nodes, orderedFields: footer.orderedFields ?? new Set(),
     ...(selection.filter ? { filter: selection.filter } : {}),
     ...(selection.physicalFilter ? { physicalFilter: selection.physicalFilter } : {}),
     ...(selection.onPhysicalRow ? { onPhysicalRow: selection.onPhysicalRow } : {}),
@@ -252,6 +284,11 @@ function appendCandidate(
 async function* groupBatches(
   context: BatchReadContext, groupIndex: number, physicalRow: number, groupSize: number, cursor: RowCursor,
 ): AsyncGenerator<Row[], void, unknown> {
+  const group = context.metadata.row_groups[groupIndex];
+  if (group && !context.onMaskedRow && context.filter?.mayMatch && !context.filter.mayMatch((field) => {
+    const node = context.nodes.get(field);
+    return parquetGroupStatistics(field, node, group, node !== undefined && context.orderedFields.has(node.element));
+  })) {return;}
   const chunks = await readGroupChunks(context, groupIndex, groupSize);
   const projection = projectGroup(context, chunks, physicalRow, physicalRow + groupSize);
   for (let start = 0; start < groupSize; start += 4096) {

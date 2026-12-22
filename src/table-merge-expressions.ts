@@ -3,7 +3,7 @@ import { compile, coerceValue, validateAssignment } from './expression-parser.js
 import { requireBoolean } from './expression-operators.js';
 import { tokens } from './expression-tokens.js';
 import { DEFAULT, type WriteExpressions } from './expressions.js';
-import { mergeCandidates } from './merge-join.js';
+import { mergeCandidates, mergeFilePredicate } from './merge-join.js';
 import { checkRow, normalizeField, own, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type DeltaType, type Row } from './schema.js';
 import type { planSourceSchema } from './schema-evolution.js';
 import type { ExpressionMergeOptions, MergeAssignments, MergeMatchedClause } from './table.js';
@@ -157,6 +157,8 @@ export function expressionMerge(
   };
 
   return {
+    filePredicate: target === schema && !options.whenNotMatchedBySource?.length
+      ? mergeFilePredicate(options.on, sourceSchema, target, source) : undefined,
     transform(row: Row): Row | null | undefined {
       let found = false;
       let selected: { clause: BoundClause; scope: Scope } | undefined;

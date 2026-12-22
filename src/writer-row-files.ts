@@ -6,6 +6,7 @@ import { getRowTrackingValues } from './writer-row-tracking.js';
 import { byPartition, clusteringStatisticsForRows } from './writer-commit-utils.js';
 import type { CommitSettings } from './writer-commit-settings.js';
 import type { PreparedFile } from './writer-files.js';
+import { defaultMaxStringBytes, writeStringValidator } from './write-strings.js';
 
 function trackingColumns(rows: readonly Row[], settings: CommitSettings): DeltaField[] {
   let hasRowId = false;
@@ -36,6 +37,8 @@ function addTracking(rows: readonly Row[], columns: readonly DeltaField[], setti
 }
 
 export function* rowFiles(settings: CommitSettings, rows: readonly Row[], change: boolean): Generator<PreparedFile, void, unknown> {
+  const validate = writeStringValidator([...settings.dataFields, ...settings.partitions], settings.parquet.maxStringBytes ?? defaultMaxStringBytes);
+  for (const row of rows) {validate(row);}
   for (const group of byPartition(rows, settings.partitions, settings.mapping)) {
     for (let start = 0; start < group.rows.length; start += settings.maxRows) {
       const batch = group.rows.slice(start, start + settings.maxRows);

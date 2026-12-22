@@ -4,7 +4,7 @@ import { parseJsonNumberSource } from './json-number-source.js';
 export { UnsupportedDeltaFeatureError } from './errors.js';
 import type { WriteExpressions } from './expressions.js';
 import {
-  containsType, decimalType, isNumberOrBigint, isRecord, signedLongValue, validateSchema, visitSchemaFields,
+  containsType, decimalType, isNumberOrBigint, isRecord, schemaForJson, signedLongValue, validateSchema, validateTimeZone, visitSchemaFields,
   type DeltaField, type DeltaSchema, type DeltaType,
 } from './schema.js';
 
@@ -114,6 +114,10 @@ export function parseJson(text: string): unknown {
 export function json(value: unknown): string {
   const { rawJSON } = JSON;
   return JSON.stringify(value, (_key, value: unknown) => typeof value === 'bigint' ? rawJSON(value.toString()) : value);
+}
+
+export function schemaJson(schema: DeltaSchema): string {
+  return json(schemaForJson(schema));
 }
 
 export function versionNumber(value: number | bigint): bigint {
@@ -346,7 +350,8 @@ export function assertAllowsRemoval(metadata: Metadata): void {
   }
 }
 
-export function checkWriter(protocol: Protocol, metadata: Metadata, schema: DeltaSchema, removesFiles: boolean): WriteExpressions | undefined {
+export function checkWriter(protocol: Protocol, metadata: Metadata, schema: DeltaSchema, removesFiles: boolean, timeZone?: string): WriteExpressions | undefined {
+  if (timeZone !== undefined) {validateTimeZone(timeZone);}
   checkReader(protocol);
   if (protocol.minWriterVersion > 7) {throw new UnsupportedDeltaFeatureError(`Unsupported Delta writer version ${protocol.minWriterVersion}`);}
   if (protocol.minWriterVersion === 7 && !isStringList(protocol.writerFeatures)) {
@@ -356,7 +361,7 @@ export function checkWriter(protocol: Protocol, metadata: Metadata, schema: Delt
   if (removesFiles) {assertAllowsRemoval(metadata);}
   if (schema.fields.length === 0) {throw new DeltaError('INVALID_METADATA', 'Cannot write rows to an empty Delta schema');}
   try {
-    return bindWriteExpressions(protocol, metadata, schema);
+    return bindWriteExpressions(protocol, metadata, schema, timeZone);
   } catch (error) {
     throw new UnsupportedDeltaFeatureError(error instanceof Error ? error.message : String(error));
   }

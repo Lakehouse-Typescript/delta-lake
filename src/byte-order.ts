@@ -1,4 +1,10 @@
 const surrogate = /[\uD800-\uDFFF]/;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+export function utf8Value(value: string): string {
+  return surrogate.test(value) ? decoder.decode(encoder.encode(value)) : value;
+}
 
 export function compareBytes(left: Uint8Array, right: Uint8Array): number {
   const length = Math.min(left.byteLength, right.byteLength);

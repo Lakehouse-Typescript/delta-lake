@@ -6,7 +6,7 @@ import { assertSnapshotIdentity, commitTimestamp, listLog, replayChangeCommits }
 import type { SnapshotState } from './log.js';
 import { ensureDataExists, metadataCleanupCandidates, removeMetadataCleanupCandidates, removeVacuumCandidates, vacuumCandidates, type VacuumOptions } from './maintenance.js';
 import { dataFileRowCount, readDataRows } from './parquet.js';
-import { actionKey, changeDataEnabled, checkWriter, columnMapping, columnMappingMaxId, inCommitTimestampsEnabled, json, readSchema, versionNumber, type Action, type AddFile, type ChangeFile, type Metadata, type Protocol } from './protocol.js';
+import { actionKey, changeDataEnabled, checkWriter, columnMapping, columnMappingMaxId, inCommitTimestampsEnabled, schemaJson, readSchema, versionNumber, type Action, type AddFile, type ChangeFile, type Metadata, type Protocol } from './protocol.js';
 import { own } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
 import { assertSnapshotSchema } from './schema-compatibility.js';
@@ -35,7 +35,7 @@ function prepareRestoreSnapshot(current: SnapshotState, previous: SnapshotState)
   }
   const restoredSchema = readSchema(protocol, previous.metadata);
   const schema = mergeIdentityHighWaterMarks(current.schema, restoredSchema);
-  let metadata = schema === restoredSchema ? previous.metadata : { ...previous.metadata, schemaString: json(schema) };
+  let metadata = schema === restoredSchema ? previous.metadata : { ...previous.metadata, schemaString: schemaJson(schema) };
   metadata = restoreClockProperties(protocol, current.metadata, metadata);
   metadata = restoreRowTrackingProperties(protocol, current.metadata, metadata, schema);
   metadata = restoreColumnMapping(current, metadata, schema);
@@ -182,10 +182,14 @@ async vacuum(options: VacuumOptions = {}): Promise<string[]> {
     if (!candidates.length) {return [];}
     await assertSnapshotIdentity(this._storage, latest);
     const confirmed = await this._latestSnapshot();
-    if (confirmed.version !== version || confirmed.metadata.id !== metadata.id) {
-      throw new DeltaError('COMMIT_CONFLICT', 'Delta table advanced while planning vacuum. Reopen the table and retry.');
+    if (confirmed.version < version || confirmed.metadata.id !== metadata.id) {
+      throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed while planning vacuum');
     }
-    return removeVacuumCandidates(this._storage, candidates, options);
+    if (confirmed.version === version) {return removeVacuumCandidates(this._storage, candidates, options);}
+    checkWriter(confirmed.protocol, confirmed.metadata, confirmed.schema, false);
+    checkWriteDurability(this._storage, confirmed.metadata);
+    const safe = await vacuumCandidates(this._storage, confirmed, options, candidates);
+    return removeVacuumCandidates(this._storage, safe, options);
   }
 
 async metadataCleanupDryRun(): Promise<string[]> {
@@ -203,10 +207,13 @@ async metadataCleanup(): Promise<string[]> {
     const candidates = await metadataCleanupCandidates(this._storage, latest);
     await assertSnapshotIdentity(this._storage, latest);
     const confirmed = await this._latestSnapshot();
-    if (confirmed.version !== version || confirmed.metadata.id !== metadata.id) {
-      throw new DeltaError('COMMIT_CONFLICT', 'Delta table advanced while planning metadata cleanup. Reopen the table and retry.');
+    if (confirmed.version < version || confirmed.metadata.id !== metadata.id) {
+      throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed while planning metadata cleanup');
     }
-    return removeMetadataCleanupCandidates(this._storage, candidates);
+    if (confirmed.version === version) {return removeMetadataCleanupCandidates(this._storage, candidates);}
+    checkWriter(confirmed.protocol, confirmed.metadata, confirmed.schema, false);
+    const safe = new Set(await metadataCleanupCandidates(this._storage, confirmed));
+    return removeMetadataCleanupCandidates(this._storage, candidates.filter((key) => safe.has(key)));
   }
 
 async *changes(start: number | bigint, end: number | bigint = this.version): AsyncGenerator<ChangeRow, void, unknown> {

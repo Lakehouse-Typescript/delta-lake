@@ -33,13 +33,15 @@ function nextUnicodeScalar(codePoint: number): number | undefined {
 }
 
 function truncatedStringBound(value: string, upper: boolean): { value?: string; truncated: boolean } {
-  const characters = [...value].map((character) => {
+  const prefix: string[] = [];
+  let truncated = false;
+  for (const character of value) {
+    if (prefix.length === maxStatisticCharacters) {truncated = true; break;}
     const codePoint = character.codePointAt(0);
-    return character.length === 1 && codePoint !== undefined && codePoint >= 0xD800 && codePoint <= 0xDFFF
-      ? '\uFFFD' : character;
-  });
-  if (characters.length <= maxStatisticCharacters) {return { value: characters.join(''), truncated: false };}
-  const prefix = characters.slice(0, maxStatisticCharacters);
+    prefix.push(character.length === 1 && codePoint !== undefined && codePoint >= 0xD800 && codePoint <= 0xDFFF
+      ? '\uFFFD' : character);
+  }
+  if (!truncated) {return { value: prefix.join(''), truncated: false };}
   if (!upper) {return { value: prefix.join(''), truncated: true };}
   for (let index = prefix.length - 1; index >= 0; index--) {
     const next = nextUnicodeScalar(requireDefined(prefix[index]).codePointAt(0) ?? 0x10FFFF);

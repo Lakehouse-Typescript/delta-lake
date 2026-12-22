@@ -1,5 +1,6 @@
 import { DeltaError } from './errors.js';
 import { UnsupportedDeltaFeatureError } from './protocol.js';
+import { maxParquetPageValues } from './parquet-limits.js';
 
 export const parquetCodecProperty = 'delta.parquet.compression.codec';
 export const parquetPageVersionProperty = 'delta.parquet.format.version';
@@ -15,6 +16,7 @@ const codecNames = new Map<string, ParquetWriteCodec>([
 ]);
 
 export interface ParquetWriteOptions {
+  readonly maxStringBytes?: number;
   readonly codec?: ParquetWriteCodec;
   readonly pageVersion?: 1 | 2;
   readonly rowGroupSizeBytes?: number;
@@ -36,7 +38,7 @@ export function parquetWriterProperties(options: ParquetWriteOptions): Record<st
       'write.parquet.page-size-bytes': String(options.pageSizeBytes),
     }),
     ...(options.pageRowLimit === undefined ? {} : {
-      'write.parquet.page-row-limit': String(options.pageRowLimit),
+      'write.parquet.page-row-limit': String(Math.min(options.pageRowLimit, maxParquetPageValues)),
     }),
   };
 }

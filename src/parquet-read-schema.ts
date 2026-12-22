@@ -1,6 +1,7 @@
 import { DeltaError, requireDefined } from './errors.js';
 import {
   parquetReadLayout,
+  parquetSchema,
   variantDecode,
   variantScalar,
   variantShredded,
@@ -72,16 +73,14 @@ function physicalStructMatches(type: Extract<DeltaType, { type: 'struct' }>, nod
 }
 
 function physicalArrayShapeMatches(node: SchemaTree): boolean {
-  const { element, children } = node;
-  if (element.logical_type?.type !== 'LIST' && element.converted_type !== 'LIST' || children.length !== 1) {return false;}
-  const list = requireDefined(children[0]);
-  return list.element.repetition_type === 'REPEATED' && list.children.length === 1;
+  const { element } = node;
+  return (element.logical_type?.type === 'LIST' || element.converted_type === 'LIST')
+    && parquetSchema.parquetListElement(node) !== undefined;
 }
 
 function physicalArrayMatches(type: Extract<DeltaType, { type: 'array' }>, node: SchemaTree): boolean {
   if (!physicalArrayShapeMatches(node)) {return false;}
-  const list = requireDefined(node.children[0]);
-  return physicalMatches(type.elementType, requireDefined(list.children[0]));
+  return physicalMatches(type.elementType, parquetSchema.parquetListElement(node));
 }
 
 function physicalMapShapeMatches(node: SchemaTree): boolean {
@@ -114,8 +113,7 @@ function readStruct(type: Extract<DeltaType, { type: 'struct' }>, node: SchemaTr
 }
 
 function readArray(type: Extract<DeltaType, { type: 'array' }>, node: SchemaTree | undefined, mode: ColumnMappingMode) {
-  const wrapper = node?.children[0];
-  const element = wrapper?.children.length === 1 ? wrapper.children[0] : wrapper;
+  const element = node && parquetSchema.parquetListElement(node);
   const item = bindReadValue(type.elementType, element, mode);
   return (value: unknown) => {
     if (!Array.isArray(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Parquet array value');}

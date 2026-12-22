@@ -86,7 +86,7 @@ test('casts timestamp values to dates in generated expressions', async (t) => {
   const table = await createTable(path, struct(
     field('ts', 'timestamp', false),
     field('day', 'date', false, { 'delta.generationExpression': 'CAST(ts AS DATE)' }),
-  ), { rows: [{ ts: '2024-01-02T23:59:59Z' }] });
+  ), { rows: [{ ts: '2024-01-02T23:59:59Z' }], timeZone: 'UTC' });
   const timestamp = BigInt(Date.parse('2024-01-02T23:59:59Z')) * 1000n;
   const expected = [{ ts: timestamp, day: '2024-01-02' }];
   assert.deepEqual(await table.read(), expected);

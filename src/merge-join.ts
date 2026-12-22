@@ -1,4 +1,7 @@
 import { tokens, type Token } from './expression-tokens.js';
+import { requireDefined } from './errors.js';
+import { utf8Value } from './byte-order.js';
+import type { Predicate } from './predicate.js';
 import { own, type DeltaSchema, type Row } from './schema.js';
 
 interface JoinKey {
@@ -48,10 +51,6 @@ function joinKeys(sql: string, source: DeltaSchema, target: DeltaSchema): JoinKe
   return keys;
 }
 
-const surrogate = /[\uD800-\uDFFF]/;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-
 function keyFor(row: Row, keys: readonly JoinKey[], side: 'source' | 'target'): string | null | undefined {
   const values: string[] = [];
   for (const key of keys) {
@@ -60,13 +59,37 @@ function keyFor(row: Row, keys: readonly JoinKey[], side: 'source' | 'target'): 
       if (!key.nullSafe) {return;}
       values.push('null');
     } else if (typeof value === 'string') {
-      values.push(`s${surrogate.test(value) ? decoder.decode(encoder.encode(value)) : value}`);
+      values.push(`s${utf8Value(value)}`);
     } else if (typeof value === 'number') {values.push(`n${value}`);}
     else if (typeof value === 'bigint') {values.push(`b${value}`);}
     else if (typeof value === 'boolean') {values.push(`v${value}`);}
     else {return null;}
   }
   return JSON.stringify(values);
+}
+
+export function mergeFilePredicate(
+  sql: string, sourceSchema: DeltaSchema, targetSchema: DeltaSchema, source: readonly Row[],
+): Predicate | undefined {
+  const keys = joinKeys(sql, sourceSchema, targetSchema);
+  if (!keys) {return;}
+  const values = keys.map(() => new Set<unknown>());
+  const nulls = new Set<number>();
+  for (const row of source) {
+    const components = keys.map((key) => own(row, key.source));
+    // Defaults and other non-scalar values need normal expression evaluation.
+    if (components.some((value) => value != null && !['string', 'number', 'bigint', 'boolean'].includes(typeof value))) {return;}
+    if (components.some((value, index) => value == null && !requireDefined(keys[index]).nullSafe)) {continue;}
+    for (const [index, value] of components.entries()) {
+      if (value == null) {nulls.add(index);}
+      else {values[index]?.add(value);}
+    }
+  }
+  const predicates = keys.map(({ target }, index): Predicate => {
+    const membership: Predicate = { op: 'in', column: target, values: [...(values[index] ?? [])] };
+    return nulls.has(index) ? { op: 'or', predicates: [membership, { op: 'is-null', column: target }] } : membership;
+  });
+  return { op: 'and', predicates };
 }
 
 export function mergeCandidates(sql: string, sourceSchema: DeltaSchema, targetSchema: DeltaSchema, source: readonly Row[]) {

@@ -8,7 +8,7 @@ import { assertSnapshotIdentity, nextInCommitTimestamp, snapshotAfterCommit } fr
 import { readDataBatches, dataFileRowCount } from './parquet.js';
 import type { bindPredicate, RowFilter, RowPredicate } from './predicate.js';
 import { bindRowFilter } from './row-filter.js';
-import { checkWriter, columnMapping, inCommitTimestampsEnabled, json, protocolWithFeatures, versionNumber, changeDataEnabled, deletionVectorsEnabled, readSchema } from './protocol.js';
+import { checkWriter, columnMapping, inCommitTimestampsEnabled, schemaJson, protocolWithFeatures, versionNumber, changeDataEnabled, deletionVectorsEnabled, readSchema } from './protocol.js';
 import type { Action, AddFile, Metadata, Protocol, TransactionId } from './protocol.js';
 import { containsType } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
@@ -183,7 +183,7 @@ protected _schemaChange(
   ): { schema: DeltaSchema; protocol: Protocol; metadata: Metadata; actions: Action[] } {
     const previous = this._state.protocol;
     const protocol = schemaProtocol(schema, baseProtocol);
-    const metadata = { ...this._state.metadata, configuration, partitionColumns, schemaString: json(schema) };
+    const metadata = { ...this._state.metadata, configuration, partitionColumns, schemaString: schemaJson(schema) };
     if (this._changeData()) {checkChangeColumns(schema);}
     readSchema(protocol, metadata);
     if (protocol.writerFeatures?.includes('rowTracking') && (rowTrackingProperties(protocol, metadata).enabled
@@ -201,9 +201,9 @@ protected _changeData(): boolean {
   }
 
 /** @internal */
-protected _checkRewrite() {
+protected _checkRewrite(timeZone?: string) {
     const { protocol, metadata, schema, active } = this._state;
-    return checkWriter(protocol, metadata, schema, active.size > 0);
+    return checkWriter(protocol, metadata, schema, active.size > 0, timeZone);
   }
 
 /** @internal */
@@ -268,6 +268,8 @@ protected async _write(
       writeExpressions?: WriteExpressions | undefined;
       clusteringColumns?: readonly ClusteringColumn[] | undefined;
       clusteringProvider?: string | undefined;
+      retainStagedFilesOnConflict?: boolean | undefined;
+      reusedFileMetrics?: { readonly rows: number; readonly bytes: number } | undefined;
     } = {},
   ): Promise<Self> {
     throwIfAborted(options.signal);
@@ -305,7 +307,7 @@ protected async _write(
       await validateRowIdHighWaterMark(this._storage, base, baseTrackingEnabled && trackingState.enabled);
     }
     const actions = await commitPlan(this._storage, {
-      operation, parameters, version, maxRowsPerFile: options.maxRowsPerFile,
+      operation, parameters, version, maxRowsPerFile: options.maxRowsPerFile, maxStringBytes: options.maxStringBytes, timeZone: options.timeZone,
       onProgress: options.onProgress, signal: options.signal,
       ...extra, rows, protocol, metadata, schema, actions: metadataActions, inCommitTimestamp,
       rowIdHighWaterMark: rowIdHighWaterMark(base),

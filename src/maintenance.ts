@@ -165,7 +165,9 @@ async function protectRecentLogFiles(
   return coversCutoff;
 }
 
-export async function vacuumCandidates(storage: DeltaStorage, state: SnapshotState, options: VacuumOptions): Promise<StorageFile[]> {
+export async function vacuumCandidates(
+  storage: DeltaStorage, state: SnapshotState, options: VacuumOptions, existing?: readonly StorageFile[],
+): Promise<StorageFile[]> {
   throwIfAborted(options.signal);
   if (!storage.walk) {throw new DeltaError('UNSUPPORTED_FEATURE', 'Delta storage does not support enumerating data files');}
   const { retention, minimum } = vacuumRetention(state, options);
@@ -194,7 +196,7 @@ export async function vacuumCandidates(storage: DeltaStorage, state: SnapshotSta
     });
   };
   const candidates: StorageFile[] = [];
-  const files = storage.walk('', include, storage.constructor === FileStorage);
+  const files = existing ?? storage.walk('', include, storage.constructor === FileStorage);
   let filesProcessed = 0;
   for await (const file of files) {
     throwIfAborted(options.signal);

@@ -187,7 +187,7 @@ function arrayArrowData(
       if (!isUnknownArray(value)) {
         throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta array in Arrow scan');
       }
-      items.push(...value);
+      for (const item of value) {items.push(item);}
     }
     offsets[index + 1] = items.length;
   }

@@ -58,8 +58,13 @@ test('matches supported physical scalars, structs, arrays, and Variant schemas',
   const itemType = { type: 'array', elementType: 'integer', containsNull: true };
   assert.equal(physicalMatches(itemType, listNode(leaf('element', 'INT32'))), true);
   assert.equal(physicalMatches(itemType, node({ name: 'items', converted_type: 'LIST' }, [
-    node({ name: 'array', repetition_type: 'REPEATED' }, [leaf('item', 'INT32')]),
+    node({ name: 'bag', repetition_type: 'REPEATED' }, [leaf('item', 'INT32')]),
   ])), true);
+  const tuple = node({ name: 'items', converted_type: 'LIST' }, [
+    node({ name: 'array', repetition_type: 'REPEATED' }, [leaf('item', 'INT32')]),
+  ]);
+  assert.equal(physicalMatches(itemType, tuple), false);
+  assert.equal(physicalMatches({ type: 'array', elementType: { type: 'struct', fields: [field('item', 'integer')] }, containsNull: false }, tuple), true);
   assert.equal(physicalMatches(itemType, node({ name: 'items', logical_type: { type: 'LIST' } }, [])), false);
   assert.equal(physicalMatches(itemType, listNode(node({ name: 'list' }, [leaf('a', 'INT32'), leaf('b', 'INT32')]))), false);
   assert.equal(physicalMatches({ type: 'map', keyType: 'integer', valueType: 'string', valueContainsNull: true }, mapNode(leaf('key', 'INT32'), leaf('value', 'BYTE_ARRAY'))), false);

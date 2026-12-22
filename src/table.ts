@@ -57,12 +57,22 @@ interface CreateSettings extends FileStorageOptions, WriteOptions {
 
 export interface WriteOptions {
   readonly maxRowsPerFile?: number;
+  /** Required for generated expressions that convert zoned timestamps to dates. */
+  readonly timeZone?: string;
+  /** Maximum UTF-8 bytes per string, up to 64 MiB. */
+  readonly maxStringBytes?: number;
   readonly signal?: AbortSignal;
   readonly onProgress?: ProgressCallback;
 }
 
 export interface ConflictRetryOptions {
   /** Replan on the latest snapshot after a commit conflict. Defaults to zero for mutations. */
+  readonly retries?: number;
+}
+
+export interface OptimizeOptions extends WriteOptions, ConflictRetryOptions {
+  readonly copyRowGroups?: boolean;
+  /** Replan after a commit conflict. Defaults to eight retries. */
   readonly retries?: number;
 }
 
@@ -76,9 +86,7 @@ export type CreateOptions<RowType extends object = Row> = CreateSettings & Creat
 
 type StorageCreateOptions<RowType extends object> = Omit<CreateSettings, keyof FileStorageOptions> & CreateData<RowType>;
 
-export interface FilterOptions extends WriteOptions, ConflictRetryOptions {
-  readonly timeZone?: string;
-}
+export interface FilterOptions extends WriteOptions, ConflictRetryOptions {}
 
 export interface DeleteOptions<RowType extends object = Row> extends FilterOptions {
   readonly where: RowFilter<RowType>;
@@ -99,7 +107,6 @@ export interface ReplaceSchemaOptions<Schema extends DeltaSchema = DeltaSchema> 
   readonly schema: Schema;
   readonly retries?: 0;
   readonly partitionBy?: readonly string[];
-  readonly timeZone?: never;
 }
 
 export type OverwriteOptions<RowType extends object = Row> = WriteOptions & ConflictRetryOptions & (
@@ -108,21 +115,18 @@ export type OverwriteOptions<RowType extends object = Row> = WriteOptions & Conf
     readonly dynamicPartitions?: false;
     readonly schema?: never;
     readonly partitionBy?: never;
-    readonly timeZone?: never;
   }
   | {
     readonly where: RowFilter<RowType>;
     readonly dynamicPartitions?: false;
     readonly schema?: never;
     readonly partitionBy?: never;
-    readonly timeZone?: string;
   }
   | {
     readonly where?: never;
     readonly dynamicPartitions: true;
     readonly schema?: never;
     readonly partitionBy?: never;
-    readonly timeZone?: never;
   }
   | ReplaceSchemaOptions
 );
@@ -170,7 +174,6 @@ export interface ExpressionMergeOptions<RowType extends object = Row> extends Wr
   readonly sourceSchema?: DeltaSchema;
   /** Add source columns to the target schema when necessary. Defaults to false. */
   readonly evolveSchema?: boolean;
-  readonly timeZone?: string;
   readonly whenMatched?: readonly MergeMatchedClause<RowType>[];
   readonly whenNotMatched?: readonly MergeInsertClause<RowType>[];
   readonly whenNotMatchedBySource?: readonly MergeBySourceClause<RowType>[];

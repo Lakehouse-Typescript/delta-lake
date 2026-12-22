@@ -37,5 +37,5 @@ test('accepts the Parquet page value limit and rejects invalid value counts', ()
   assertParquetPageValues(maxParquetPageValues);
   assert.throws(() => assertParquetPageValues(0.5), { deltaCode: 'CORRUPT_DATA' });
   assert.throws(() => assertParquetPageValues(maxParquetPageValues + 1), { deltaCode: 'CORRUPT_DATA' });
-  assert.equal(maxParquetPageBytes, 256 * 1024 * 1024);
+  assert.equal(maxParquetPageBytes, 128 * 1024 * 1024);
 });

@@ -15,11 +15,11 @@ export type { Expression, SqlValue } from './expression-operators.js';
 class Parser {
   readonly #tokens: readonly Token[];
   readonly #schema: DeltaSchema;
-  readonly #timeZone: string;
+  readonly #timeZone: string | null;
   readonly references = new Set<string>();
   #position = 0;
 
-  constructor(sql: string, schema: DeltaSchema, timeZone: string) {
+  constructor(sql: string, schema: DeltaSchema, timeZone: string | null) {
     if (typeof sql !== 'string' || !sql.trim()) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a SQL expression');}
     this.#tokens = tokens(sql);
     this.#schema = schema;
@@ -228,6 +228,7 @@ class Parser {
         return decimal ? decimalString(decimalUnscaled(value, decimal.precision, decimal.scale), decimal.scale) : String(value);
       }
       if (output === 'date' && expression.type === 'timestamp' && value !== null) {
+        if (timeZone === null) {throw new DeltaError('INVALID_ARGUMENT', 'SQL timestamp-to-date conversion requires an explicit timeZone');}
         return dateFromTimestampMicrosInTimeZone(sqlBigint(value), timeZone);
       }
       if (output === 'date' && expression.type === 'timestamp_ntz' && value !== null) {return dateFromTimestampMicros(sqlBigint(value));}
@@ -268,10 +269,10 @@ class Parser {
   }
 }
 
-export function compile(sql: unknown, schema: DeltaSchema, context: string, timeZone = 'UTC') {
+export function compile(sql: unknown, schema: DeltaSchema, context: string, timeZone: string | null = 'UTC') {
   try {
     if (typeof sql !== 'string') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a persisted SQL expression string');}
-    validateTimeZone(timeZone);
+    if (timeZone !== null) {validateTimeZone(timeZone);}
     const parser = new Parser(sql, schema, timeZone);
     const expression = parser.parse();
     return {

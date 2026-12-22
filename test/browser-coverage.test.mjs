@@ -104,5 +104,5 @@ test('evaluates SQL on unprojected columns before returning the requested column
     assert.deepEqual(await reader.read(options), [{ id: 3 }, { id: 4 }]);
     assert.deepEqual(await Array.fromAsync(reader.scan(options)), [{ id: 3 }, { id: 4 }]);
   }
-  assert.deepEqual(await table.readColumnar(options), { rowCount: 2, columns: { id: [3, 4] } });
+  assert.deepEqual(await table.readColumnar(options), { rowCount: 2, columns: { id: new Int32Array([3, 4]) } });
 });

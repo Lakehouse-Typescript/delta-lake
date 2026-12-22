@@ -133,12 +133,13 @@ export function columnStatistics(file: AddFile, field: DeltaField, mode: ColumnM
   if (hasFloatBounds(field)) {
     // Files may contain stats written for either physical type.
     if (typeof minimum === 'number') {minimum = widenedFloatBound(minimum, Math.min);}
-    if (typeof maximum === 'number') {maximum = widenedFloatBound(maximum, Math.max);}
   }
   if ((type === 'timestamp' || type === 'timestamp_ntz') && typeof maximum === 'bigint') {
     maximum = maximum > maxLong - 999n ? maxLong : maximum + 999n;
   }
   if (minimum !== undefined && maximum !== undefined && compareBound(minimum, maximum) > 0) {minimum = maximum = undefined;}
+  // Delta statistics do not record NaN counts. SQL orders NaN above all numbers.
+  if (type === 'float' || type === 'double') {maximum = Number.NaN;}
   return {
     ...(minimum === undefined ? {} : { minimum }),
     ...(maximum === undefined ? {} : { maximum }),

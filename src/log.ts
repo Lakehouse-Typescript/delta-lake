@@ -72,6 +72,9 @@ export async function listLog(storage: DeltaStorage, firstVersion?: bigint, with
     if (modifiedAt !== undefined) {modificationTimes.set(version, modifiedAt);}
     if (latest === undefined || version > latest) {latest = version;}
   }
+  if (isCatalogStorage(storage) && (firstVersion === undefined || firstVersion <= storage.latestVersion) && latest !== storage.latestVersion) {
+    throw new DeltaVersionError(`Latest ratified Delta version ${storage.latestVersion} is unavailable`);
+  }
   return { commits, modificationTimes, checkpoints: candidates, compactions: logCompactions(entries), latest };
 }
 

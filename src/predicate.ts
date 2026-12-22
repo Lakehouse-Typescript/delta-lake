@@ -5,7 +5,7 @@ import { physicalName } from './protocol.js';
 import type { AddFile, ColumnMappingMode } from './protocol.js';
 import { columnStatistics } from './statistics.js';
 import type { ColumnStatistics } from './statistics.js';
-import { compareBytes, compareUtf8 } from './byte-order.js';
+import { compareBytes, compareUtf8, utf8Value } from './byte-order.js';
 
 type Comparison = 'eq' | 'neq' | 'lt' | 'lte' | 'gt' | 'gte';
 
@@ -110,23 +110,23 @@ function possibilities(canMatch: boolean, canFail: boolean): PossibleMatches {
   return (canMatch ? TRUE : 0) | (canFail ? FALSE : 0);
 }
 
-function integerMembershipRange(values: readonly unknown[], containsNull: boolean): MatchRange {
-  const sorted = [...new Set(values.filter((value): value is number | bigint =>
-    typeof value === 'number' || typeof value === 'bigint'))].sort(compare);
+function membershipRange(values: readonly unknown[], containsNull: boolean): MatchRange {
+  const sorted = [...new Set(values.filter((value) => value !== null))].sort(compare);
   const miss = containsNull ? UNKNOWN : FALSE;
   return ({ minimum, maximum }) => {
     let start = 0;
-    if (typeof minimum === 'number' || typeof minimum === 'bigint') {
+    if (minimum !== undefined) {
       let end = sorted.length;
       while (start < end) {
         const middle = start + ((end - start) >>> 1);
-        if (requireDefined(sorted[middle]) < minimum) {start = middle + 1;}
+        if (compare(requireDefined(sorted[middle]), minimum) < 0) {start = middle + 1;}
         else {end = middle;}
       }
     }
     const first = sorted[start];
-    if (first === undefined || (typeof maximum === 'number' || typeof maximum === 'bigint') && first > maximum) {return miss;}
-    return first === minimum && first === maximum ? TRUE : TRUE | miss;
+    if (first === undefined || maximum !== undefined && compare(first, maximum) > 0) {return miss;}
+    return minimum !== undefined && maximum !== undefined && compare(first, minimum) === 0 && compare(first, maximum) === 0
+      ? TRUE : TRUE | miss;
   };
 }
 
@@ -186,16 +186,16 @@ function bindInPredicate(
 ): Evaluation {
   const values = item.values.map(literal);
   const containsNull = values.includes(null);
-  const members = type === 'binary' ? undefined : new Set(values);
-  const integerRange = values.length >= 16 && (type === 'byte' || type === 'short' || type === 'integer' || type === 'long')
-    ? integerMembershipRange(values, containsNull) : undefined;
+  const memberValue = (value: unknown) => type === 'string' && typeof value === 'string' ? utf8Value(value) : value;
+  const members = type === 'binary' ? undefined : new Set(values.map(memberValue));
+  const sortedRange = values.length >= 16 && type !== 'binary' ? membershipRange(values, containsNull) : undefined;
   return fieldTest(field, (value) => {
     if (value === null) {return null;}
     const left = comparable(value);
-    const matches = members?.has(left) ?? values.some((right) => right !== null && compare(left, right) === 0);
+    const matches = members?.has(memberValue(left)) ?? values.some((right) => right !== null && compare(left, right) === 0);
     if (matches) {return true;}
     return containsNull ? null : false;
-  }, integerRange ?? ((stats) => {
+  }, sortedRange ?? ((stats) => {
     let result = containsNull ? UNKNOWN : FALSE;
     for (const value of values) {
       if (value === null) {continue;}
@@ -258,6 +258,7 @@ export function bindPredicate<RowType extends object = Row>(predicate: Predicate
   readonly valueFields: ReadonlySet<DeltaField>;
   readonly evaluate: Evaluate;
   bindColumns(readers: ColumnReaders): ColumnPredicate;
+  mayMatch(statsFor: StatisticsFor): boolean;
   forFile(file: AddFile, partitions: ReadonlySet<string>, mode: ColumnMappingMode): boolean | undefined;
 } {
   const fields = new Set<DeltaField>();
@@ -304,6 +305,9 @@ export function bindPredicate<RowType extends object = Row>(predicate: Predicate
     valueFields,
     evaluate: bound.evaluate,
     bindColumns: bound.bindColumns,
+    mayMatch(statsFor) {
+      return (bound.possible(() => undefined, statsFor) & TRUE) !== 0;
+    },
     forFile(file, partitions, mode) {
       const matches = bound.possible((field) => {
         if (!partitions.has(field.name)) {return;}

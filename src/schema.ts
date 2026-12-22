@@ -31,6 +31,24 @@ export interface DeltaMap {
 
 export type DeltaType = string | DeltaSchema | DeltaArray | DeltaMap;
 
+/** Copies only the fields defined by the Delta schema format. */
+export function schemaForJson(schema: DeltaSchema): DeltaSchema {
+  const structForJson = (value: DeltaSchema): DeltaSchema => ({
+    type: 'struct', fields: value.fields.map(({ name, type, nullable, metadata }) => ({
+      name, type: typeForJson(type), nullable, metadata,
+    })),
+  });
+  const typeForJson = (type: DeltaType): DeltaType => {
+    if (typeof type === 'string') {return type;}
+    if (type.type === 'array') {return { type: 'array', elementType: typeForJson(type.elementType), containsNull: type.containsNull };}
+    if (type.type === 'map') {
+      return { type: 'map', keyType: typeForJson(type.keyType), valueType: typeForJson(type.valueType), valueContainsNull: type.valueContainsNull };
+    }
+    return structForJson(type);
+  };
+  return structForJson(schema);
+}
+
 /** A Variant value containing JSON null, distinct from a SQL NULL in the column. */
 export const VARIANT_NULL = Symbol('Delta Variant null');
 
@@ -474,6 +492,13 @@ export function parsePartition(value: string | null, field: DeltaField): unknown
   if (value === '' || value === null) {return null;}
   const type = field.type;
   if (typeof type !== 'string') {return badValue('partition');}
+  if (type === 'timestamp_ntz' && dateParts(value)) {
+    const changes = field.metadata['delta.typeChanges'];
+    if (Array.isArray(changes) && changes.some((change: unknown) => isRecord(change)
+      && change.fromType === 'date' && change.toType === 'timestamp_ntz' && change.fieldPath === undefined)) {
+      return normalizeValue(value + ' 00:00:00', type, false);
+    }
+  }
   if (type === 'binary') {
     if (!wellFormedUtf16(value)) {return badValue(type);}
     return new TextEncoder().encode(value);

@@ -149,11 +149,9 @@ function numericComparator(leftType: string, rightType: string): (a: SqlValue, b
   const leftDecimal = decimalType(leftType);
   const rightDecimal = decimalType(rightType);
   if (approximate.has(leftType) || approximate.has(rightType)) {
-    if (leftDecimal || rightDecimal) {
-      return (a, b) => compareFloatValues(asFloat(a), asFloat(b));
-    }
-    if (leftType === 'double' || rightType === 'double') {
-      return (a, b) => compareFloatValues(asFloat(a), asFloat(b));
+    if (leftDecimal || rightDecimal || leftType === 'double' || rightType === 'double'
+      || integers.has(leftType) || integers.has(rightType)) {
+      return (a, b) => compareFloatValues(Number(a), Number(b));
     }
     return (a, b) => compareFloatValues(singleFloat(a), singleFloat(b));
   }
@@ -302,8 +300,12 @@ export function negate(expression: Expression): Expression {
 export function inList(left: Expression, values: readonly Expression[]): Expression {
   const constants = values.map((expression) => Object.hasOwn(expression, 'constant')
     ? sqlValue(expression.constant) : undefined);
+  const integerConstants = integers.has(left.type) && values.every((value, index) =>
+    constants[index] !== undefined && (integers.has(value.type) || value.type === 'null'));
+  const integerMembers = integerConstants ? new Set(constants.flatMap((value) =>
+    typeof value === 'number' || typeof value === 'bigint' ? [BigInt(value)] : [])) : undefined;
   const constantsOnly = values.every((value, index) => value.type === left.type && constants[index] !== undefined);
-  const comparisons = constantsOnly ? [] : values.map((value) => comparisonFor(left.type, value.type));
+  const comparisons = constantsOnly || integerConstants ? [] : values.map((value) => comparisonFor(left.type, value.type));
   const containsNull = constants.some((value) => value === null);
   const presentConstants = constants.filter((value) => value !== undefined);
   const normalizedConstants = constantsOnly ? presentConstants.map((value) => coerceValue(value, left.type)) : [];
@@ -322,12 +324,18 @@ export function inList(left: Expression, values: readonly Expression[]): Express
   let predicate: Predicate | undefined;
   if (left.column !== undefined && constantsOnly) {
     predicate = { op: 'in', column: left.column, values: normalizedConstants };
+  } else if (left.column !== undefined && integerConstants && pruningValues !== undefined) {
+    predicate = { op: 'in', column: left.column, values: pruningValues };
   }
   const pruningPredicate: Predicate | undefined = left.column !== undefined && pruningValues !== undefined
     ? { op: 'in', column: left.column, values: pruningValues } : undefined;
   return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), ...(pruningPredicate === undefined ? {} : { pruningPredicate }), read(row) {
     const candidate = left.read(row);
     if (candidate === null) {return null;}
+    if (integerMembers && (typeof candidate === 'number' || typeof candidate === 'bigint')) {
+      if (integerMembers.has(BigInt(candidate))) {return true;}
+      return containsNull ? null : false;
+    }
     if (members?.has(candidate)) {return true;}
     if (constantsOnly) {return containsNull ? null : false;}
     let containsNullValue = false;
