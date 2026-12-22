@@ -1,4 +1,5 @@
 import { tokens, type Token } from './expression-tokens.js';
+import { compile } from './expression-parser.js';
 import { requireDefined } from './errors.js';
 import { utf8Value } from './byte-order.js';
 import type { Predicate } from './predicate.js';
@@ -39,16 +40,50 @@ function joinSyntax(parts: readonly Token[], offset: number, left: string | unde
     && operator.kind === 'symbol' && ['=', '==', '<=>'].includes(operator.text);
 }
 
-function joinKeys(sql: string, source: DeltaSchema, target: DeltaSchema): JoinKey[] | undefined {
-  const parts = tokens(sql);
-  if (parts.length % 8 !== 7) {return;}
-  const keys: JoinKey[] = [];
-  for (let offset = 0; offset < parts.length; offset += 8) {
-    const key = joinKey(parts, offset, source, target);
-    if (!key) {return;}
-    keys.push(key);
+function literalSql(token: Token | undefined): string | undefined {
+  if (token?.kind === 'string') {return `'${token.text.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`;}
+  if (token?.kind === 'number' || token?.kind === 'word' && ['true', 'false', 'null'].includes(token.text.toLowerCase())) {
+    return token.text;
   }
-  return keys;
+}
+
+function targetConstant(parts: readonly Token[], target: DeltaSchema): { predicate?: Predicate } | undefined {
+  if (parts.length !== 5) {return;}
+  const forward = parts[0]?.kind === 'word' && parts[0].text.toLowerCase() === 'target' && parts[1]?.text === '.';
+  const reverse = parts[2]?.kind === 'word' && parts[2].text.toLowerCase() === 'target' && parts[3]?.text === '.';
+  if (!forward && !reverse) {return;}
+  const name = fieldName(parts[forward ? 2 : 4]);
+  const operator = parts[forward ? 3 : 1];
+  const literal = literalSql(parts[forward ? 4 : 0]);
+  if (!name || operator?.kind !== 'symbol' || !['=', '==', '<=>', '!=', '<>', '<', '<=', '>', '>='].includes(operator.text)
+    || literal === undefined) {return;}
+  const field = target.fields.find((item) => item.name.toLowerCase() === name.toLowerCase());
+  if (!field) {return;}
+  const reference = `\`${field.name.replaceAll('`', '``')}\``;
+  try {
+    const sql = forward ? `${reference} ${operator.text} ${literal}` : `${literal} ${operator.text} ${reference}`;
+    const { pruningPredicate } = compile(sql, target, 'merge condition');
+    return pruningPredicate ? { predicate: pruningPredicate } : {};
+  } catch {return;}
+}
+
+function joinPlan(sql: string, source: DeltaSchema, target: DeltaSchema): { keys: JoinKey[]; predicates: Predicate[] } | undefined {
+  const parts = tokens(sql);
+  const terms: Token[][] = [[]];
+  for (const part of parts) {
+    if (part.kind === 'word' && part.text.toLowerCase() === 'and') {terms.push([]);}
+    else {requireDefined(terms.at(-1)).push(part);}
+  }
+  const keys: JoinKey[] = [];
+  const predicates: Predicate[] = [];
+  for (const term of terms) {
+    const key = term.length === 7 ? joinKey(term, 0, source, target) : undefined;
+    if (key) {keys.push(key); continue;}
+    const constant = targetConstant(term, target);
+    if (!constant) {return;}
+    if (constant.predicate) {predicates.push(constant.predicate);}
+  }
+  return keys.length ? { keys, predicates } : undefined;
 }
 
 function keyFor(row: Row, keys: readonly JoinKey[], side: 'source' | 'target'): string | null | undefined {
@@ -71,8 +106,9 @@ function keyFor(row: Row, keys: readonly JoinKey[], side: 'source' | 'target'): 
 export function mergeFilePredicate(
   sql: string, sourceSchema: DeltaSchema, targetSchema: DeltaSchema, source: readonly Row[],
 ): Predicate | undefined {
-  const keys = joinKeys(sql, sourceSchema, targetSchema);
-  if (!keys) {return;}
+  const plan = joinPlan(sql, sourceSchema, targetSchema);
+  if (!plan) {return;}
+  const { keys } = plan;
   const values = keys.map(() => new Set<unknown>());
   const nulls = new Set<number>();
   for (const row of source) {
@@ -89,12 +125,12 @@ export function mergeFilePredicate(
     const membership: Predicate = { op: 'in', column: target, values: [...(values[index] ?? [])] };
     return nulls.has(index) ? { op: 'or', predicates: [membership, { op: 'is-null', column: target }] } : membership;
   });
-  return { op: 'and', predicates };
+  return { op: 'and', predicates: [...predicates, ...plan.predicates] };
 }
 
 export function mergeCandidates(sql: string, sourceSchema: DeltaSchema, targetSchema: DeltaSchema, source: readonly Row[]) {
   const entries = source.map((row, index): SourceEntry => [index, row]);
-  const keys = joinKeys(sql, sourceSchema, targetSchema);
+  const keys = joinPlan(sql, sourceSchema, targetSchema)?.keys;
   if (!keys) {return (_target: Row): readonly SourceEntry[] => entries;}
   const index = new Map<string, SourceEntry[]>();
   for (const entry of entries) {

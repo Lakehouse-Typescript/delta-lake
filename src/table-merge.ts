@@ -105,8 +105,8 @@ export function mergeSourceFiles(
   active: SnapshotState['active'], metadata: Metadata, protocol: Protocol,
 ): Iterable<AddFile, void, unknown> {
   if (!sourceByKey.size) {return [];}
-  const predicates = keys.map((column, index) => ({
-    op: 'in' as const, column, values: [...(keys.length === 1 ? sourceByKey.keys() : requireDefined(valuesByColumn[index]))],
+  const predicates = keys.map((column, index): Predicate => ({
+    op: 'in', column, values: [...(keys.length === 1 ? sourceByKey.keys() : requireDefined(valuesByColumn[index]))],
   }));
   // Each column is checked independently. This can retain extra files for composite keys.
   return pruneMergeFiles({ op: 'and', predicates }, schema, active, metadata, protocol);
