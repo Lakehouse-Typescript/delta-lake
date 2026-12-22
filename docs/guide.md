@@ -83,6 +83,9 @@ await updatedTable.append(batch);
 
 Use `scanColumnar()` to consume bounded batches with the same projection,
 filter, limit, and cancellation options as `scan()`.
+Columnar reads return `Int32Array` and `BigInt64Array` for non-nullable
+integer and long columns. Other columns use arrays. Use `scanColumnar()` for
+large results that can be processed a batch at a time.
 
 ```ts
 for await (const batch of updatedTable.scanColumnar({ columns: ['id'], batchSize: 4096 })) {
@@ -337,6 +340,17 @@ Concurrent append writers refresh to the latest table snapshot and retry commit
 conflicts up to eight times by default. A short capped backoff spreads retries
 across writers. Set the `retries` option on `append()` to choose a different
 retry count.
+When the table definition remains unchanged, eligible appends reuse staged data
+files across commit retries and assign row-tracking IDs for the new version.
+
+Writes accept `maxStringBytes` to set the maximum UTF-8 size of each string.
+The default and maximum are 64 MiB. Strings must contain valid Unicode.
+
+`optimize()` also refreshes and replans after commit conflicts, with eight retries
+by default. Set its `retries` option to choose the count. Progress callbacks can
+run again as each attempt plans and writes its files.
+When the selected input files and table definition remain unchanged, eligible
+optimizations reuse their staged output across retries.
 
 For `update()`, `delete()`, `merge()`, and `overwrite()`, set `retries` to
 replan against the latest snapshot. The default is a single attempt. Replanning
@@ -359,6 +373,11 @@ microseconds. Zoned timestamp columns also accept a `Date`. Use
 nullable, default, and generated fields when the table can supply their values.
 Use `DeltaWriteRow<typeof schema>` for input data and `DeltaRow<typeof schema>`
 for read results. `merge()` checks its key names against the typed table.
+
+When a generated expression converts a zoned timestamp to a date, pass the
+session's IANA `timeZone` to each write that evaluates the expression. For
+example, use `table.update({ where: 'id = 1', values: { label: 'closed' },
+timeZone: 'America/New_York' })` to compute the date in New York.
 
 ## Write columns and compact files
 
@@ -504,6 +523,11 @@ Optional sizing properties configure the Parquet layout. Set
 `delta.parquet.row-group-size-bytes`, `delta.parquet.page-size-bytes`, and
 `delta.parquet.page-row-limit` to positive integers. Their writer defaults are
 128 MiB per row group, 1 MiB per page, and 20,000 rows per page.
+For broad reader compatibility, keep each row group within 1,048,576 rows,
+4,194,304 values per column, and 16,777,216 selected values in total. Readers
+also support Parquet pages up to 128 MiB and footers up to 16 MiB.
+Writes cap files at 1,048,576 rows and page row limits at 1,048,576 rows.
+Wide tables and nested values can use smaller files to stay within reader limits.
 
 ### Use a measured layout for integer-heavy transfers
 
