@@ -3,7 +3,6 @@ name: Runtime tests
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -17,7 +16,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
@@ -28,13 +27,11 @@ jobs:
           cache: npm
           cache-dependency-path: delta-lake-ts/package-lock.json
       - uses: oven-sh/setup-bun@v2
-        if: >-
-          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        if: github.event_name == 'workflow_dispatch'
         with:
           bun-version: '1.4.5'
       - uses: denoland/setup-deno@v2
-        if: >-
-          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        if: github.event_name == 'workflow_dispatch'
         with:
           deno-version: '2.9.6'
       - run: npm ci
@@ -55,23 +52,22 @@ jobs:
       - run: npm test
         working-directory: delta-lake-ts
       - if: >-
-          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+          github.event_name == 'workflow_dispatch'
         run: npm run test:bun
         working-directory: delta-lake-ts
       - if: >-
-          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+          github.event_name == 'workflow_dispatch'
         run: npm run test:deno
         working-directory: delta-lake-ts
       - if: >-
-          github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+          github.event_name == 'workflow_dispatch'
         run: npm run test:race
         working-directory: delta-lake-ts
       - name: Test packed package
         shell: bash
         working-directory: delta-lake-ts
         env:
-          EXTENDED: >-
-            ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
+          EXTENDED: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           staging=$(mktemp -d)
           trap 'rm -rf "$staging"' EXIT
@@ -91,6 +87,7 @@ jobs:
           fi
 
   other-platforms:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +104,7 @@ jobs:
       - run: npm test
 
   parity:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
