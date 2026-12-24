@@ -53,3 +53,13 @@ test('validates columnar overwrite options like row overwrite options', async (t
     /requires a replacement schema/);
   assert.equal((await table.latest()).version, 0n);
 });
+
+test('validates static updates even when no rows match and keeps callbacks lazy', async (t) => {
+  const path = join(await tempDirectory(t, 'delta-update-validation-'), 'table');
+  const table = await createTable(path, s.struct({ id: s.integer() }), { rows: [{ id: 1 }] });
+  const where = 'id = 2';
+  await assert.rejects(table.update({ where, values: { missing: 2 } }), /Unknown Delta column: missing/);
+  await assert.rejects(table.update({ where, values: { id: 'bad' } }), /Column id/);
+  await table.update({ where, values: () => assert.fail('unexpected callback') });
+  assert.deepEqual(await table.read(), [{ id: 1 }]);
+});

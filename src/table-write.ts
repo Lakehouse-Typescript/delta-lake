@@ -10,7 +10,8 @@ import { readDataBatches, readDataRows } from './parquet.js';
 import { bindPartitionKey } from './partition.js';
 import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, columnMappingMaxId, type AddFile } from './protocol.js';
-import { normalizeRow, requireRow, rowNormalizer, validateSchema, type Row } from './schema.js';
+import { DEFAULT } from './expressions.js';
+import { checkRow, normalizeField, normalizeRow, requireRow, rowNormalizer, validateSchema, type Row } from './schema.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarBatch, type CompactionBatch, type RewriteEvent } from './writer.js';
@@ -236,6 +237,17 @@ private async _update(options: UpdateOptions<RowType>): Promise<Self> {
     const expressions = this._checkRewrite(options.timeZone);
     if (!where) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta update predicate');}
     if (values === undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta update values');}
+    if (typeof values !== 'function') {
+      const { fields } = this._state.schema;
+      const patch: Row = values;
+      checkRow(patch, new Set(fields.map(({ name }) => name)));
+      for (const field of fields) {
+        if (!Object.hasOwn(patch, field.name)) {continue;}
+        const value = patch[field.name];
+        if (expressions && (value === DEFAULT || value === undefined)) {continue;}
+        normalizeField(patch, field);
+      }
+    }
     const normalize = normalizeReplacement(this._state.schema);
     const plan = await this._collectRewrites((row) => {
       const patch = typeof values === 'function' ? values(schemaBackedReadRow<RowType>(row)) : values;
