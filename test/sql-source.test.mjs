@@ -60,3 +60,22 @@ test('streams projected Delta SQL batches from a pinned snapshot', async (t) => 
   controller.abort(aborted);
   await assert.rejects(stream.next(), (error) => error === aborted);
 });
+
+test('active file selection is read-only, ordered and restricted to its snapshot', async t => {
+  const path = await tempDirectory(t, 'delta-files-');
+  const table = await DeltaTable.create(path, s.struct({ id: s.long(), region: s.string() }), {
+    partitionBy: ['region'], rows: [{ id: 1n, region: 'EU' }, { id: 2n, region: 'US' }],
+  });
+  const files = table.files();
+  const paths = files.map(file => file.path);
+  assert.equal(paths.length, 2);
+  const selected = table.selectFiles(files.filter(file => file.partitionValues.region === 'EU').map(file => file.path));
+  assert.equal(selected.append, undefined);
+  assert.deepEqual(await Array.fromAsync(selected.scan()), [{ id: 1n, region: 'EU' }]);
+  const batches = await Array.fromAsync(deltaSource(selected).scan({ columns: [{ name: 'region' }] }));
+  assert.equal(batches[0].vectors[0].get(0), 'EU');
+  assert.deepEqual(await Array.fromAsync(table.selectFiles([]).scan()), []);
+  assert.deepEqual(await Array.fromAsync(table.selectFiles(paths.toReversed()).scan()), await Array.fromAsync(table.scan()));
+  assert.throws(() => table.selectFiles(['missing']), /not active/);
+  assert.throws(() => table.selectFiles([paths[0], paths[0]]), /Duplicate/);
+});

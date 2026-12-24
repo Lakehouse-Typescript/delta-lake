@@ -1,3 +1,4 @@
+import { ActiveFiles } from './active-files.js';
 import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
 import { requireColumns } from './column-projection.js';
 import { commitTimestamps, listLog, readCommit, readCommitBatches } from './log.js';
@@ -132,6 +133,24 @@ function projectScanRow(row: Row, projected: readonly DeltaField[], tracking: Re
 }
 
 export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>, RowType extends object = Row> extends DeltaTableOperations<Self> {
+  /** Read a subset of active paths returned by files(), in snapshot order. */
+  selectFiles(paths: readonly string[]): Pick<DeltaTableRead<Self, RowType>, 'schema' | 'scan' | 'scanColumnar'> {
+    const remaining = new Set(paths);
+    if (remaining.size !== paths.length) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Duplicate Delta scan path');
+    }
+    let active = new ActiveFiles();
+    for (const [key, file] of this._state.active) {
+      if (remaining.delete(file.path)) {active = active.set(key, file);}
+      if (!remaining.size) {break;}
+    }
+    if (remaining.size) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Delta scan path is not active in this snapshot');
+    }
+    const view = this._newSnapshot({ ...this._state, active });
+    return { schema: view.schema, scan: view.scan.bind(view), scanColumnar: view.scanColumnar.bind(view) };
+  }
+
   /** Returns metrics recorded in the selected commit, when available. */
   async operationMetrics(version: number | bigint = this.version): Promise<OperationMetrics | undefined> {
     const selected = versionNumber(version);

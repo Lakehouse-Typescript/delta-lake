@@ -88,3 +88,21 @@ test('skips unrelated SQL merge files and scans all files for by-source clauses'
   });
   assert.deepEqual(await table.read(), [{ id: 1, group: 'a', value: 'literal' }]);
 });
+
+test('scattered merges retain the original file when deletion vectors are enabled', async (t) => {
+  const root = await tempDirectory(t, 'delta-merge-vectors-');
+  const schema = { type: 'struct', fields: [field('id', 'integer', false), field('value', 'string')] };
+  const original = await createTable(root, schema, {
+    deletionVectors: true,
+    rows: Array.from({ length: 20 }, (_, id) => ({ id, value: 'old' })),
+  });
+  const path = original.files()[0].path;
+  const merged = await original.merge(
+    [1, 5, 11, 17].map((id) => ({ id, value: 'new' })), { keys: ['id'] },
+  );
+  const retained = merged.files().find((file) => file.path === path);
+  assert.equal(Number(retained.deletionVector.cardinality), 4);
+  const rows = await merged.read();
+  assert.equal(rows.length, 20);
+  assert.deepEqual(rows.filter(({ value }) => value === 'new').map(({ id }) => id).toSorted((a, b) => a - b), [1, 5, 11, 17]);
+});

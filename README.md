@@ -64,6 +64,20 @@ TypeScript declarations for type checking.
 The [usage guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/docs/guide.md) shows how to create, read, change, and store
 tables.
 
+### Read selected active files
+
+Use paths from the same snapshot to split a scan across readers.
+`selectFiles` returns a read-only view with `schema`, `scan` and
+`scanColumnar`. It preserves snapshot order, partition values and deletion
+vectors. Each selected path must be active and unique.
+
+```ts
+const paths = table.files().slice(0, 2).map(file => file.path)
+for await (const batch of table.selectFiles(paths).scanColumnar()) {
+  console.log(batch.rowCount)
+}
+```
+
 ## Documentation
 
 - Generate the public API reference with `npm run docs:api`; CI uploads the HTML
