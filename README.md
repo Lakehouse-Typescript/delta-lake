@@ -5,6 +5,8 @@
 [![license](https://img.shields.io/npm/l/delta-typescript)](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/LICENSE)
 [![TypeScript types](https://img.shields.io/npm/types/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 
+Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 Read and write Delta Lake tables with TypeScript or JavaScript. A Delta table
 stores rows in Parquet files and tracks changes in its `_delta_log` folder.
 This package runs on Node.js, Bun, and Deno.
@@ -44,6 +46,9 @@ console.log(rows);
 new table version, and `read()` returns its rows. The package also includes
 TypeScript declarations for type checking.
 
+Try the [local Spark and Iceberg example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/delta-spark-iceberg.md)
+to filter Delta rows and read the same Parquet files through an Iceberg mirror.
+
 ## What you can do
 
 - Create and open tables, read rows, and append, replace, update, delete, or
@@ -71,9 +76,11 @@ Use paths from the same snapshot to split a scan across readers.
 `scanColumnar`. It preserves snapshot order, partition values and deletion
 vectors. Each selected path must be active and unique.
 
+Append this to `example.mjs` to scan the snapshot returned by `append()`.
+
 ```ts
-const paths = table.files().slice(0, 2).map(file => file.path)
-for await (const batch of table.selectFiles(paths).scanColumnar()) {
+const paths = updatedTable.files().slice(0, 2).map(file => file.path)
+for await (const batch of updatedTable.selectFiles(paths).scanColumnar()) {
   console.log(batch.rowCount)
 }
 ```
@@ -116,3 +123,6 @@ Open-source data infrastructure libraries for TypeScript and JavaScript.
 ## License
 
 [Apache License 2.0](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/LICENSE)
+
+[lh-pkg]: https://www.npmjs.com/package/delta-typescript
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
