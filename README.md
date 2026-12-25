@@ -37,7 +37,7 @@ const table = await createTable('./scratch-sales', schema);
 const updatedTable = await table.append([
   { id: 1, label: 'north' },
   { id: 2, label: 'south' },
-]);
+], { retries: 2 });
 const rows = await updatedTable.read({ columns: ['id', 'label'] });
 console.log(rows);
 ```
@@ -84,6 +84,20 @@ for await (const batch of updatedTable.selectFiles(paths).scanColumnar()) {
   console.log(batch.rowCount)
 }
 ```
+
+## Choose a storage provider
+
+The quick start allows two retries after the initial commit attempt when
+another writer wins a conflict. `updatedTable` keeps the inferred `id` and
+`label` fields across attempts. A write that supplies a new `sourceSchema`
+can evolve the table, so its return type is wider.
+
+| Import path | Install alongside `delta-typescript` |
+| --- | --- |
+| `delta-typescript/s3` | `@aws-sdk/client-s3` |
+| `delta-typescript/r2` | `@aws-sdk/client-s3` |
+| `delta-typescript/gcs` | `@google-cloud/storage` |
+| `delta-typescript/azure` | `@azure/storage-blob` and `@azure/core-auth` |
 
 ## Documentation
 
