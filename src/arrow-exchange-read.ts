@@ -1,7 +1,7 @@
 import type { DataType, Vector } from 'arrow-typescript';
 import { DeltaError } from './errors.js';
 import {
-  dateFromEpochDays, decimalString, decimalType, setRowValue, VARIANT_NULL,
+  dateFromEpochDays, decimalString, decimalType, isRecord, setRowValue, VARIANT_NULL,
 } from './schema.js';
 import type { DeltaSchema, DeltaType, Row } from './schema.js';
 import type { ArrowBatch } from './arrow-types.js';
@@ -9,6 +9,22 @@ import { variantDecode } from 'parquet-typescript/internal';
 import type { ColumnarBatch } from './writer.js';
 
 type ArrowVector = Vector<DataType>;
+
+function isArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function decodeMap(value: unknown, keyType: DeltaType, valueType: DeltaType): Map<unknown, unknown> {
+  if (!isArray(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Arrow map');}
+  const result = new Map<unknown, unknown>();
+  for (const entry of value) {
+    if (!isArray(entry) || entry.length !== 2) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Expected an Arrow map entry with a key and value');
+    }
+    result.set(decodeValue(entry[0], keyType), decodeValue(entry[1], valueType));
+  }
+  return result;
+}
 
 function decodeValue(value: unknown, type: DeltaType): unknown {
   if (value == null) {return null;}
@@ -18,20 +34,25 @@ function decodeValue(value: unknown, type: DeltaType): unknown {
       return value.map((item: unknown) => decodeValue(item, type.elementType));
     }
     if (type.type === 'map') {
-      const result = new Map<unknown, unknown>();
-      for (const [key, item] of value as [unknown, unknown][]) {
-        result.set(decodeValue(key, type.keyType), decodeValue(item, type.valueType));
-      }
-      return result;
+      return decodeMap(value, type.keyType, type.valueType);
     }
-    const row = value as Row;
-    return Object.fromEntries(type.fields.map((f) => [f.name, decodeValue(row[f.name], f.type)]));
+    if (!isRecord(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Arrow struct');}
+    return Object.fromEntries(type.fields.map((f) => [f.name, decodeValue(value[f.name], f.type)]));
   }
   const decimal = decimalType(type);
-  if (decimal) {return decimalString(value as bigint, decimal.scale);}
-  if (type === 'date') {return dateFromEpochDays(value as number);}
+  if (decimal) {
+    if (typeof value !== 'bigint') {throw new DeltaError('INVALID_ARGUMENT', 'Expected an unscaled Arrow decimal');}
+    return decimalString(value, decimal.scale);
+  }
+  if (type === 'date') {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Expected Arrow date32 days');
+    }
+    return dateFromEpochDays(value);
+  }
   if (type === 'variant') {
-    const { metadata, value: bytes } = value as Row;
+    if (!isRecord(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Arrow Variant');}
+    const { metadata, value: bytes } = value;
     if (!(metadata instanceof Uint8Array) || !(bytes instanceof Uint8Array)) {
       throw new DeltaError('INVALID_ARGUMENT', 'Arrow Variant requires binary metadata and value fields');
     }
@@ -48,7 +69,7 @@ function arrowValue(vector: ArrowVector, index: number, type: DeltaType): unknow
 type ArrowSchemaVector = { field: DeltaSchema['fields'][number]; vector: ArrowVector };
 
 function arrowBatchVectors(batch: ArrowBatch, schema: DeltaSchema): { rowCount: number; vectors: ArrowSchemaVector[] } {
-  if (!batch || !Array.isArray(batch.columns) || !Array.isArray(batch.schema?.fields)
+  if (!batch || !isArray(batch.columns) || !isArray(batch.schema?.fields)
     || !Number.isSafeInteger(batch.numRows) || batch.numRows < 0 || typeof batch.getChild !== 'function') {
     throw new DeltaError('INVALID_ARGUMENT', 'Expected an Apache Arrow RecordBatch');
   }
@@ -88,22 +109,24 @@ const primitives: Readonly<Record<string, DataType>> = {
   float: 'float32', double: 'float64', string: 'utf8', binary: 'binary', date: 'date32',
 };
 
+function assertArrowScalar(actual: DataType, type: Extract<DeltaType, string>, path: string): void {
+  if (actual === primitives[type]) {return;}
+  if (typeof actual === 'string') {return invalidArrowType(path);}
+  if (type === 'timestamp' || type === 'timestamp_ntz') {
+    if (actual.kind === 'timestamp' && actual.unit === 'us'
+      && actual.timezone === (type === 'timestamp' ? 'UTC' : undefined)) {return;}
+  }
+  if (type === 'variant' && actual.kind === 'struct' && actual.fields.length === 2
+    && ['metadata', 'value'].every((name) => actual.fields.some((f) => f.name === name && f.type === 'binary'))) {return;}
+  const decimal = decimalType(type);
+  if (decimal && actual.kind === 'decimal' && actual.bitWidth === 128
+    && actual.precision === decimal.precision && actual.scale === decimal.scale) {return;}
+  return invalidArrowType(path);
+}
+
 function assertArrowType(actual: DataType, type: DeltaType, path: string): void {
   if (actual === 'null') {return;}
-  if (typeof type === 'string') {
-    if (actual === primitives[type]) {return;}
-    if (typeof actual === 'string') {return invalidArrowType(path);}
-    if (type === 'timestamp' || type === 'timestamp_ntz') {
-      if (actual.kind === 'timestamp' && actual.unit === 'us'
-        && actual.timezone === (type === 'timestamp' ? 'UTC' : undefined)) {return;}
-    }
-    if (type === 'variant' && actual.kind === 'struct' && actual.fields.length === 2
-      && ['metadata', 'value'].every((name) => actual.fields.some((f) => f.name === name && f.type === 'binary'))) {return;}
-    const decimal = decimalType(type);
-    if (decimal && actual.kind === 'decimal' && actual.bitWidth === 128
-      && actual.precision === decimal.precision && actual.scale === decimal.scale) {return;}
-    return invalidArrowType(path);
-  }
+  if (typeof type === 'string') {return assertArrowScalar(actual, type, path);}
   if (typeof actual === 'string') {return invalidArrowType(path);}
   if (type.type === 'struct' && actual.kind === 'struct') {
     if (actual.fields.length !== type.fields.length) {return invalidArrowType(path);}
@@ -120,8 +143,10 @@ function assertArrowType(actual: DataType, type: DeltaType, path: string): void 
   if (type.type === 'map' && actual.kind === 'map') {
     const entries = actual.child.type;
     if (typeof entries === 'string' || entries.kind !== 'struct') {return invalidArrowType(path);}
-    assertArrowType(entries.fields[0]!.type, type.keyType, `${path}.key`);
-    return assertArrowType(entries.fields[1]!.type, type.valueType, `${path}.value`);
+    const [key, value] = entries.fields;
+    if (entries.fields.length !== 2 || !key || !value) {return invalidArrowType(path);}
+    assertArrowType(key.type, type.keyType, `${path}.key`);
+    return assertArrowType(value.type, type.valueType, `${path}.value`);
   }
   return invalidArrowType(path);
 }

@@ -112,11 +112,12 @@ export function columnarToArrowBatch(
 ): ArrowBatch {
   const arrowFields = fields.map((field) => arrowField(field));
   const children = fields.map((field, index) => {
+    const arrowType = arrowFields[index]?.type;
     const values = columns[field.name];
-    if (!values || values.length !== rowCount) {
+    if (!arrowType || !values || values.length !== rowCount) {
       throw new DeltaError('INVALID_ARGUMENT', `Column ${field.name} has an invalid Arrow vector length`);
     }
-    return vectorFromArray(values.map((v) => encodeValue(v, field.type)), arrowFields[index]!.type);
+    return vectorFromArray(values.map((v) => encodeValue(v, field.type)), arrowType);
   });
   return new RecordBatch(schema(arrowFields, { 'delta.format': 'Delta Lake' }), children, rowCount);
 }

@@ -4,6 +4,7 @@
 
 - Define a typed schema or infer one from sample rows, then append, update, delete or merge data.
 - Select columns and apply predicates before reading rows or column vectors.
+- Append Arrow record batches with `appendArrowBatches`, including batches streamed from Iceberg.
 
 ## Work with table history
 

@@ -123,3 +123,18 @@ test('appendArrow rejects a RecordBatch whose Arrow type does not match Delta', 
     message: 'Arrow column id does not match its Delta type',
   });
 });
+
+test('rejects malformed Arrow map entries before reading their values', () => {
+  const type = { type: 'map', keyType: 'string', valueType: 'long', valueContainsNull: true };
+  const schema = { type: 'struct', fields: [field('labels', type)] };
+  const map = (fields) => ({ kind: 'map', child: { type: { kind: 'struct', fields } } });
+  const key = { name: 'key', type: 'utf8' };
+  const value = { name: 'value', type: 'int64' };
+  for (const fields of [[key], [key, value, value]]) {
+    const batch = {
+      numRows: 1, columns: [{}], schema: { fields: [{ name: 'labels' }] },
+      getChild: () => ({ type: map(fields), get: () => assert.fail('read invalid map') }),
+    };
+    assert.throws(() => arrowBatchToColumnar(batch, schema), { deltaCode: 'INVALID_ARGUMENT' });
+  }
+});
