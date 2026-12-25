@@ -1,4 +1,5 @@
 import { Buffer } from 'buffer';
+import * as parquet from 'parquet-typescript';
 import {
   parquetFooter,
   parquetReadChunks,
@@ -33,6 +34,13 @@ export async function dataFooter(file: AsyncBuffer, includeColumnStatistics = fa
       return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     },
   };
+  // Older providers expose only the footer primitives. Predicate pruning also needs statistics.
+  const provider: typeof parquet & {
+    readParquetLayout?: (file: typeof ranges, options: { readLimits: { parquetFooterBytes: number } }) => Promise<DataFooter>;
+  } = parquet;
+  if (!includeColumnStatistics && provider.readParquetLayout) {
+    return provider.readParquetLayout(ranges, { readLimits: { parquetFooterBytes: maxParquetFooterBytes } });
+  }
   const footer = await parquetFooter.readParquetFooter(ranges, undefined, undefined, true, includeColumnStatistics, maxParquetFooterBytes);
   const metadata = includeColumnStatistics
     ? parquetFooter.parseParquetFooter(footer.start >= footer.suffixOffset
