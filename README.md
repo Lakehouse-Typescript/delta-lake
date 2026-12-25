@@ -104,7 +104,6 @@ can evolve the table, so its return type is wider.
 - Generate the public API reference with `npm run docs:api`; CI uploads the HTML
   as the `api-reference` artifact.
 - [Usage guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/docs/guide.md): create, read, write, and maintain tables.
-- [Upgrade guide for 0.2.0](./docs/upgrade-0.2.0.md): update row changes, history, and metadata cleanup calls.
 - [Parity suite](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/parity/README.md): compare behavior with Spark and delta-rs.
 - [Benchmark guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/benchmarks/README.md): rerun performance measurements.
 - [Archived benchmark results](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/benchmarks/results.json).
