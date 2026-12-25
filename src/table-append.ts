@@ -16,6 +16,16 @@ import { arrowBatchToRows, arrowBatchesToColumnar } from './arrow-exchange-read.
 
 const defaultAppendConflictRetries = 8;
 
+function transactionCovered(
+  table: { transactionVersion(appId: string): bigint | undefined }, transaction: ReturnType<typeof transactionId>,
+): boolean {
+  return transaction !== undefined && (table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version);
+}
+
+function reuseMetrics(staged: StagedWrite | undefined) {
+  return { reusedFiles: staged?.paths.length ?? 0, reusedBytes: staged?.metrics.bytes ?? 0 };
+}
+
 export type WriteInput<Options, Field extends string, Fallback extends object> =
   [Options] extends [Readonly<Record<Field, infer Schema extends DeltaSchema>>] ? DeltaWriteRow<Schema> : Fallback;
 export type WriteResult<Options, Field extends string, Unchanged> = Field extends keyof Options
@@ -50,7 +60,7 @@ export abstract class DeltaTableAppend<
     if (transaction) {
       table = await this._refreshForWrite();
       if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
-      if ((table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version)) {return table;}
+      if (transactionCovered(table, transaction)) {return table;}
     }
     const stream = (async function* () {for await (const batch of batches) {yield batch;}})();
     return table._write('WRITE', [], { mode: 'Append' }, options, { columnarBatches: stream, transaction });
@@ -74,16 +84,12 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
       for (let attempt = 0; ; attempt++) {
         throwIfAborted(options.signal);
         if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
-        if (transaction && (table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version)) {return table;}
+        if (transactionCovered(table, transaction)) {return table;}
         if (columnar === undefined && rows.length === 0 && !transaction && options.sourceSchema === undefined) {return table;}
         try {
-          if (retained && !sameWriteDefinition(retained.base, table._state)) {
-            await cleanup(this._storage, retained.conflict.paths);
-            retained = undefined;
-          }
           if (retained) {
             const result = await table._write('WRITE', [], { mode: 'Append' }, options, {
-              actions: retained.conflict.actions, reusedFileMetrics: retained.conflict.metrics,
+              transaction, actions: retained.conflict.actions, reusedFileMetrics: retained.conflict.metrics,
             });
             retained = undefined;
             return result;
@@ -91,7 +97,7 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
           if (columnar !== undefined) {columnar = captureColumnarInput(columnar);}
           if (options.sourceSchema === undefined) {
             return await table._write('WRITE', rows, { mode: 'Append' }, options, {
-              transaction, columnar, retainStagedFilesOnConflict: attempt < retries && !transaction,
+              transaction, columnar, retainStagedFilesOnConflict: attempt < retries,
             });
           }
           return await table._appendSource(rows, options, columnar, options.sourceSchema, transaction);
@@ -100,8 +106,20 @@ protected async _append(rows: readonly Row[], options: AppendOptions, columnar?:
           if (staged?.kind === 'append') {retained = { conflict: staged, base: table._state };}
           if (error instanceof DeltaCommitOutcomeUnknownError) {retained = undefined;}
           if (!(error instanceof DeltaCommitConflictError) || attempt >= retries) {throw error;}
-          await waitForWriteRetry(attempt, options.signal);
+          const conflictVersion = table.version + 1n;
+          const backoffMs = await waitForWriteRetry(attempt, options.signal);
+          const start = performance.now();
           table = await table._refreshForWrite();
+          const refreshMs = performance.now() - start;
+          if (retained && !sameWriteDefinition(retained.base, table._state)) {
+            await cleanup(this._storage, retained.conflict.paths);
+            retained = undefined;
+          }
+          const transactionSkipped = transactionCovered(table, transaction);
+          options.onRetry?.({
+            retry: attempt + 1, conflictVersion, backoffMs, refreshMs, transactionSkipped,
+            ...reuseMetrics(transactionSkipped ? undefined : retained?.conflict),
+          });
         }
       }
     } finally {

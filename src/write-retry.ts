@@ -9,7 +9,7 @@ export function writeRetryCount(value: number | undefined, fallback: number, ope
   return retries;
 }
 
-export async function waitForWriteRetry(attempt: number, signal?: AbortSignal): Promise<void> {
+export async function waitForWriteRetry(attempt: number, signal?: AbortSignal): Promise<number> {
   signal?.throwIfAborted();
   const maximumDelay = Math.min(10 * 2 ** attempt, 250);
   const delayMs = Math.floor(Math.random() * (maximumDelay + 1));
@@ -17,6 +17,7 @@ export async function waitForWriteRetry(attempt: number, signal?: AbortSignal): 
     await delay(delayMs, undefined, signal === undefined ? undefined : { signal });
   }
   signal?.throwIfAborted();
+  return delayMs;
 }
 
 // Writers sharing a storage instance can wait before reading and rewriting the same files.

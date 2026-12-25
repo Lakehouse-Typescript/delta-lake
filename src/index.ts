@@ -1,6 +1,6 @@
 export { DeltaTable } from './table.js';
 export type {
-  AppendOptions, ChangeRow, ChangeType, ConflictRetryOptions, CreateOptions, DeleteOptions, ExpressionMergeOptions, FilterOptions, HistoryOptions,
+  AppendOptions, AppendRetry, ChangeRow, ChangeType, ConflictRetryOptions, CreateOptions, DeleteOptions, ExpressionMergeOptions, FilterOptions, HistoryOptions,
   KeyMergeOptions, MergeAssignments, MergeBySourceClause, MergeInsertClause, MergeMatchedClause, MergeOptions, OpenOptions, OptimizeOptions, OverwriteOptions,
   ReadOptions, ReplaceSchemaOptions, RowPredicate, RowTrackingMetadata, RowWithTracking, SnapshotOptions, SnapshotSchemaOptions, StreamingAppendOptions,
   TableLocation, UpdateOptions, WriteOptions,

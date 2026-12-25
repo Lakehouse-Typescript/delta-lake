@@ -41,8 +41,8 @@ export function unchangedInputs(state: SnapshotState, files: readonly AddFile[])
 
 export function canReuseStaged(plan: Plan, hasExpressions: boolean): boolean {
   if (!plan.retainStagedFilesOnConflict || hasExpressions || plan.actions?.length
-    || plan.changes?.length || plan.sidecars?.length || plan.transaction
+    || plan.changes?.length || plan.sidecars?.length
     || plan.rewriteEvents || plan.columnarBatches) {return false;}
-  if (plan.operation === 'OPTIMIZE') {return Boolean(plan.compaction && plan.remove?.length);}
+  if (plan.operation === 'OPTIMIZE') {return Boolean(!plan.transaction && plan.compaction && plan.remove?.length);}
   return plan.operation === 'WRITE' && plan.parameters?.mode === 'Append' && !plan.remove?.length && !plan.compaction;
 }

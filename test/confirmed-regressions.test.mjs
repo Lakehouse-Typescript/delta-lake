@@ -312,3 +312,66 @@ test('vacuum preserves files restored while candidates are being planned', async
   assert.ok((await stat(join(path, original))).isFile());
   assert.deepEqual(await (await openTable(path)).read(), [{ id: 1 }]);
 });
+
+test('reuses transactional columnar files and reports each conflict before publishing the marker', async (t) => {
+  const path = await directory(t);
+  class RacingStorage extends FileStorage {
+    remaining = 0;
+    async create(key, bytes) {
+      if (this.remaining && key.endsWith('.json')) {
+        await (await openTable(path)).append([{ id: this.remaining-- }]);
+      }
+      return super.create(key, bytes);
+    }
+  }
+  const storage = new RacingStorage(path);
+  const table = await createTable(storage, s.struct({ id: s.integer() }), { rowTracking: true });
+  storage.remaining = 2;
+  const transaction = { appId: 'orders:0', version: 9007199254740993n };
+  const retries = [];
+  let writes = 0;
+  const result = await table.append({ columns: { id: Int32Array.of(3, 4) }, rowCount: 2 }, {
+    transaction, maxRowsPerFile: 1, onProgress: () => writes++, onRetry: event => retries.push(event),
+  });
+  assert.equal(writes, 2);
+  assert.deepEqual(retries.map(e => [e.retry, e.conflictVersion, e.reusedFiles, e.transactionSkipped]),
+    [[1, 1n, 2, false], [2, 2n, 2, false]]);
+  const metrics = await result.operationMetrics();
+  assert.equal(metrics.insertedRows, 2);
+  for (const event of retries) {
+    assert.ok(event.refreshMs >= 0 && event.backoffMs >= 0 && event.backoffMs <= 20);
+    assert.equal(event.reusedBytes, metrics.outputBytes);
+  }
+  const reopened = await openTable(path);
+  assert.equal(reopened.transactionVersion(transaction.appId), transaction.version);
+  assert.equal((await reopened.append([{ id: 99 }], { transaction })).version, 3n);
+  const rows = ordered(await reopened.read({ includeRowTracking: true }));
+  assert.deepEqual(rows.map(row => row.id), [1, 2, 3, 4]);
+  assert.equal(new Set(rows.map(row => row._metadata.row_id)).size, 4);
+  assert.deepEqual(rows.slice(2).map(row => row._metadata.row_commit_version), [3n, 3n]);
+});
+
+test('cleans losing transaction files when another writer commits the same or a higher version', async (t) => {
+  for (const version of [7, 8]) {
+    const path = await directory(t);
+    const appId = 'orders:1';
+    class RacingStorage extends FileStorage {
+      async create(key, bytes) {
+        if (key === log(1)) {
+          await (await openTable(path)).append([{ id: 1 }], { transaction: { appId, version } });
+        }
+        return super.create(key, bytes);
+      }
+    }
+    const table = await createTable(new RacingStorage(path), s.struct({ id: s.integer() }));
+    const events = [];
+    const result = await table.append([{ id: 2 }], {
+      transaction: { appId, version: 7 }, onRetry: event => events.push(event),
+    });
+    assert.deepEqual(events.map(e => [e.transactionSkipped, e.reusedFiles, e.reusedBytes]), [[true, 0, 0]]);
+    assert.equal(result.version, 1n);
+    assert.equal(result.transactionVersion(appId), BigInt(version));
+    assert.deepEqual(await result.read(), [{ id: 1 }]);
+    assert.equal((await dataFiles(path)).length, 1);
+  }
+});

@@ -134,9 +134,26 @@ export type OverwriteOptions<RowType extends object = Row> = WriteOptions & Conf
   | ReplaceSchemaOptions
 );
 
+export interface AppendRetry {
+  /** One-based retry number for this append. */
+  readonly retry: number;
+  readonly conflictVersion: bigint;
+  /** Scheduled jittered delay, in milliseconds. */
+  readonly backoffMs: number;
+  readonly refreshMs: number;
+  /** Staged files and bytes available to the next attempt. */
+  readonly reusedFiles: number;
+  readonly reusedBytes: number;
+  /** The refreshed snapshot already covers the submitted transaction. */
+  readonly transactionSkipped: boolean;
+}
+
 export interface AppendOptions extends WriteOptions, ConflictRetryOptions {
   readonly sourceSchema?: DeltaSchema;
+  /** Submit increasing versions in order for each independent application ID. */
   readonly transaction?: { readonly appId: string; readonly version: number | bigint };
+  /** Called after each successful conflict refresh, before the next write or replay skip. */
+  readonly onRetry?: (retry: AppendRetry) => void;
   /** Retries after a commit conflict; defaults to eight with bounded jittered backoff. */
   readonly retries?: number;
 }

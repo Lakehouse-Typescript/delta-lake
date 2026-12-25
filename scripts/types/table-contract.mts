@@ -1,5 +1,5 @@
 import { createTable, DEFAULT, inferSchema, openTable, s } from '../../src/index.js';
-import type { DeltaField, DeltaSchema, DeltaStorage } from '../../src/index.js';
+import type { AppendRetry, DeltaField, DeltaSchema, DeltaStorage } from '../../src/index.js';
 import { openTable as openBrowserTable } from '../../src/browser.js';
 import { deltaSource } from '../../src/sql.js';
 import { SqlSession } from 'iceberg-sql';
@@ -20,6 +20,7 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
   deltaSource(table);
   expectType<SqlSession>(new SqlSession().register('events', deltaSource(table)));
   await table.append([{ id: 2, at: 0n }], {
+    onRetry: (retry) => expectType<AppendRetry>(retry),
     onProgress: (update) => {
       if (update.operation === 'write') {
         expectType<number>(update.filesProcessed);
