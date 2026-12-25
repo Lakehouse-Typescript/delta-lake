@@ -85,7 +85,10 @@ Use `scanColumnar()` to consume bounded batches with the same projection,
 filter, limit, and cancellation options as `scan()`.
 Columnar reads return `Int32Array` and `BigInt64Array` for non-nullable
 integer and long columns. Other columns use arrays. Use `scanColumnar()` for
-large results that can be processed a batch at a time.
+large results that can be processed a batch at a time. Both columnar APIs
+read directly from Parquet columns for supported predicates and apply deletion
+vectors before returning results. Row callbacks and row-tracking metadata use
+the row reader.
 
 ```ts
 for await (const batch of updatedTable.scanColumnar({ columns: ['id'], batchSize: 4096 })) {
@@ -108,6 +111,36 @@ const appended = await updatedTable.appendBatches(incomingBatches(), {
 });
 console.log(await appended.operationMetrics());
 ```
+
+### Order transaction versions by stream
+
+Each `appId` tracks the highest committed transaction version for that stream.
+Submit batches in increasing order and await each commit before starting the
+next one for the same ID. Once version 16 commits, Delta treats versions 16
+and below as already processed, even when they contain different rows.
+
+For Kafka, give each topic partition its own stable application ID. Different
+partitions can then commit in parallel. Use the last offset in each ordered
+batch as its version.
+
+```ts
+const topic = 'orders';
+const partition = 3;
+const lastOffset = '9007199254740993';
+const appId = `sales-import:${topic}:${partition}`;
+const transaction = { appId, version: BigInt(lastOffset) };
+
+const saved = await updatedTable.append([{ id: 3, label: 'east' }], { transaction });
+console.log(saved.transactionVersion(appId));
+```
+
+After a restart, open the latest snapshot and use `transactionVersion(appId)`
+to resume. To retry an uncertain commit, submit the same batch with the same
+ID and version. `appendBatches()` checks the marker before consuming the
+stream. If you set `delta.setTransactionRetentionDuration`, choose a duration
+that covers your longest replay window.
+
+### Exchange Arrow batches
 
 For fields with matching names and types, pass batches from Iceberg's
 `scanArrow()` directly to Delta's `appendArrowBatches()`. Delta's Arrow schema
@@ -340,8 +373,28 @@ Concurrent append writers refresh to the latest table snapshot and retry commit
 conflicts up to eight times by default. A short capped backoff spreads retries
 across writers. Set the `retries` option on `append()` to choose a different
 retry count.
-When the table definition remains unchanged, eligible appends reuse staged data
-files across commit retries and assign row-tracking IDs for the new version.
+When the table definition remains unchanged, eligible appends, including
+transactional writes, reuse staged data files and assign row-tracking IDs for
+the new version. For busy tables, start with a bounded number of writers and
+measure retry frequency and end-to-end latency together.
+
+Use `onRetry` on `append()` or `appendArrow()` to observe each successful
+snapshot refresh after a conflict. The callback runs before the next attempt.
+It reports the one-based retry number, contested log version, scheduled backoff,
+refresh time, and files and bytes available for reuse. `transactionSkipped`
+is true when another commit already covers this transaction.
+
+```ts
+await updatedTable.append([{ id: 4, label: 'west' }], {
+  onRetry({ retry, conflictVersion, backoffMs, refreshMs, reusedFiles, reusedBytes, transactionSkipped }) {
+    console.log({ retry, conflictVersion, backoffMs, refreshMs, reusedFiles, reusedBytes, transactionSkipped });
+  },
+});
+```
+
+A conflict that exhausts the retry budget reaches the caller with
+`deltaCode === 'COMMIT_CONFLICT'`. Reopen the table and reuse the original
+transaction ID and version when retrying the batch.
 
 Writes accept `maxStringBytes` to set the maximum UTF-8 size of each string.
 The default and maximum are 64 MiB. Strings must contain valid Unicode.

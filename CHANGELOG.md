@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Stream and materialize projected Parquet columns directly, including
+  filtered reads and deletion vectors.
+- Reuse eligible staged files when transactional appends retry a commit.
+- Observe append conflicts, backoff, snapshot refreshes and file reuse with
+  the optional `onRetry` callback.
+
 ## 0.5.0 — 2026-12-21
 
 - Exchange Arrow record batches between Iceberg and Delta tables, including
