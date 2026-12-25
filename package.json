@@ -89,13 +89,13 @@
     "test:bun": "bun test ./test/",
     "test:deno": "deno test --no-check --node-modules-dir=manual --allow-read --allow-write --allow-env=TMPDIR,TMP,TEMP ./test/*.test.mjs",
     "test:race": "node verification/runtime-race.mjs",
-    "test:interop:arrow": "npm --prefix interop/arrow-exchange install --no-audit --no-fund && npm --prefix interop/arrow-exchange test",
+    "test:interop:arrow": "node interop/arrow-exchange/check.mjs",
     "bench:lakehouse-storage": "npm run build && node benchmarks/lakehouse-storage.mjs",
     "docs:api": "node scripts/build-api-docs.mjs"
   },
   "dependencies": {
     "@types/node": ">=24.19.4",
-    "apache-arrow": ">=21.2.0",
+    "arrow-typescript": ">=0.1.0",
     "buffer": ">=6.0.3",
     "immutable": ">=5.2.1",
     "parquet-typescript": ">=0.2.0"

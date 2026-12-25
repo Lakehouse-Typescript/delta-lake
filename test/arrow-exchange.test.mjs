@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { vectorFromArray } from 'apache-arrow';
-import { RecordBatch } from 'apache-arrow/recordbatch';
-import { Int32 } from 'apache-arrow/type';
+import { decimal, recordBatchFromArrays, vectorFromArray } from 'arrow-typescript';
 import { createTable } from 'delta-typescript';
 import { arrowBatchToColumnar } from '../dist/arrow-exchange-read.js';
 import { tempDirectory } from './temp-directory.mjs';
@@ -59,9 +57,9 @@ test('scanArrow emits typed RecordBatches and appendArrowBatches preserves Delta
 
   assert.equal(batches.length, 2);
   assert.deepEqual(batches[0].schema.fields.map(({ name }) => name), schema.fields.map(({ name }) => name));
-  assert.equal(batches[0].schema.fields[1].type.toString(), 'Decimal[20e+2]');
-  assert.equal(batches[0].schema.fields[2].type.toString(), 'Date32<DAY>');
-  assert.equal(batches[0].getChild('id').data[0].values[0], inputRows[0].id);
+  assert.deepEqual(batches[0].schema.fields[1].type, decimal(20, 2));
+  assert.equal(batches[0].schema.fields[2].type, 'date32');
+  assert.equal(batches[0].getChild('id').get(0), inputRows[0].id);
 
   const copied = await destination.appendArrowBatches(batches);
   assert.deepEqual(await copied.read(), await source.read());
@@ -117,8 +115,8 @@ test('appendArrow rejects a RecordBatch whose Arrow type does not match Delta', 
     type: 'struct',
     fields: [field('id', 'long', false)],
   }, { rows: [] });
-  const vector = vectorFromArray([1, 2], new Int32());
-  const batch = new RecordBatch({ id: vector.data[0] });
+  const vector = vectorFromArray([1, 2], 'int32');
+  const batch = recordBatchFromArrays({ id: vector });
 
   await assert.rejects(table.appendArrow(batch), {
     deltaCode: 'INVALID_ARGUMENT',

@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { DateDay, Dictionary, Int32, makeData, makeVector, TimestampMicrosecond, vectorFromArray } from 'apache-arrow';
-import { RecordBatch } from 'apache-arrow/recordbatch';
+import { DictionaryVector, recordBatchFromArrays, timestamp, vectorFromArray } from 'arrow-typescript';
 import { arrowBatchToRows } from '../dist/arrow-exchange-read.js';
 import { columnarToArrowBatch } from '../dist/arrow-exchange.js';
 import { createTable, FileStorage, openTable, s } from '../dist/index.js';
@@ -32,16 +31,12 @@ test('preserves leading BOM characters in file statistics and deletes matching r
 test('decodes dictionary dates and timestamps from sliced Arrow batches', async (t) => {
   const root = await tempDirectory(t, 'delta-dictionary-');
   const schema = s.struct({ day: s.date().nullable(), ts: s.timestamp() });
-  const dates = vectorFromArray([
-    new Date('2024-01-01T00:00:00Z'), null, new Date('2024-01-05T00:00:00Z'),
-  ], new Dictionary(new DateDay(), new Int32()));
-  const timestamp = new TimestampMicrosecond('UTC');
+  const dates = new DictionaryVector(vectorFromArray([0, null, 1], 'int32'),
+    vectorFromArray([19723, 19727], 'date32'));
   const micros = BigInt(Date.parse('2024-01-05T00:00:00Z')) * 1000n + 123n;
-  const dictionary = makeVector(makeData({ type: timestamp, data: BigInt64Array.of(micros), length: 1 }));
-  const times = makeVector(makeData({
-    type: new Dictionary(timestamp, new Int32()), data: Int32Array.of(0, 0, 0), dictionary, length: 3,
-  }));
-  const batch = new RecordBatch({ day: dates.data[0], ts: times.data[0] }).slice(1, 3);
+  const times = new DictionaryVector(vectorFromArray([0, 0, 0], 'int32'),
+    vectorFromArray([micros], timestamp('us', 'UTC')));
+  const batch = recordBatchFromArrays({ day: dates, ts: times }).slice(1, 3);
   const expected = [{ day: null, ts: micros }, { day: '2024-01-05', ts: micros }];
   assert.deepEqual(arrowBatchToRows(batch, schema), expected);
   const table = await createTable(root, schema);
@@ -160,7 +155,7 @@ test('builds Arrow lists with large child vectors', () => {
   const batch = columnarToArrowBatch([field], 1, { values: [values] });
   const list = batch.getChild('values').get(0);
   assert.equal(list.length, values.length);
-  assert.equal(list.get(values.length - 1), values.length - 1);
+  assert.equal(list[values.length - 1], values.length - 1);
 });
 
 test('reads legacy two-level Parquet lists with primitive and struct elements', async () => {
