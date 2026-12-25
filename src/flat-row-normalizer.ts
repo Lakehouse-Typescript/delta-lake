@@ -1,7 +1,7 @@
 import { DeltaError, requireDefined } from './errors.js';
 import { projectRows } from './row-projection.js';
 import { compileGeneratedFunction } from './generated-function.js';
-import { isRecord, maxLong, minLong, normalizeField, normalizeValue, rowNormalizer } from './schema.js';
+import { isRowRecord, maxLong, minLong, normalizeField, normalizeValue, rowNormalizer } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
 
 type Normalize = (row: Row, values: unknown[]) => void;
@@ -35,7 +35,7 @@ function compile(schema: DeltaSchema, toColumns: boolean): ColumnBinder | Normal
   });
   const keyChecks = names.map((name, index) => `keys[${index}] !== ${JSON.stringify(name)}`).join(' || ');
   const body = `
-      if (!plainRow(row)) throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');
+      if (!isRowRecord(row)) throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');
       const keys = Object.keys(row);
       if (keys.length !== names.length${keyChecks ? ` || ${keyChecks}` : ''}) {
         for (const key of keys) if (!known.has(key)) throw new DeltaError('INVALID_ARGUMENT', 'Unknown Delta column: ' + key);
@@ -49,7 +49,7 @@ function compile(schema: DeltaSchema, toColumns: boolean): ColumnBinder | Normal
   `;
   const bind = names.map((_, index) => `const column${index} = columns[${index}];`).join('\n');
   const createFactory = compileGeneratedFunction(
-    ['DeltaError', 'coerce', 'hasOwn', 'lower', 'upper', 'plainRow'], `
+    ['DeltaError', 'coerce', 'hasOwn', 'lower', 'upper', 'isRowRecord'], `
       const names = ${JSON.stringify(names)};
       const known = new Set(names);
       return ${toColumns ? `(columns) => { ${bind} return (row, at) => { ${body} }; }` : `(row, values) => { ${body} }`};
@@ -57,7 +57,7 @@ function compile(schema: DeltaSchema, toColumns: boolean): ColumnBinder | Normal
   );
   if (!createFactory) {return;}
   const generated: unknown = Reflect.apply(
-    createFactory, undefined, [DeltaError, normalizeValue, Object.hasOwn, minLong, maxLong, isRecord],
+    createFactory, undefined, [DeltaError, normalizeValue, Object.hasOwn, minLong, maxLong, isRowRecord],
   );
   if (typeof generated !== 'function') {return;}
   if (toColumns) {
@@ -97,7 +97,7 @@ export function flatRowNormalizer(schema: DeltaSchema): Normalize {
 
   const known = new Set(schema.fields.map(({ name }) => name));
   return (row, values) => {
-    if (!isRecord(row)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');}
+    if (!isRowRecord(row)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');}
     for (const name of Object.keys(row)) {if (!known.has(name)) {throw new DeltaError('INVALID_ARGUMENT', `Unknown Delta column: ${name}`);}}
     for (let column = 0; column < schema.fields.length; column++) {values[column] = normalizeField(row, requireDefined(schema.fields[column]), true);}
   };

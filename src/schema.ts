@@ -61,7 +61,7 @@ export function own(record: unknown, key: string): unknown {
   return isRowRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
-function isRowRecord(value: unknown): value is Row {
+export function isRowRecord(value: unknown): value is Row {
   return typeof value === 'object'
     && value !== null
     && !Array.isArray(value)

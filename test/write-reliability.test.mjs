@@ -148,3 +148,56 @@ test('does not retry an unknown publication outcome', async (t) => {
   assert.equal(storage.attempts, 1);
   assert.deepEqual(await (await openTable(path)).read(), [{ id: 2 }]);
 });
+
+test('twelve retrying increments share a writer without redundant rewrites', async (t) => {
+  const table = await createTable(await tablePath(t), schema, { rows: [{ id: 0 }] });
+  let calls = 0;
+  const writes = await Promise.all(Array.from({ length: 12 }, () => table.update({
+    where: () => true,
+    values: ({ id }) => {calls++; return { id: id + 1 };},
+    retries: 1, retryCallbacks: true,
+  })));
+  assert.equal(calls, 12);
+  assert.deepEqual(await writes.at(-1).read(), [{ id: 12 }]);
+});
+
+test('callback replay increments the value committed by a competing writer', async (t) => {
+  const path = await tablePath(t);
+  class CompetingStorage extends FileStorage {
+    async create(key, contents) {
+      if (key === '_delta_log/00000000000000000001.json') {
+        await (await openTable(path)).update({ where: 'id = 1', values: { id: 10 } });
+      }
+      return super.create(key, contents);
+    }
+  }
+  const table = await createTable(new CompetingStorage(path), schema, { rows: [{ id: 1 }] });
+  const seen = [];
+  const updated = await table.update({
+    where: () => true, retries: 1, retryCallbacks: true,
+    values: ({ id }) => {seen.push(id); return { id: id + 1 };},
+  });
+  assert.deepEqual(seen, [1, 10]);
+  assert.deepEqual(await updated.read(), [{ id: 11 }]);
+});
+
+test('queued cancellation and a failed callback leave the next delete runnable', async (t) => {
+  const table = await createTable(await tablePath(t), schema, { rows: [{ id: 1 }, { id: 2 }] });
+  const controller = new AbortController();
+  const options = { retries: 1, retryCallbacks: true };
+  const failed = table.update({
+    ...options, where: () => true, values: () => {throw new Error('failed patch');},
+  });
+  let calls = 0;
+  const cancelled = table.delete({
+    ...options, signal: controller.signal, where: () => {calls++; return true;},
+  });
+  const next = table.delete({ ...options, where: ({ id }) => id === 1 });
+  controller.abort();
+  await Promise.all([
+    assert.rejects(cancelled, { name: 'AbortError' }),
+    assert.rejects(failed, /failed patch/),
+  ]);
+  assert.equal(calls, 0);
+  assert.deepEqual(await (await next).read(), [{ id: 2 }]);
+});

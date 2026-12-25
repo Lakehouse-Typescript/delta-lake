@@ -354,10 +354,25 @@ optimizations reuse their staged output across retries.
 
 For `update()`, `delete()`, `merge()`, and `overwrite()`, set `retries` to
 replan against the latest snapshot. The default is a single attempt. Replanning
-includes concurrent changes and requires the same table definition. Row
-callbacks and schema replacement use a single attempt. Progress
+includes concurrent changes and requires the same table definition. Schema replacement uses a single attempt. Progress
 callbacks can run again on each attempt. For example, an overwrite with retries
 applies to the latest matching rows.
+
+For pure `update()` and `delete()` callbacks, set `retryCallbacks: true` alongside
+a positive retry count. Each retry evaluates the callbacks on fresh rows, so
+keep side effects such as sending notifications outside the callbacks.
+Retry-enabled updates and deletes sharing a storage instance run in order
+within the process. Independent writers use optimistic commits and randomized
+backoff.
+
+```ts
+const updated = await table.update({
+  where: row => row.id % 2 === 0,
+  values: row => ({ v: row.v + 1 }),
+  retries: 5,
+  retryCallbacks: true,
+})
+```
 
 `append()` and key-based `merge()` can add nullable columns in the same commit.
 Pass the incoming schema with the `sourceSchema` option. Use `renameColumn()`,

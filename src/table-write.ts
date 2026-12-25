@@ -20,7 +20,7 @@ import type { DeltaTable, ConflictRetryOptions, DeleteOptions, WriteOptions, Ove
 import { schemaBackedReadRow } from './read-row.js';
 import { DeltaTableAppend, isRowInput, type WriteInput, type WriteResult } from './table-append.js';
 import { throwIfAborted } from './progress.js';
-import { waitForWriteRetry, writeRetryCount } from './write-retry.js';
+import { queueRewrite, waitForWriteRetry, writeRetryCount } from './write-retry.js';
 import { expressionMerge } from './table-merge-expressions.js';
 import { catalogMaintenance } from './catalog-storage.js';
 import {
@@ -215,7 +215,9 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
   }
 
 async delete(options: DeleteOptions<RowType>): Promise<Self> {
-  return this._mutate(options ?? {}, typeof options?.where !== 'function', (table) => table._delete(options));
+  const canReplan = options?.retryCallbacks === true || typeof options?.where !== 'function';
+  const run = () => this._mutate(options ?? {}, canReplan, (table) => table._delete(options));
+  return options?.retries && canReplan ? queueRewrite(this._storage, options.signal, run) : run();
 }
 
 private async _delete(options: DeleteOptions<RowType>): Promise<Self> {
@@ -227,8 +229,10 @@ private async _delete(options: DeleteOptions<RowType>): Promise<Self> {
   }
 
 async update(options: UpdateOptions<RowType>): Promise<Self> {
-  const canReplan = typeof options?.where !== 'function' && typeof options?.values !== 'function';
-  return this._mutate(options ?? {}, canReplan, (table) => table._update(options));
+  const canReplan = options?.retryCallbacks === true
+    || (typeof options?.where !== 'function' && typeof options?.values !== 'function');
+  const run = () => this._mutate(options ?? {}, canReplan, (table) => table._update(options));
+  return options?.retries && canReplan ? queueRewrite(this._storage, options.signal, run) : run();
 }
 
 private async _update(options: UpdateOptions<RowType>): Promise<Self> {

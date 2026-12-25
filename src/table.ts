@@ -86,7 +86,10 @@ export type CreateOptions<RowType extends object = Row> = CreateSettings & Creat
 
 type StorageCreateOptions<RowType extends object> = Omit<CreateSettings, keyof FileStorageOptions> & CreateData<RowType>;
 
-export interface FilterOptions extends WriteOptions, ConflictRetryOptions {}
+export interface FilterOptions extends WriteOptions, ConflictRetryOptions {
+  /** Allow pure row callbacks to run again on fresh rows when retries are enabled. */
+  readonly retryCallbacks?: boolean;
+}
 
 export interface DeleteOptions<RowType extends object = Row> extends FilterOptions {
   readonly where: RowFilter<RowType>;

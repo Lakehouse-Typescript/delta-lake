@@ -18,3 +18,30 @@ export async function waitForWriteRetry(attempt: number, signal?: AbortSignal): 
   }
   signal?.throwIfAborted();
 }
+
+// Writers sharing a storage instance can wait before reading and rewriting the same files.
+const pendingRewrites = new WeakMap<object, Promise<void>>();
+
+export async function queueRewrite<T>(storage: object, signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  const previous = pendingRewrites.get(storage) ?? Promise.resolve();
+  let stopWaiting: (() => void) | undefined;
+  const result = previous.then(() => {
+    stopWaiting?.();
+    signal?.throwIfAborted();
+    return run();
+  });
+  const tail = result.then(clear, clear);
+  pendingRewrites.set(storage, tail);
+  function clear(): void {
+    if (pendingRewrites.get(storage) === tail) {pendingRewrites.delete(storage);}
+  }
+  if (!signal) {return result;}
+  // Only race cancellation while queued. Once running, publication determines the outcome.
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    stopWaiting = () => signal.removeEventListener('abort', cancel);
+    void result.then(resolve, reject);
+  });
+}
