@@ -71,8 +71,7 @@
   },
   "files": [
     "dist/",
-    "docs/",
-    "CHANGELOG.md"
+    "docs/"
   ],
   "bin": {
     "delta-lake": "dist/cli.js"

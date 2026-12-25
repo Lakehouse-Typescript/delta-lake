@@ -11,7 +11,7 @@ Read and write Delta Lake tables with TypeScript or JavaScript. A Delta table
 stores rows in Parquet files and tracks changes in its `_delta_log` folder.
 This package runs on Node.js, Bun, and Deno.
 
-[Quick start](#quick-start) · [Guides](#documentation) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
 
 
 ## Quick start
