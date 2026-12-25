@@ -95,3 +95,55 @@ test('records logical mutations separately from rewritten output', async (t) => 
   await assert.rejects(table.operationMetrics(99), { deltaCode: 'VERSION_ERROR' });
   assert.deepEqual(sorted(await table.read()).map(({ id }) => id), [1, 2, 4, 5]);
 });
+
+test('streams selected columns across file and batch boundaries with deletion vectors', async (t) => {
+  const path = await tempDirectory(t, 'delta-stream-ranges-');
+  const layout = { type: 'struct', fields: [...schema.fields, field('offset', 'long'), field('group', 'string')] };
+  const rows = Array.from({ length: 9217 }, (_, id) => ({
+    id, label: id % 7 ? 'keep' : null, offset: 9007199254740993n + BigInt(id), group: id < 5000 ? 'a' : 'b',
+  }));
+  let table = await createTable(path, layout, {
+    rows, partitionBy: ['group'], deletionVectors: true, columnMapping: 'name',
+  });
+  table = await table.delete({ where: 'id % 17 = 0' });
+  assert.ok(table.files().some(({ deletionVector }) => deletionVector));
+  const options = { columns: ['offset', 'group', 'id'], where: 'label IS NOT NULL AND id >= 3', limit: 7103 };
+  const expected = await table.read(options);
+  const progress = [];
+  const batches = await Array.fromAsync(table.scanColumnar({
+    ...options, batchSize: 1501, onProgress: event => progress.push(event),
+  }));
+  assert.deepEqual(batches.map(b => b.rowCount), [1501, 1501, 1501, 1501, 1099]);
+  assert.equal(progress.at(-1).rowsProcessed, options.limit);
+  assert.equal(progress.at(-1).filesTotal, table.files().length);
+  const actual = batches.flatMap(({ columns }) => {
+    assert.deepEqual(Object.keys(columns), options.columns);
+    assert.ok(columns.id instanceof Int32Array);
+    assert.ok(columns.offset instanceof BigInt64Array);
+    return Array.from(columns.id, (id, i) => ({ id, offset: columns.offset[i], group: columns.group[i] }));
+  });
+  assert.deepEqual(actual, expected);
+  assert.deepEqual((await table.readColumnar(options)).columns.id, Int32Array.from(expected, row => row.id));
+  const counts = await Array.fromAsync(table.scanColumnar({ columns: [], batchSize: 5000 }));
+  assert.deepEqual(counts, [{ columns: {}, rowCount: 5000 }, { columns: {}, rowCount: 9217 - Math.ceil(9217 / 17) - 5000 }]);
+});
+
+test('streams mapped, newly added and callback-filtered columns and stops between batches', async (t) => {
+  const path = await tempDirectory(t, 'delta-stream-evolution-');
+  let table = await createTable(path, schema, {
+    rows: [{ id: 1, label: null }, { id: 2, label: 'old' }], columnMapping: 'name',
+  });
+  table = await table.addColumns([field('extra', 'string', true)]);
+  table = await table.append([{ id: 3, label: 'new', extra: 'added' }]);
+  const batches = await Array.fromAsync(table.scanColumnar({ batchSize: 2, columns: ['extra'] }));
+  assert.deepEqual(batches.map(b => b.columns.extra), [[null, null], ['added']]);
+  const filtered = await Array.fromAsync(table.scanColumnar({ columns: ['extra'], where: row => row.id >= 2 }));
+  assert.deepEqual(filtered, [{ columns: { extra: [null, 'added'] }, rowCount: 2 }]);
+  assert.deepEqual(await Array.fromAsync(table.scanColumnar({ limit: 0 })), []);
+  const controller = new AbortController();
+  const scan = table.scanColumnar({ batchSize: 1, signal: controller.signal });
+  const first = await scan.next();
+  assert.deepEqual(first.value.columns.id, Int32Array.of(1));
+  controller.abort(new Error('stop reading'));
+  await assert.rejects(scan.next(), /stop reading/);
+});

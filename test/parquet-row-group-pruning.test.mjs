@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { readDataRows, writeDataRows } from '../dist/parquet.js';
+import { readColumnRanges, readDataRows, writeDataRows } from '../dist/parquet.js';
 import { prepareRowFilterScan } from '../dist/row-filter.js';
 import { parquetMetadata, rewriteParquetMetadata } from './parquet-utils.mjs';
 
@@ -65,4 +65,16 @@ test('reads groups with missing bounds and keeps physical row positions', async 
     { filter, onPhysicalRow: (position) => positions.push(position) }));
   assert.deepEqual(selected, [rows[5]]);
   assert.deepEqual(positions, [5]);
+});
+
+test('column ranges keep row offsets after pruning and stop at the selected limit', async () => {
+  const storage = { async read(_path, range) { return range ? bytes.subarray(range.start, range.end) : bytes; } };
+  const file = { path: 'data.parquet', size: bytes.length, partitionValues: {} };
+  const { filter, filteredFields } = prepareRowFilterScan('id >= 312', schema, [fields[1]], 'test');
+  const values = [];
+  for await (const range of readColumnRanges(storage, file, filteredFields, [], 'none', { filter, limit: 177 })) {
+    assert.deepEqual(range.columns.map(column => column.name), ['label']);
+    for (const index of range.indices) {values.push(range.columns[0].get(index));}
+  }
+  assert.deepEqual(values, rows.filter(row => row.id >= 312).slice(0, 177).map(row => row.label));
 });

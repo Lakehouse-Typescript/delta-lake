@@ -1,4 +1,5 @@
-import { DeltaError } from './errors.js';
+import { DeltaError, requireDefined } from './errors.js';
+import type { ColumnRange } from './parquet.js';
 import type { DeltaField } from './schema.js';
 import { unwrapPreservedVariantValue } from './variant.js';
 
@@ -34,6 +35,7 @@ class ColumnBuilder {
   finish(): Vector {
     const type = this.field?.nullable === false ? this.field.type : undefined;
     if (type !== 'integer' && type !== 'long') {return this.values;}
+    if (this.current && this.length === this.chunkSize) {return this.current;}
     const result = type === 'integer' ? new Int32Array(this.length) : new BigInt64Array(this.length);
     let offset = 0;
     for (const chunk of this.chunks) {
@@ -54,7 +56,14 @@ export class ColumnarResultBuilder {
     this.columns = new Map(names.map((name) => [name, new ColumnBuilder(byName.get(name), Math.min(chunkSize, defaultChunkSize))]));
   }
 
-  append(name: string, value: unknown): void {this.columns.get(name)?.append(value);}
+  appendRange(range: ColumnRange, start = range.start, length = range.length): void {
+    const end = start + length;
+    const { indices } = range;
+    for (const { name, get } of range.columns) {
+      const column = requireDefined(this.columns.get(name));
+      for (let index = start; index < end; index++) {column.append(get(indices?.[index] ?? index));}
+    }
+  }
 
   finish(): Record<string, ArrayLike<unknown>> {
     return Object.fromEntries([...this.columns].map(([name, column]) => [name, column.finish()]));

@@ -66,8 +66,7 @@ test('reads flat and partitioned columns through optimized and fallback paths', 
   const fallbackEmpty = await empty.readColumnar({ where: 'id > 0' });
   assert.deepEqual(fallbackEmpty, { columns: { id: new Int32Array(), region: [] }, rowCount: 0 });
 
-  empty._prepareScan = async () => undefined;
-  assert.deepEqual(await empty._readFlatColumnar({}), { columns: { id: new Int32Array(), region: [] }, rowCount: 0 });
+  assert.deepEqual(await flat.readColumnar({ limit: 0 }), { columns: { id: new Int32Array(), region: [] }, rowCount: 0 });
 
   const nestedSchema = {
     type: 'struct',

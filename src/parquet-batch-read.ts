@@ -249,21 +249,28 @@ async function readGroupChunks(
 }
 
 interface GroupProjection {
-  readonly project: (index: number) => Row;
+  readonly columns: readonly { name: string; get: (index: number) => unknown }[];
   readonly select?: (index: number) => boolean | null;
 }
 
-function projectGroup(
-  context: BatchReadContext, chunks: Map<string, ColumnData[]>, physicalRow: number, rowEnd: number,
-): GroupProjection {
+async function projectGroup(
+  context: BatchReadContext, groupIndex: number, physicalRow: number, groupSize: number,
+): Promise<GroupProjection | undefined> {
+  const group = context.metadata.row_groups[groupIndex];
+  if (group && !context.onMaskedRow && context.filter?.mayMatch && !context.filter.mayMatch((field) => {
+    const node = context.nodes.get(field);
+    return parquetGroupStatistics(field, node, group, node !== undefined && context.orderedFields.has(node.element));
+  })) {return;}
+  const chunks = await readGroupChunks(context, groupIndex, groupSize);
+  const rowEnd = physicalRow + groupSize;
   const accessors = context.projection.map(({ field, name, bind }) => ({
     field, get: bind(name === undefined ? [] : columnValues(chunks.get(name), physicalRow, rowEnd)),
   }));
   const output = context.filter ? accessors.filter(({ field }) => context.filter?.projection.has(field)) : accessors;
-  const project = projectRows(output.map(({ field, get }) => ({ name: field.name, get })));
+  const columns = output.map(({ field, get }) => ({ name: field.name, get }));
   const byField = context.filter && new Map(accessors.map(({ field, get }) => [field, get]));
   const select = context.filter?.bindColumns((field) => requireDefined(requireDefined(byField).get(field)));
-  return { project, ...(select ? { select } : {}) };
+  return { columns, ...(select ? { select } : {}) };
 }
 
 function appendCandidate(
@@ -284,21 +291,70 @@ function appendCandidate(
 async function* groupBatches(
   context: BatchReadContext, groupIndex: number, physicalRow: number, groupSize: number, cursor: RowCursor,
 ): AsyncGenerator<Row[], void, unknown> {
-  const group = context.metadata.row_groups[groupIndex];
-  if (group && !context.onMaskedRow && context.filter?.mayMatch && !context.filter.mayMatch((field) => {
-    const node = context.nodes.get(field);
-    return parquetGroupStatistics(field, node, group, node !== undefined && context.orderedFields.has(node.element));
-  })) {return;}
-  const chunks = await readGroupChunks(context, groupIndex, groupSize);
-  const projection = projectGroup(context, chunks, physicalRow, physicalRow + groupSize);
+  const projection = await projectGroup(context, groupIndex, physicalRow, groupSize);
+  if (!projection) {return;}
+  const project = projectRows(projection.columns);
   for (let start = 0; start < groupSize; start += 4096) {
     const batch: Row[] = [];
     const end = Math.min(start + 4096, groupSize);
     for (let index = start; index < end; index++) {
-      if (appendCandidate(batch, index, physicalRow, projection.project, context, cursor, projection.select)) {break;}
+      if (appendCandidate(batch, index, physicalRow, project, context, cursor, projection.select)) {break;}
     }
     if (batch.length) {yield batch;}
     if (cursor.done) {return;}
+  }
+}
+
+export interface ColumnRange {
+  readonly columns: GroupProjection['columns'];
+  readonly start: number;
+  readonly length: number;
+  readonly indices?: readonly number[];
+}
+
+// Keep selections bounded even when a file contains only partition columns.
+function* groupRanges(
+  { columns, select }: GroupProjection, mask: RowMask | undefined, physicalRow: number, size: number, remaining: number,
+): Generator<ColumnRange, void, unknown> {
+  for (let start = 0; start < size && remaining > 0; start += 4096) {
+    const end = Math.min(start + 4096, size);
+    if (!mask && !select) {
+      const length = Math.min(end - start, remaining);
+      yield { columns, start, length };
+      remaining -= length;
+      continue;
+    }
+    const indices: number[] = [];
+    for (let index = start; index < end; index++) {
+      if (mask?.has(physicalRow + index) || (select && select(index) !== true)) {continue;}
+      indices.push(index);
+      if (--remaining === 0) {break;}
+    }
+    if (indices.length) {yield { columns, start: 0, length: indices.length, indices };}
+  }
+}
+
+export async function* readColumnRanges(
+  storage: DeltaStorage, file: AddFile, fields: readonly DeltaField[], partitions: readonly string[],
+  mode: ColumnMappingMode, selection: Pick<RowSelection, 'filter' | 'limit' | 'signal'>,
+): AsyncGenerator<ColumnRange, void, unknown> {
+  try {
+    const context = await prepareBatchRead(storage, file, fields, partitions, mode, undefined, selection);
+    let remaining = selection.limit ?? Infinity;
+    let physicalRow = 0;
+    for (const [groupIndex, size] of context.groupSizes.entries()) {
+      const group = await projectGroup(context, groupIndex, physicalRow, size);
+      const base = physicalRow;
+      physicalRow += size;
+      if (!group) {continue;}
+      for (const range of groupRanges(group, context.mask, base, size, remaining)) {
+        yield range;
+        remaining -= range.length;
+        if (remaining === 0) {return;}
+      }
+    }
+  } catch (error) {
+    throw normalizeParquetError(error);
   }
 }
 
