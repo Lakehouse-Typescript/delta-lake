@@ -180,6 +180,22 @@ test('refreshes a recreated object-storage table without replaying against stale
   assert.deepEqual(await (await old.latest()).read(), [{ id: 2 }, { id: 3 }]);
 });
 
+test('a paused change feed rechecks object storage identity on resume', async () => {
+  const storage = new MemoryStorage();
+  storage.verifyLogIdentity = true;
+  const create = async (id) => (await createTable(storage, schema, {
+    changeDataFeed: true, rows: [{ id }],
+  })).append([{ id: id + 1 }]);
+  const original = await create(1);
+  const feed = original.changes(0);
+  assert.equal((await feed.next()).value.id, 1);
+  storage.files.clear();
+  const replacement = await create(101);
+  assert.equal(original.version, replacement.version);
+  await assert.rejects(feed.next(), { deltaCode: 'VERSION_ERROR', message: /identity changed/ });
+  await assert.rejects(original.history(), { deltaCode: 'VERSION_ERROR', message: /identity changed/ });
+});
+
 test('rejects partial R2 credentials and incomplete S3 listings', async () => {
   assert.throws(() => new R2Storage({ bucket: 'table', accountId: 'account', accessKeyId: 'key' }), /both an access key/);
   const storage = new S3Storage({ bucket: 'bucket', client: {

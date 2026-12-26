@@ -109,6 +109,22 @@ test('a pinned local snapshot cannot write or checkpoint a replacement table', a
   assert.equal((await openTable(path)).version, 1n);
 });
 
+test('a checkpoint reader cannot fetch history or metrics from a replacement table', async (t) => {
+  const root = await tableDirectory(t);
+  const path = join(root, 'table');
+  const original = await (await createTable(path, schema)).append([{ id: 1 }]);
+  await original.checkpoint();
+  const pinned = await openTable(path);
+  assert.equal((await pinned.operationMetrics()).insertedRows, 1);
+  await rename(path, join(root, 'archived'));
+  const replacement = await (await createTable(path, schema)).append([{ id: 2 }, { id: 3 }]);
+  assert.equal(pinned.version, replacement.version);
+  assert.equal((await replacement.operationMetrics()).insertedRows, 2);
+  await assert.rejects(pinned.operationMetrics(), { deltaCode: 'VERSION_ERROR', message: /identity changed/ });
+  await assert.rejects(pinned.history(), { deltaCode: 'VERSION_ERROR', message: /identity changed/ });
+  assert.deepEqual(await (await pinned.latest()).history(), await replacement.history());
+});
+
 test('structured V2 sidecars preserve physical partitions and exact file stats without JSON stats', async (t) => {
   const root = await tableDirectory(t);
   const mapped = { type: 'struct', fields: [

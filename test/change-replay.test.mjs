@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { rename } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createTable, FileStorage, openTable, VARIANT_NULL, variantScalarValue } from '../dist/index.js';
@@ -18,6 +20,29 @@ class TrackLogReads extends FileStorage {
 }
 
 const storageFor = async (t) => new TrackLogReads(await tempDirectory(t, 'delta-changes-'));
+
+test('a pinned change feed rejects a replacement table before and during replay', async (t) => {
+  const root = await tempDirectory(t, 'delta-changes-replaced-');
+  const path = join(root, 'table');
+  const create = async (id) => (await createTable(path, schema, {
+    changeDataFeed: true, rows: [{ id }],
+  })).append([{ id: id + 1 }]);
+  const original = await create(1);
+  await original.checkpoint();
+  const disk = new FileStorage(path);
+  const withoutDirectoryId = await openTable({
+    list: disk.list.bind(disk), read: disk.read.bind(disk), stat: disk.stat.bind(disk),
+  });
+  const feed = (await openTable(path)).changes(0);
+  assert.equal((await feed.next()).value.id, 1);
+  await rename(path, join(root, 'archived'));
+  const replacement = await create(101);
+  assert.equal(original.version, replacement.version);
+  assert.notEqual(original.metadata.id, replacement.metadata.id);
+  await assert.rejects(feed.next(), { deltaCode: 'VERSION_ERROR', message: /identity changed/ });
+  await assert.rejects(withoutDirectoryId.changesSince(0).next(), { deltaCode: 'VERSION_ERROR', message: /identity changed/ });
+  assert.deepEqual(await Array.fromAsync(replacement.changesSince(0), (row) => row.id), [102]);
+});
 
 test('a change feed visits each commit once as its range grows', async (t) => {
   const storage = await storageFor(t);

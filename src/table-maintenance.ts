@@ -1,5 +1,5 @@
 import { mapInBatches } from './async-batches.js';
-import { DeltaError } from './errors.js';
+import { DeltaError, DeltaVersionError } from './errors.js';
 import { clusteringDomain, parseClusteringColumns, type ClusteringColumn } from './clustering.js';
 import { deletionMask } from './deletion-vector.js';
 import { assertSnapshotIdentity, commitTimestamp, listLog, replayChangeCommits } from './log.js';
@@ -128,6 +128,19 @@ async function restoredFileActions(
 
 type ProjectChange = (row: Row, kind: ChangeType) => ChangeRow;
 
+async function assertChangeIdentity(
+  storage: DeltaStorage, pinned: SnapshotState, version: bigint, metadata: Metadata, actions: readonly Action[],
+): Promise<void> {
+  if (metadata.id !== pinned.metadata.id) {throw new DeltaVersionError('Delta table storage identity changed');}
+  // A resumed feed can read an append from a new table without seeing another metadata action.
+  // A cached transaction ID lets us check the commit without an extra storage request.
+  const expected = pinned.recentCommits.get(version)?.txnId;
+  if (typeof expected !== 'string' || !expected) {return assertSnapshotIdentity(storage, pinned);}
+  if (actions.find(({ commitInfo }) => commitInfo)?.commitInfo?.txnId !== expected) {
+    throw new DeltaVersionError(`Delta commit identity changed at version ${version}`);
+  }
+}
+
 async function* cdcChanges(
   storage: DeltaStorage, files: readonly ChangeFile[], schema: DeltaSchema, metadata: Metadata,
   mode: ReturnType<typeof columnMapping>, project: ProjectChange,
@@ -225,6 +238,7 @@ async *changes(start: number | bigint, end: number | bigint = this.version): Asy
     if (first > last || last > this.version) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta change feed version range');}
     const index = await listLog(this._storage);
     for await (const { version, actions, table: state, originals } of replayChangeCommits(this._storage, index, first, last)) {
+      await assertChangeIdentity(this._storage, this._state, version, state.metadata, actions);
       if (!changeDataEnabled(state.protocol, state.metadata)) {throw new DeltaError('INVALID_OPERATION', `Change data feed was disabled at version ${version}`);}
       const timestamp = await commitTimestamp(this._storage, version, actions, index.modificationTimes.get(version), state);
       const { schema, protocol, metadata } = state;

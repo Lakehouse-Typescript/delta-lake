@@ -1,7 +1,7 @@
 import { ActiveFiles } from './active-files.js';
 import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
 import { requireColumns } from './column-projection.js';
-import { commitTimestamps, listLog, readCommit, readCommitBatches } from './log.js';
+import { assertSnapshotIdentity, commitTimestamps, listLog, readCommit, readCommitBatches } from './log.js';
 import { type ColumnRange, readColumnRanges, readDataBatches } from './parquet.js';
 import { prepareRowFilterScan } from './row-filter.js';
 import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
@@ -114,8 +114,10 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
   async operationMetrics(version: number | bigint = this.version): Promise<OperationMetrics | undefined> {
     const selected = versionNumber(version);
     if (selected > this.version) {throw new DeltaVersionError(`Delta version ${selected} is unavailable`);}
-    const info = this._state.recentCommits.get(selected)
-      ?? (await readCommit(this._storage, selected)).find((action) => action.commitInfo)?.commitInfo;
+    const cached = this._state.recentCommits.get(selected);
+    if (cached) {return decodeOperationMetrics(cached);}
+    await assertSnapshotIdentity(this._storage, this._state);
+    const info = (await readCommit(this._storage, selected)).find((action) => action.commitInfo)?.commitInfo;
     return decodeOperationMetrics(info);
   }
   /** @internal */
@@ -470,6 +472,7 @@ async history(options: HistoryOptions = {}): Promise<(CommitInfo & { version: bi
     if (options === null || typeof options !== 'object') {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta history options');}
     const { limit = Infinity } = options;
     if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 0)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta history limit');}
+    await assertSnapshotIdentity(this._storage, this._state);
     const index = await listLog(this._storage, undefined, true);
     const versions = [...index.commits.keys()].filter((version) => version <= this.version)
       .sort((a, b) => a > b ? -1 : 1).slice(0, limit);
