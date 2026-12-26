@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
-import { mergeFilePredicate } from '../dist/merge-join.js';
+import { mergeCandidates, mergeFilePredicate } from '../dist/merge-join.js';
 import { bindPredicate } from '../dist/predicate.js';
 import { collectMergeSourceRows, mergeSourceFiles } from '../dist/table-merge.js';
 import { parquetMetadata } from './parquet-utils.mjs';
@@ -50,6 +50,36 @@ test('builds conservative SQL merge predicates only for simple joins', () => {
   assert.equal(mergeFilePredicate(sql, schema, schema, [{ id: Symbol(), group: 'a' }]), undefined);
 });
 
+test('grouped SQL joins index only matching source rows and retain target filters', () => {
+  const source = [
+    { id: 1, group: null }, { id: 1, group: ')' }, { id: 2, group: null }, { id: 1, group: null },
+  ];
+  const flat = "target.id = source.id AND source.group <=> target.group AND target.group != '('";
+  const grouped = "((target.id = source.id) AND ((source.group <=> target.group) AND (target.group != '(')))";
+  const candidates = mergeCandidates(grouped, schema, schema, source);
+  assert.deepEqual(candidates({ id: 1, group: null }).map(([index]) => index), [0, 3]);
+  assert.deepEqual(candidates({ id: 1, group: ')' }).map(([index]) => index), [1]);
+  assert.deepEqual(candidates({ id: null, group: null }), []);
+  const predicate = mergeFilePredicate(flat, schema, schema, source);
+  assert.ok(predicate);
+  assert.deepEqual(mergeFilePredicate(grouped, schema, schema, source), predicate);
+});
+
+test('grouping never turns OR, NOT or computed comparisons into merge keys', () => {
+  const source = [{ id: 1, group: 'a' }, { id: 2, group: 'b' }];
+  for (const sql of [
+    '(target.id = source.id OR target.group = source.group)',
+    '(target.id = source.id) AND (target.group = source.group OR target.group IS NULL)',
+    'NOT (target.id = source.id)',
+    '(target.id + 1) = source.id',
+    '(target.id = source.id) = false',
+  ]) {
+    assert.equal(mergeFilePredicate(sql, schema, schema, source), undefined, sql);
+    const candidates = mergeCandidates(sql, schema, schema, source);
+    assert.equal(candidates(source[0]).length, source.length, sql);
+  }
+});
+
 test('skips unrelated SQL merge files and scans all files for by-source clauses', async (t) => {
   const storage = new FileStorage(await tempDirectory(t, 'delta-merge-pruning-'), { syncWrites: false });
   const target = { type: 'struct', fields: [...schema.fields, field('value', 'string')] };
@@ -78,13 +108,13 @@ test('skips unrelated SQL merge files and scans all files for by-source clauses'
   const literalFiles = new Set(scanned);
   scanned.clear();
   table = await table.merge([{ id: 1, value: 'literal' }, { id: 2, value: 'unused' }], {
-    on: "target.id = source.id AND 'a' = target.group",
+    on: "((target.id = source.id) AND ('a' = target.group))",
     whenMatched: [{ action: 'update', set: { value: 'source.value' } }],
   });
   assert.equal(scanned.size, 1);
   assert.deepEqual(scanned, literalFiles);
   table = await table.merge([{ id: 1, group: 'a', value: 'new' }], {
-    on: 'target.id = source.id AND target.group <=> source.group',
+    on: '(target.id = source.id AND target.group <=> source.group)',
     whenNotMatchedBySource: [{ action: 'delete' }],
   });
   assert.deepEqual(await table.read(), [{ id: 1, group: 'a', value: 'literal' }]);

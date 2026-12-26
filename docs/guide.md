@@ -367,7 +367,9 @@ console.log(await result.operationMetrics());
 `whenNotMatched` expressions use the source alias. `whenNotMatchedBySource`
 expressions use the target alias. Set `evolveSchema: true` with `sourceSchema`
 to add incoming columns. Equality joins on same-type top-level columns use a
-source index. Other SQL join expressions evaluate against candidate rows.
+source index. You can group comparisons with parentheses, for example
+`(source.id = target.id) AND (target.label = 'east')`. Delta can still skip
+unrelated files unless the merge has a `whenNotMatchedBySource` clause.
 
 Concurrent append writers refresh to the latest table snapshot and retry commit
 conflicts up to eight times by default. A short capped backoff spreads retries

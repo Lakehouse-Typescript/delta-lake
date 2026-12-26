@@ -67,13 +67,38 @@ function targetConstant(parts: readonly Token[], target: DeltaSchema): { predica
   } catch {return;}
 }
 
-function joinPlan(sql: string, source: DeltaSchema, target: DeltaSchema): { keys: JoinKey[]; predicates: Predicate[] } | undefined {
-  const parts = tokens(sql);
-  const terms: Token[][] = [[]];
-  for (const part of parts) {
-    if (part.kind === 'word' && part.text.toLowerCase() === 'and') {terms.push([]);}
-    else {requireDefined(terms.at(-1)).push(part);}
+// Only unwrap groups around whole AND terms. Parentheses inside a comparison
+// can change its meaning, so leave those expressions to the SQL evaluator.
+function joinTerms(sql: string): Token[][] | undefined {
+  const terms: Token[][] = [];
+  let term: Token[] = [];
+  let depth = 0;
+  let closed = false;
+  for (const part of tokens(sql)) {
+    if (part.kind === 'symbol' && part.text === '(') {
+      if (term.length) {return;}
+      depth++;
+    } else if (part.kind === 'symbol' && part.text === ')') {
+      if (!term.length || !depth) {return;}
+      depth--;
+      closed = true;
+    } else if (part.kind === 'word' && part.text.toLowerCase() === 'and') {
+      terms.push(term);
+      term = [];
+      closed = false;
+    } else {
+      if (closed) {return;}
+      term.push(part);
+    }
   }
+  if (depth) {return;}
+  terms.push(term);
+  return terms;
+}
+
+function joinPlan(sql: string, source: DeltaSchema, target: DeltaSchema): { keys: JoinKey[]; predicates: Predicate[] } | undefined {
+  const terms = joinTerms(sql);
+  if (!terms) {return;}
   const keys: JoinKey[] = [];
   const predicates: Predicate[] = [];
   for (const term of terms) {
