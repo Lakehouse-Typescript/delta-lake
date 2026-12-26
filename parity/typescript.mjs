@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { createTable, openTable } from '../dist/index.js';
 
 function predicate([operation, column, value]) {
@@ -99,13 +100,19 @@ function serialize(_key, value) {
   return value;
 }
 
-for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+export async function respond(line) {
   try {
     const value = await run(JSON.parse(line, parse));
-    console.log(JSON.stringify({ ok: true, value: value ?? null }, serialize));
+    return JSON.stringify({ ok: true, value: value ?? null }, serialize);
   } catch (error) {
-    console.log(JSON.stringify({
+    return JSON.stringify({
       ok: false, name: error.name, message: error.message, cause: error.cause?.message,
-    }));
+    });
+  }
+}
+
+if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
+  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+    console.log(await respond(line));
   }
 }

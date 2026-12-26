@@ -87,7 +87,7 @@
     "test": "npm run build && node --test",
     "test:coverage": "npm run build && node --experimental-test-coverage --test",
     "test:bun": "bun test ./test/",
-    "test:deno": "deno test --no-check --node-modules-dir=manual --allow-read --allow-write --allow-env=TMPDIR,TMP,TEMP ./test/*.test.mjs",
+    "test:deno": "deno test --no-check --node-modules-dir=manual --allow-read --allow-write --allow-env=TMPDIR,TMP,TEMP --ignore-env ./test/*.test.mjs",
     "test:race": "node verification/runtime-race.mjs",
     "test:interop:arrow": "node interop/arrow-exchange/check.mjs",
     "bench:lakehouse-storage": "npm run build && node benchmarks/lakehouse-storage.mjs",
