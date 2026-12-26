@@ -1,6 +1,6 @@
 {
   "name": "delta-typescript",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Read and write Delta Lake tables in TypeScript and JavaScript on Node.js, Bun, and Deno.",
