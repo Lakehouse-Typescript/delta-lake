@@ -1,5 +1,7 @@
 import { DeltaError } from './errors.js';
-import { decimalType, validateSchema } from './schema.js';
+import type { SnapshotState } from './log.js';
+import { columnMapping, fieldId, physicalName } from './protocol.js';
+import { decimalType, validateSchema, visitSchemaFields } from './schema.js';
 import type { DeltaField, DeltaSchema, DeltaType } from './schema.js';
 
 function writeBehavior(field: DeltaField): string {
@@ -65,4 +67,20 @@ export function assertSnapshotSchema(actual: DeltaSchema, expected: DeltaSchema)
 
 export function canRebaseSchema(expected: DeltaSchema, actual: DeltaSchema): boolean {
   return expected === actual || fieldMismatch(expected, actual, 'schema', true) === undefined;
+}
+
+// A rename or drop followed by an addition can leave the logical schema unchanged.
+// Only compare stored snapshots here. Caller-provided schemas need no mapping metadata.
+export function preservesColumnMapping(before: SnapshotState, after: SnapshotState): boolean {
+  if (before.metadata === after.metadata && before.protocol === after.protocol) {return true;}
+  const mode = columnMapping(before.protocol, before.metadata);
+  if (mode !== columnMapping(after.protocol, after.metadata)) {return false;}
+  if (mode === 'none' || before.metadata.schemaString === after.metadata.schemaString) {return true;}
+
+  const identity = (field: DeltaField, path: readonly string[]) =>
+    JSON.stringify([path, field.name, fieldId(field), physicalName(field, mode)]);
+  const missing = new Set<string>();
+  visitSchemaFields(before.schema, (field, path) => {missing.add(identity(field, path));});
+  visitSchemaFields(after.schema, (field, path) => {missing.delete(identity(field, path));});
+  return missing.size === 0;
 }

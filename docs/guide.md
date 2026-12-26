@@ -373,6 +373,12 @@ Concurrent append writers refresh to the latest table snapshot and retry commit
 conflicts up to eight times by default. A short capped backoff spreads retries
 across writers. Set the `retries` option on `append()` to choose a different
 retry count.
+
+On tables with column mapping, a retry requires every existing column path to
+keep its ID and physical name. Adding a nullable column is compatible. Dropping
+and recreating a column under the same name causes `COMMIT_CONFLICT`. Reopen
+the table and verify the new column before resubmitting the batch.
+
 When the table definition remains unchanged, eligible appends, including
 transactional writes, reuse staged data files and assign row-tracking IDs for
 the new version. For busy tables, start with a bounded number of writers and

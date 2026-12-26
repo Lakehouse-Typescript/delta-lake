@@ -9,7 +9,7 @@ import type { SnapshotState } from './log.js';
 import { columnMapping } from './protocol.js';
 import type { AddFile, Metadata, Protocol } from './protocol.js';
 import type { DeltaSchema } from './schema.js';
-import { canRebaseSchema } from './schema-compatibility.js';
+import { canRebaseSchema, preservesColumnMapping } from './schema-compatibility.js';
 import type { DeltaStorage } from './storage.js';
 import { checkWriteDurability } from './table-support.js';
 
@@ -111,7 +111,8 @@ async checkpoint(options: CheckpointOptions = {}): Promise<string> {
   /** @internal */
   protected async _refreshForWrite(): Promise<Self> {
     const state = await this._latestSnapshot();
-    if (this.checkRebaseSchema && state.metadata.id === this._state.metadata.id && !canRebaseSchema(this._state.schema, state.schema)) {
+    if (state.metadata.id === this._state.metadata.id && (!preservesColumnMapping(this._state, state)
+      || this.checkRebaseSchema && !canRebaseSchema(this._state.schema, state.schema))) {
       throw new DeltaError('COMMIT_CONFLICT', 'Delta schema changed during the write; open the latest snapshot before retrying');
     }
     return this._newSnapshot(state);

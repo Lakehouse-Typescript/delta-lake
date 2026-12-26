@@ -17,6 +17,56 @@ async function dataFiles(path) {
   return (await readdir(path, { recursive: true })).filter((name) => name.endsWith('.parquet')).sort();
 }
 
+for (const columnMapping of ['name', 'id']) {
+  test(`rejects stale appends after a mapped column is replaced (${columnMapping})`, async (t) => {
+    const path = await tablePath(t);
+    const layout = s.struct({ id: s.integer(), label: s.string().nullable() });
+    const original = await createTable(path, layout, { columnMapping, rows: [{ id: 1, label: 'old' }] });
+    const untyped = await openTable(path);
+    const dropped = await original.dropColumn('label');
+    const current = await dropped.addColumns([layout.fields[1]]);
+    const files = await dataFiles(path);
+    const transaction = { appId: 'loader', version: 1 };
+    for (const stale of [original, untyped]) {
+      await assert.rejects(stale.append([{ id: 2, label: 'stale' }], { transaction }), { deltaCode: 'COMMIT_CONFLICT' });
+    }
+    const reopened = await openTable(path, { schema: layout });
+    assert.equal(reopened.version, current.version);
+    assert.equal(reopened.transactionVersion(transaction.appId), undefined);
+    assert.deepEqual(await reopened.read(), [{ id: 1, label: null }]);
+    assert.deepEqual(await dataFiles(path), files);
+    const written = await reopened.append([{ id: 2, label: 'new' }], { transaction });
+    assert.deepEqual(await written.read({ where: 'id = 2' }), [{ id: 2, label: 'new' }]);
+  });
+}
+
+test('rejects swapped nested columns before consuming a transactional stream', async (t) => {
+  const path = await tablePath(t);
+  const layout = s.struct({ items: s.array(s.struct({ left: s.integer(), right: s.integer() })) });
+  const original = await createTable(path, layout, { columnMapping: 'name' });
+  const rename = (table, from, to) => table.renameColumn(['items', 'element', from], to);
+  const first = await rename(original, 'left', 'tmp');
+  const second = await rename(first, 'right', 'left');
+  const current = await rename(second, 'tmp', 'right');
+  let consumed = false;
+  async function* input() {
+    consumed = true;
+    yield { rowCount: 1, columns: { items: [[{ left: 1, right: 2 }]] } };
+  }
+  await assert.rejects(original.appendBatches(input(), { transaction: { appId: 'stream', version: 1 } }),
+    { deltaCode: 'COMMIT_CONFLICT' });
+  assert.equal(consumed, false);
+  assert.equal((await openTable(path)).version, current.version);
+});
+
+test('retries appends across compatible mapped column additions', async (t) => {
+  const original = await createTable(await tablePath(t), schema, { columnMapping: 'id' });
+  await original.addColumns(s.struct({ extra: s.string().nullable() }).fields);
+  const written = await original.append([{ id: 1 }]);
+  assert.equal(written.version, 2n);
+  assert.deepEqual(await written.read(), [{ id: 1, extra: null }]);
+});
+
 test('honors cancellation before creating or writing a table', async (t) => {
   const path = await tablePath(t);
   const controller = new AbortController();
