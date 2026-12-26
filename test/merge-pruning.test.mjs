@@ -65,6 +65,32 @@ test('grouped SQL joins index only matching source rows and retain target filter
   assert.deepEqual(mergeFilePredicate(grouped, schema, schema, source), predicate);
 });
 
+test('version checks and source filters keep the equality index without filtering out unmatched sources', () => {
+  const fields = { type: 'struct', fields: [...schema.fields, field('seq', 'long')] };
+  const source = Array.from({ length: 10000 }, (_, id) => ({ id, group: 'skip', seq: 1n }));
+  const sql = "source.seq > target.seq AND (target.id = source.id AND 'skip' <> source.group) AND source.seq IS NOT NULL";
+  const candidates = mergeCandidates(sql, fields, fields, source);
+  assert.equal(source.reduce((count, row) => count + candidates(row).length, 0), source.length);
+  assert.deepEqual(candidates({ id: 17, seq: 2n }), [[17, source[17]]]);
+  const predicate = bindPredicate(mergeFilePredicate(sql, fields, fields, source), fields);
+  assert.equal(predicate.forFile(file('outside', { id: 10000 }), new Set(), 'none'), false);
+  assert.notEqual(predicate.forFile(file('inside', { id: 17, group: 'skip' }), new Set(), 'none'), false);
+});
+
+test('target null checks prune partitions alongside null-safe keys', () => {
+  const source = [{ id: null, group: 'a' }];
+  for (const [check, match, miss] of [['IS NULL', null, 'a'], ['IS NOT NULL', 'a', null]]) {
+    const sql = `target.id <=> source.id AND target.group ${check}`;
+    const candidates = mergeCandidates(sql, schema, schema, source);
+    assert.deepEqual(candidates({ id: 1 }), []);
+    assert.deepEqual(candidates({ id: null }), [[0, source[0]]]);
+    const predicate = bindPredicate(mergeFilePredicate(sql, schema, schema, source), schema);
+    const partition = group => ({ ...file('part'), partitionValues: { group } });
+    assert.notEqual(predicate.forFile(partition(match), new Set(['group']), 'none'), false);
+    assert.equal(predicate.forFile(partition(miss), new Set(['group']), 'none'), false);
+  }
+});
+
 test('grouping never turns OR, NOT or computed comparisons into merge keys', () => {
   const source = [{ id: 1, group: 'a' }, { id: 2, group: 'b' }];
   for (const sql of [
@@ -73,11 +99,37 @@ test('grouping never turns OR, NOT or computed comparisons into merge keys', () 
     'NOT (target.id = source.id)',
     '(target.id + 1) = source.id',
     '(target.id = source.id) = false',
+    'source.id > target.id AND source.group IS NOT NULL',
+    'source.id = target.id AND source.group IS NULL OR target.group IS NULL',
+    'source.id = target.id AND (target.id + 1) > source.id',
   ]) {
     assert.equal(mergeFilePredicate(sql, schema, schema, source), undefined, sql);
     const candidates = mergeCandidates(sql, schema, schema, source);
     assert.equal(candidates(source[0]).length, source.length, sql);
   }
+});
+
+test('SQL merge evaluates the full ON condition before marking either side matched', async (t) => {
+  const path = await tempDirectory(t, 'delta-merge-version-');
+  const target = { type: 'struct', fields: [...schema.fields, field('seq', 'long')] };
+  const rows = [1, 2, 3, 4, 5].map(id => ({ id, group: 'old', seq: 2n }));
+  const table = await createTable(path, target, { rows, maxRowsPerFile: 1 });
+  const merged = await table.merge([
+    { id: 1, group: 'new', seq: 3n }, { id: 1, group: 'stale', seq: 1n },
+    { id: 2, group: 'skip', seq: 4n }, { id: 3, group: 'unknown', seq: null },
+    { id: 4, group: null, seq: 5n },
+  ], {
+    on: "target.id = source.id AND (source.seq > target.seq AND source.group <> 'skip') AND source.group IS NOT NULL",
+    whenMatched: [{ action: 'update' }],
+    whenNotMatched: [{ action: 'insert' }],
+    whenNotMatchedBySource: [{ action: 'delete' }],
+  });
+  const result = (await merged.read()).sort((a, b) => a.id - b.id || Number(a.seq - b.seq));
+  assert.deepEqual(result, [
+    { id: 1, group: 'stale', seq: 1n }, { id: 1, group: 'new', seq: 3n },
+    { id: 2, group: 'skip', seq: 4n }, { id: 3, group: 'unknown', seq: null },
+    { id: 4, group: null, seq: 5n },
+  ]);
 });
 
 test('skips unrelated SQL merge files and scans all files for by-source clauses', async (t) => {
@@ -113,6 +165,13 @@ test('skips unrelated SQL merge files and scans all files for by-source clauses'
   });
   assert.equal(scanned.size, 1);
   assert.deepEqual(scanned, literalFiles);
+  scanned.clear();
+  table = await table.merge([{ id: 1, value: 'z' }, { id: 2, value: 'z' }, { id: 3, value: 'z' }], {
+    on: 'target.id = source.id AND target.group IS NULL AND target.value < source.value',
+    whenMatched: [{ action: 'update', set: { value: 'source.value' } }],
+  });
+  assert.equal(scanned.size, 1);
+  assert.deepEqual(await table.read({ where: 'id = 3' }), [{ id: 3, group: null, value: 'z' }]);
   table = await table.merge([{ id: 1, group: 'a', value: 'new' }], {
     on: '(target.id = source.id AND target.group <=> source.group)',
     whenNotMatchedBySource: [{ action: 'delete' }],

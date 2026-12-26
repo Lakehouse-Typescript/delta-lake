@@ -3,7 +3,7 @@ import { compile } from './expression-parser.js';
 import { requireDefined } from './errors.js';
 import { utf8Value } from './byte-order.js';
 import type { Predicate } from './predicate.js';
-import { own, type DeltaSchema, type Row } from './schema.js';
+import { own, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 
 interface JoinKey {
   source: string;
@@ -17,27 +17,44 @@ function fieldName(token: Token | undefined): string | undefined {
   return token?.kind === 'word' || token?.kind === 'name' ? token.text : undefined;
 }
 
-function joinKey(parts: readonly Token[], offset: number, source: DeltaSchema, target: DeltaSchema): JoinKey | undefined {
-  const left = fieldName(parts[offset])?.toLowerCase();
-  const right = fieldName(parts[offset + 4])?.toLowerCase();
-  const leftName = fieldName(parts[offset + 2]);
-  const rightName = fieldName(parts[offset + 6]);
-  const operator = parts[offset + 3];
-  if (!leftName || !rightName || !operator || !joinSyntax(parts, offset, left, right, operator)) {return;}
-  const sourceName = left === 'source' ? leftName : rightName;
-  const targetName = left === 'target' ? leftName : rightName;
-  const sourceField = source.fields.find(({ name }) => name.toLowerCase() === sourceName.toLowerCase());
-  const targetField = target.fields.find(({ name }) => name.toLowerCase() === targetName.toLowerCase());
-  if (!sourceField || !targetField || typeof sourceField.type !== 'string' || sourceField.type !== targetField.type
-    || ['binary', 'variant', 'void'].includes(sourceField.type)) {return;}
-  return { source: sourceField.name, target: targetField.name, nullSafe: operator.text === '<=>' };
+interface Column {
+  side: 'source' | 'target';
+  field: DeltaField;
 }
 
-function joinSyntax(parts: readonly Token[], offset: number, left: string | undefined, right: string | undefined, operator: Token): boolean {
-  const aliases = left === 'source' && right === 'target' || left === 'target' && right === 'source';
-  const conjunction = offset === 0 || parts[offset - 1]?.kind === 'word' && parts[offset - 1]?.text.toLowerCase() === 'and';
-  return aliases && conjunction && parts[offset + 1]?.text === '.' && parts[offset + 5]?.text === '.'
-    && operator.kind === 'symbol' && ['=', '==', '<=>'].includes(operator.text);
+interface JoinTerm {
+  key?: JoinKey;
+  predicate?: Predicate;
+}
+
+function column(parts: readonly Token[], offset: number, source: DeltaSchema, target: DeltaSchema): Column | undefined {
+  const side = fieldName(parts[offset])?.toLowerCase();
+  const dot = parts[offset + 1];
+  const name = fieldName(parts[offset + 2])?.toLowerCase();
+  if ((side !== 'source' && side !== 'target') || dot?.kind !== 'symbol' || dot.text !== '.' || !name) {return;}
+  const schema = side === 'source' ? source : target;
+  const field = schema.fields.find((item) => item.name.toLowerCase() === name);
+  if (field) {return { side, field };}
+}
+
+function comparison(token: Token | undefined): string | undefined {
+  if (token?.kind === 'symbol' && ['=', '==', '<=>', '!=', '<>', '<', '<=', '>', '>='].includes(token.text)) {
+    return token.text;
+  }
+}
+
+// Only same-type equalities across the two sides can supply an index key.
+// Other direct comparisons still run as part of the full ON expression.
+function columnComparison(parts: readonly Token[], source: DeltaSchema, target: DeltaSchema): JoinTerm | undefined {
+  const left = column(parts, 0, source, target);
+  const right = column(parts, 4, source, target);
+  const operator = comparison(parts[3]);
+  if (!left || !right || !operator) {return;}
+  if (left.side === right.side || !['=', '==', '<=>'].includes(operator)) {return {};}
+  const type = left.field.type;
+  if (typeof type !== 'string' || type !== right.field.type || ['binary', 'variant', 'void'].includes(type)) {return;}
+  const [from, to] = left.side === 'source' ? [left, right] : [right, left];
+  return { key: { source: from.field.name, target: to.field.name, nullSafe: operator === '<=>' } };
 }
 
 function literalSql(token: Token | undefined): string | undefined {
@@ -47,21 +64,29 @@ function literalSql(token: Token | undefined): string | undefined {
   }
 }
 
-function targetConstant(parts: readonly Token[], target: DeltaSchema): { predicate?: Predicate } | undefined {
+function columnFilter(parts: readonly Token[], source: DeltaSchema, target: DeltaSchema): JoinTerm | undefined {
+  if (parts.length !== 5 && parts.length !== 6) {return;}
+  const forward = column(parts, 0, source, target);
+  const ref = forward ?? column(parts, 2, source, target);
+  if (!ref) {return;}
+  const { field } = ref;
+  if (forward && parts[3]?.kind === 'word' && parts[3].text.toLowerCase() === 'is') {
+    const suffix = parts.slice(4);
+    if (!suffix.every(token => token.kind === 'word')) {return;}
+    const check = suffix.map(token => token.text.toLowerCase()).join(' ');
+    if (check !== 'null' && check !== 'not null') {return;}
+    if (ref.side === 'source') {return {};}
+    return { predicate: { op: check === 'null' ? 'is-null' : 'not-null', column: field.name } };
+  }
   if (parts.length !== 5) {return;}
-  const forward = parts[0]?.kind === 'word' && parts[0].text.toLowerCase() === 'target' && parts[1]?.text === '.';
-  const reverse = parts[2]?.kind === 'word' && parts[2].text.toLowerCase() === 'target' && parts[3]?.text === '.';
-  if (!forward && !reverse) {return;}
-  const name = fieldName(parts[forward ? 2 : 4]);
-  const operator = parts[forward ? 3 : 1];
+  const operator = comparison(parts[forward ? 3 : 1]);
   const literal = literalSql(parts[forward ? 4 : 0]);
-  if (!name || operator?.kind !== 'symbol' || !['=', '==', '<=>', '!=', '<>', '<', '<=', '>', '>='].includes(operator.text)
-    || literal === undefined) {return;}
-  const field = target.fields.find((item) => item.name.toLowerCase() === name.toLowerCase());
-  if (!field) {return;}
+  if (!operator || literal === undefined) {return;}
+  // Source filters must never exclude rows from WHEN NOT MATCHED inserts.
+  if (ref.side === 'source') {return {};}
   const reference = `\`${field.name.replaceAll('`', '``')}\``;
   try {
-    const sql = forward ? `${reference} ${operator.text} ${literal}` : `${literal} ${operator.text} ${reference}`;
+    const sql = forward ? `${reference} ${operator} ${literal}` : `${literal} ${operator} ${reference}`;
     const { pruningPredicate } = compile(sql, target, 'merge condition');
     return pruningPredicate ? { predicate: pruningPredicate } : {};
   } catch {return;}
@@ -102,11 +127,10 @@ function joinPlan(sql: string, source: DeltaSchema, target: DeltaSchema): { keys
   const keys: JoinKey[] = [];
   const predicates: Predicate[] = [];
   for (const term of terms) {
-    const key = term.length === 7 ? joinKey(term, 0, source, target) : undefined;
-    if (key) {keys.push(key); continue;}
-    const constant = targetConstant(term, target);
-    if (!constant) {return;}
-    if (constant.predicate) {predicates.push(constant.predicate);}
+    const part = term.length === 7 ? columnComparison(term, source, target) : columnFilter(term, source, target);
+    if (!part) {return;}
+    if (part.key) {keys.push(part.key);}
+    if (part.predicate) {predicates.push(part.predicate);}
   }
   return keys.length ? { keys, predicates } : undefined;
 }
