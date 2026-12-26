@@ -11,7 +11,7 @@ import { bindPartitionKey } from './partition.js';
 import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, columnMappingMaxId, type AddFile } from './protocol.js';
 import { DEFAULT } from './expressions.js';
-import { checkRow, normalizeField, normalizeRow, requireRow, rowNormalizer, validateSchema, type Row } from './schema.js';
+import { checkRow, normalizeField, rowNormalizer, validateSchema, type Row } from './schema.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarBatch, type CompactionBatch, type RewriteEvent } from './writer.js';
@@ -129,13 +129,23 @@ protected async _overwrite(rows: readonly Row[], options: OverwriteOptions<RowTy
         ...extra, remove: [...this._state.active.values()],
       });
     }
-    const cdf = this._changeData();
-    const materialized = cdf && expressions ? Array.from(rows, expressions.insert) : rows;
-    const changes = cdf ? [
-      ...(await this.read(options.signal ? { signal: options.signal } : {})).map((row) => changed(requireRow(row), 'delete')),
-      ...materialized.map((row) => changed(expressions ? row : normalizeRow(row, this._state.schema), 'insert')),
-    ] : undefined;
+    let materialized = rows;
+    let changes: Row[] | undefined;
+    if (this._changeData()) {
+      materialized = Array.from(rows, expressions?.insert ?? rowNormalizer(this._state.schema));
+      changes = await this._overwriteDeletes(options.signal);
+      for (const row of materialized) {changes.push(changed(row, 'insert'));}
+    }
     return this._rewrite('WRITE', materialized, { mode: 'Overwrite' }, options, changes, expressions);
+  }
+
+  private async _overwriteDeletes(signal?: AbortSignal): Promise<Row[]> {
+    const changes: Row[] = [];
+    // Public reads unwrap Variant scalars and lose the original Parquet encoding.
+    for await (const batch of this._scanBatches(signal ? { signal } : {}, true)) {
+      for (const row of batch) {changes.push(changed(row, 'delete'));}
+    }
+    return changes;
   }
 
 /** @internal */

@@ -7,7 +7,8 @@ import type { SnapshotState } from './log.js';
 import { ensureDataExists, metadataCleanupCandidates, removeMetadataCleanupCandidates, removeVacuumCandidates, vacuumCandidates, type VacuumOptions } from './maintenance.js';
 import { dataFileRowCount, readDataRows } from './parquet.js';
 import { actionKey, changeDataEnabled, checkWriter, columnMapping, columnMappingMaxId, inCommitTimestampsEnabled, schemaJson, readSchema, versionNumber, type Action, type AddFile, type ChangeFile, type Metadata, type Protocol } from './protocol.js';
-import { own } from './schema.js';
+import { schemaBackedReadRow } from './read-row.js';
+import { containsType, own } from './schema.js';
 import type { DeltaSchema, Row } from './schema.js';
 import { assertSnapshotSchema } from './schema-compatibility.js';
 import { catalogMaintenance } from './catalog-storage.js';
@@ -16,7 +17,7 @@ import { statsForDeletionVector } from './statistics.js';
 import { changeField } from './writer.js';
 import { throwIfAborted } from './progress.js';
 import { isChangeType, clockProperties, checkWriteDurability, materializedRowIdProperty, materializedRowCommitVersionProperty, rowTrackingProperties, rowTrackingFields, clusteringBackfillConcurrency, clusterStatisticsForFile, mergeIdentityHighWaterMarks } from './table-support.js';
-import type { ChangeRow } from './table.js';
+import type { ChangeRow, ChangeType } from './table.js';
 import { DeltaTableSchema } from './table-schema.js';
 
 interface RestoreSnapshotPlan {
@@ -125,15 +126,17 @@ async function restoredFileActions(
   return actions;
 }
 
+type ProjectChange = (row: Row, kind: ChangeType) => ChangeRow;
+
 async function* cdcChanges(
   storage: DeltaStorage, files: readonly ChangeFile[], schema: DeltaSchema, metadata: Metadata,
-  mode: ReturnType<typeof columnMapping>, version: bigint, timestamp: Date,
+  mode: ReturnType<typeof columnMapping>, project: ProjectChange,
 ): AsyncGenerator<ChangeRow, void, unknown> {
   for (const file of files) {
     for await (const row of readDataRows(storage, file, [changeField, ...schema.fields], metadata.partitionColumns, mode, changeField)) {
       const kind = own(row, '_change_type');
       if (!isChangeType(kind)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta change type');}
-      yield { ...row, _change_type: kind, _commit_version: version, _commit_timestamp: timestamp };
+      yield project(row, kind);
     }
   }
 }
@@ -223,12 +226,17 @@ async *changes(start: number | bigint, end: number | bigint = this.version): Asy
     const index = await listLog(this._storage);
     for await (const { version, actions, table: state, originals } of replayChangeCommits(this._storage, index, first, last)) {
       if (!changeDataEnabled(state.protocol, state.metadata)) {throw new DeltaError('INVALID_OPERATION', `Change data feed was disabled at version ${version}`);}
-      const timestamp = new Date(await commitTimestamp(this._storage, version, actions, index.modificationTimes.get(version), state));
+      const timestamp = await commitTimestamp(this._storage, version, actions, index.modificationTimes.get(version), state);
       const { schema, protocol, metadata } = state;
       const mode = columnMapping(protocol, metadata);
+      const hasVariant = containsType(schema, 'variant');
+      const project: ProjectChange = (row, kind) => ({
+        ...(hasVariant ? schemaBackedReadRow<Row>(row) : row),
+        _change_type: kind, _commit_version: version, _commit_timestamp: new Date(timestamp),
+      });
       const cdc = actions.flatMap((action) => action.cdc ? [action.cdc] : []);
       if (cdc.length) {
-        yield* cdcChanges(this._storage, cdc, schema, metadata, mode, version, timestamp);
+        yield* cdcChanges(this._storage, cdc, schema, metadata, mode, project);
         continue;
       }
 
@@ -245,7 +253,7 @@ async *changes(start: number | bigint, end: number | bigint = this.version): Asy
           const deleted = added ? (index: number) => newMask?.has(index) ?? false : undefined;
           for await (const row of readDataRows(this._storage, file, schema.fields, metadata.partitionColumns, mode,
             undefined, { physicalFilter: deleted })) {
-            yield { ...row, _change_type: 'delete', _commit_version: version, _commit_timestamp: timestamp };
+            yield project(row, 'delete');
           }
           if (!added) {continue;}
           replaced.add(added.path);
@@ -253,14 +261,14 @@ async *changes(start: number | bigint, end: number | bigint = this.version): Asy
           const oldMask = await deletionMask(this._storage, file.deletionVector);
           for await (const row of readDataRows(this._storage, added, schema.fields, metadata.partitionColumns, mode,
             undefined, { physicalFilter: (index) => oldMask.has(index) })) {
-            yield { ...row, _change_type: 'insert', _commit_version: version, _commit_timestamp: timestamp };
+            yield project(row, 'insert');
           }
         }
       }
       for (const file of adds) {
         if (replaced.has(file.path)) {continue;}
         for await (const row of readDataRows(this._storage, file, schema.fields, metadata.partitionColumns, mode)) {
-          yield { ...row, _change_type: 'insert', _commit_version: version, _commit_timestamp: timestamp };
+          yield project(row, 'insert');
         }
       }
     }
