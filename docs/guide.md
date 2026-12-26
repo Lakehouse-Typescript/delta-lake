@@ -600,8 +600,8 @@ await identityTable.append([{ event: 'opened' }, { event: 'closed' }]);
 - For partial row changes, `delete()`, `update()`, and `merge()` can record
   deleted row positions in a deletion vector while keeping the Parquet file.
   When reading these tables from Python with `deltalake`, select the DataFusion
-  engine with `table.to_pandas(engine="datafusion")`. The PyArrow engine has
-  limitations for tables with deletion vectors. See the
+  engine with `table.to_pandas(engine="datafusion")`. Use this engine for
+  deletion vector support in place of the default PyArrow reader. See the
   [Delta-rs querying guide](https://delta-io.github.io/delta-rs/latest/usage/querying-delta-tables/).
 - Set clustering columns with `clusterBy` in `createTable()` or with
   `setClusteringColumns()`. New files include the required statistics, and
