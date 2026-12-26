@@ -1,4 +1,6 @@
-# Delta Lake features
+# Delta TypeScript features
+
+[Quick start](README.md#quick-start) · [delta-typescript](README.md)
 
 ## Read and write tables
 

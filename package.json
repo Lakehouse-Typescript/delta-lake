@@ -3,7 +3,7 @@
   "version": "0.7.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Read and write Delta Lake tables in TypeScript and JavaScript, locally or in the cloud.",
+  "description": "Read and write Delta Lake tables in TypeScript and JavaScript on Node.js, Bun, and Deno.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/delta-lake.git"

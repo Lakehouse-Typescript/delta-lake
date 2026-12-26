@@ -1,18 +1,15 @@
-# delta-typescript
+# Delta TypeScript — Delta Lake tables in JavaScript
+
+Read and write Delta Lake tables in TypeScript and JavaScript on Node.js, Bun, and Deno. Store rows in Parquet files and follow each table change through the `_delta_log` transaction log.
 
 [![npm version](https://img.shields.io/npm/v/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 [![weekly downloads](https://img.shields.io/npm/dw/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 [![license](https://img.shields.io/npm/l/delta-typescript)](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/LICENSE)
 [![TypeScript types](https://img.shields.io/npm/types/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 
-Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
-
-Read and write Delta Lake tables with TypeScript or JavaScript. A Delta table
-stores rows in Parquet files and tracks changes in its `_delta_log` folder.
-This package runs on Node.js, Bun, and Deno.
+Node.js 22.15.0+ · [`delta-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
-
 
 ## Quick start
 
