@@ -366,14 +366,19 @@ console.log(await result.operationMetrics());
 
 `whenNotMatched` expressions use the source alias. `whenNotMatchedBySource`
 expressions use the target alias. Set `evolveSchema: true` with `sourceSchema`
-to add incoming columns. Equality joins on same-type top-level columns use a
-source index. Adding direct column comparisons, simple literal filters or
-null checks with `AND` keeps the index, even with parentheses. For example,
-`(source.id = target.id) AND (source.seq > target.seq)` checks the sequence
-only for matching IDs. A source row that fails the sequence check can still
-trigger `whenNotMatched`. To ignore stale updates, put the sequence check in
-the `whenMatched` condition instead. Delta can skip unrelated files unless
-the merge has a `whenNotMatchedBySource` clause.
+to add incoming columns.
+
+Delta indexes a same-type equality between top-level source and target
+columns when every match requires that equality. For example,
+`source.id = target.id AND (target.seq IS NULL OR source.seq > target.seq)`
+checks the full condition only for matching IDs. This also works with
+`IN`, `BETWEEN`, casts and arithmetic. A cast on an unrelated pair may
+never run. An equality inside an `OR` branch alone cannot restrict the join.
+
+A source row that fails the sequence check can still trigger `whenNotMatched`.
+To ignore stale updates, put the sequence check in the `whenMatched` condition
+instead. Delta can skip unrelated files unless the merge has a
+`whenNotMatchedBySource` clause.
 
 Concurrent append writers refresh to the latest table snapshot and retry commit
 conflicts up to eight times by default. A short capped backoff spreads retries

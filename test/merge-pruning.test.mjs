@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createTable, FileStorage, openTable } from '../dist/index.js';
-import { mergeCandidates, mergeFilePredicate } from '../dist/merge-join.js';
+import { compile } from '../dist/expression-parser.js';
+import { planMergeJoin } from '../dist/merge-join.js';
 import { bindPredicate } from '../dist/predicate.js';
 import { collectMergeSourceRows, mergeSourceFiles } from '../dist/table-merge.js';
 import { parquetMetadata } from './parquet-utils.mjs';
@@ -36,18 +37,18 @@ test('keeps UTF-8 equivalent strings and unknown bounds when pruning', () => {
   assert.equal(predicate.evaluate(() => '\ufffd'), true);
 });
 
-test('builds conservative SQL merge predicates only for simple joins', () => {
+test('builds conservative SQL merge predicates from required keys', () => {
   const source = [{ id: 1, group: null }, { id: 2, group: 'a' }, { id: null, group: 'z' }];
   const sql = 'target.id = source.id AND source.group <=> target.group';
-  const predicate = bindPredicate(mergeFilePredicate(sql, schema, schema, source), schema);
+  const predicate = bindPredicate(planMergeJoin(sql, schema, schema, source).filePredicate, schema);
   assert.notEqual(predicate.forFile({ ...file('match', { id: 1 }), partitionValues: { group: null } },
     new Set(['group']), 'none'), false);
   assert.equal(predicate.forFile(file('other', { id: 9 }), new Set(), 'none'), false);
-  const literal = bindPredicate(mergeFilePredicate("target.id = source.id AND 'a' = target.group", schema, schema,
-    [{ id: 1 }, { id: 2 }]), schema);
+  const literal = bindPredicate(planMergeJoin("target.id = source.id AND 'a' = target.group", schema, schema,
+    [{ id: 1 }, { id: 2 }]).filePredicate, schema);
   assert.equal(literal.forFile({ ...file('other', { id: 2 }), partitionValues: { group: 'b' } }, new Set(['group']), 'none'), false);
-  assert.equal(mergeFilePredicate('target.id = source.id OR target.group = source.group', schema, schema, source), undefined);
-  assert.equal(mergeFilePredicate(sql, schema, schema, [{ id: Symbol(), group: 'a' }]), undefined);
+  assert.equal(planMergeJoin('target.id = source.id OR target.group = source.group', schema, schema, source).filePredicate, undefined);
+  assert.equal(planMergeJoin(sql, schema, schema, [{ id: Symbol(), group: 'a' }]).filePredicate, undefined);
 });
 
 test('grouped SQL joins index only matching source rows and retain target filters', () => {
@@ -56,23 +57,23 @@ test('grouped SQL joins index only matching source rows and retain target filter
   ];
   const flat = "target.id = source.id AND source.group <=> target.group AND target.group != '('";
   const grouped = "((target.id = source.id) AND ((source.group <=> target.group) AND (target.group != '(')))";
-  const candidates = mergeCandidates(grouped, schema, schema, source);
+  const { candidates, filePredicate } = planMergeJoin(grouped, schema, schema, source);
   assert.deepEqual(candidates({ id: 1, group: null }).map(([index]) => index), [0, 3]);
   assert.deepEqual(candidates({ id: 1, group: ')' }).map(([index]) => index), [1]);
   assert.deepEqual(candidates({ id: null, group: null }), []);
-  const predicate = mergeFilePredicate(flat, schema, schema, source);
+  const predicate = planMergeJoin(flat, schema, schema, source).filePredicate;
   assert.ok(predicate);
-  assert.deepEqual(mergeFilePredicate(grouped, schema, schema, source), predicate);
+  assert.deepEqual(filePredicate, predicate);
 });
 
 test('version checks and source filters keep the equality index without filtering out unmatched sources', () => {
   const fields = { type: 'struct', fields: [...schema.fields, field('seq', 'long')] };
   const source = Array.from({ length: 10000 }, (_, id) => ({ id, group: 'skip', seq: 1n }));
   const sql = "source.seq > target.seq AND (target.id = source.id AND 'skip' <> source.group) AND source.seq IS NOT NULL";
-  const candidates = mergeCandidates(sql, fields, fields, source);
+  const { candidates, filePredicate } = planMergeJoin(sql, fields, fields, source);
   assert.equal(source.reduce((count, row) => count + candidates(row).length, 0), source.length);
   assert.deepEqual(candidates({ id: 17, seq: 2n }), [[17, source[17]]]);
-  const predicate = bindPredicate(mergeFilePredicate(sql, fields, fields, source), fields);
+  const predicate = bindPredicate(filePredicate, fields);
   assert.equal(predicate.forFile(file('outside', { id: 10000 }), new Set(), 'none'), false);
   assert.notEqual(predicate.forFile(file('inside', { id: 17, group: 'skip' }), new Set(), 'none'), false);
 });
@@ -81,10 +82,10 @@ test('target null checks prune partitions alongside null-safe keys', () => {
   const source = [{ id: null, group: 'a' }];
   for (const [check, match, miss] of [['IS NULL', null, 'a'], ['IS NOT NULL', 'a', null]]) {
     const sql = `target.id <=> source.id AND target.group ${check}`;
-    const candidates = mergeCandidates(sql, schema, schema, source);
+    const { candidates, filePredicate } = planMergeJoin(sql, schema, schema, source);
     assert.deepEqual(candidates({ id: 1 }), []);
     assert.deepEqual(candidates({ id: null }), [[0, source[0]]]);
-    const predicate = bindPredicate(mergeFilePredicate(sql, schema, schema, source), schema);
+    const predicate = bindPredicate(filePredicate, schema);
     const partition = group => ({ ...file('part'), partitionValues: { group } });
     assert.notEqual(predicate.forFile(partition(match), new Set(['group']), 'none'), false);
     assert.equal(predicate.forFile(partition(miss), new Set(['group']), 'none'), false);
@@ -95,18 +96,145 @@ test('grouping never turns OR, NOT or computed comparisons into merge keys', () 
   const source = [{ id: 1, group: 'a' }, { id: 2, group: 'b' }];
   for (const sql of [
     '(target.id = source.id OR target.group = source.group)',
-    '(target.id = source.id) AND (target.group = source.group OR target.group IS NULL)',
     'NOT (target.id = source.id)',
     '(target.id + 1) = source.id',
     '(target.id = source.id) = false',
+    '(target.id = source.id) IS NULL',
+    'coalesce(target.id = source.id, true)',
+    'CAST(target.id AS INT) = source.id',
     'source.id > target.id AND source.group IS NOT NULL',
     'source.id = target.id AND source.group IS NULL OR target.group IS NULL',
-    'source.id = target.id AND (target.id + 1) > source.id',
   ]) {
-    assert.equal(mergeFilePredicate(sql, schema, schema, source), undefined, sql);
-    const candidates = mergeCandidates(sql, schema, schema, source);
+    const { candidates, filePredicate } = planMergeJoin(sql, schema, schema, source);
+    assert.equal(filePredicate, undefined, sql);
     assert.equal(candidates(source[0]).length, source.length, sql);
   }
+});
+
+test('mixed numeric equality uses SQL coercion and never becomes an index key', () => {
+  const incoming = { type: 'struct', fields: [field('id', 'long'), field('group', 'string')] };
+  const source = [{ id: 1n, group: 'a' }, { id: 2n, group: 'b' }];
+  const sql = 'source.id = target.id';
+  const full = planMergeJoin(sql, incoming, schema, source);
+  assert.equal(full.filePredicate, undefined);
+  assert.equal(full.candidates({ id: 1 }).length, 2);
+  const plan = planMergeJoin(sql + ' AND source.group = target.group', incoming, schema, source);
+  const target = { id: 1, group: 'a' };
+  assert.deepEqual(plan.candidates(target), [[0, source[0]]]);
+  assert.ok(plan.matches({ target, source: source[0] }));
+});
+
+test('a required equality stays indexed alongside compound SQL conditions', () => {
+  const source = Array.from({ length: 10000 }, (_, id) => ({ id, group: 'a' }));
+  for (const residual of [
+    '(target.group = source.group OR target.group IS NULL)',
+    "target.group IN ('a', 'b')",
+    'target.id BETWEEN 0 AND 9999',
+    'NOT (source.group = target.group)',
+    '(target.id + 1) > source.id',
+    'CAST(source.id AS LONG) > 0',
+    "coalesce(target.group, 'and') = source.group",
+    'source.group = source.group',
+  ]) {
+    const sql = `target.id = source.id AND ${residual}`;
+    const { candidates, filePredicate } = planMergeJoin(sql, schema, schema, source);
+    assert.equal(source.reduce((n, row) => n + candidates(row).length, 0), source.length, sql);
+    assert.deepEqual(candidates({ id: 4, group: 'b' }), [[4, source[4]]], sql);
+    const predicate = bindPredicate(filePredicate, schema);
+    assert.equal(predicate.forFile(file('outside', { id: 10000 }), new Set(), 'none'), false, sql);
+  }
+});
+
+test('indexed matches agree with a full scan for nulls, duplicate keys and nested logic', () => {
+  const fields = { type: 'struct', fields: [...schema.fields, field('score', 'double')] };
+  const rows = [null, 0, 1].flatMap(id => [null, 'null', 'a', 'a,b', '🐳'].flatMap(group =>
+    [null, -0, 0, NaN, Infinity, -Infinity].map(score => ({ id, group, score }))));
+  for (const sql of [
+    '(target.id) = (source.id) AND (source.group = target.group OR target.group IS NULL)',
+    "target.id <=> source.id AND NOT (target.group IN ('a', 'null'))",
+    'source.group <=> target.group AND target.score <=> source.score AND source.id BETWEEN 0 AND 1',
+    'target.score = source.score AND (target.id IS NULL OR source.id > target.id)',
+    'target.group = source.group AND ((source.id = target.id) = false OR source.score IS NULL)',
+    'target.id = source.id AND target.group IS NULL OR target.score = source.score',
+  ]) {
+    const plan = planMergeJoin(sql, fields, fields, rows);
+    const full = compile(sql, plan.scope, 'full scan').expression;
+    const filter = plan.filePredicate && bindPredicate(plan.filePredicate, fields);
+    for (const target of rows) {
+      const expected = rows.flatMap((source, i) => full.read({ source, target }) === true ? [i] : []);
+      const pruned = filter && filter.evaluate(field => target[field.name]) !== true;
+      const actual = pruned ? [] : plan.candidates(target).flatMap(([i, source]) => plan.matches({ source, target }) ? [i] : []);
+      assert.deepEqual(actual, expected, sql);
+    }
+  }
+});
+
+test('MERGE prunes target partitions without losing unmatched sources or by-source deletes', async (t) => {
+  const storage = new FileStorage(await tempDirectory(t, 'delta-merge-filters-'), { syncWrites: false });
+  const target = { type: 'struct', fields: [...schema.fields, field('seq', 'integer')] };
+  const rows = [
+    { id: 1, group: 'a', seq: null }, { id: 2, group: 'b', seq: 2 }, { id: 3, group: 'c', seq: 3 },
+  ];
+  const table = await createTable(storage, target, { partitionBy: ['group'], rows, columnMapping: 'name' });
+  const scanned = new Set();
+  const read = storage.read.bind(storage);
+  storage.read = async (key, ...args) => {
+    if (key.endsWith('.parquet')) {scanned.add(key);}
+    return read(key, ...args);
+  };
+  const on = "target.id = source.id AND target.group IN ('a', 'b') AND (target.seq IS NULL OR source.seq > target.seq)";
+  const incoming = [{ id: 1, group: 'a', seq: 1 }, { id: 2, group: 'b', seq: 1 }, { id: 3, group: 'c', seq: 4 }];
+  const merged = await table.merge(incoming, {
+    on, whenMatched: [{ action: 'update' }], whenNotMatched: [{ action: 'insert' }],
+  });
+  assert.equal(scanned.size, 2);
+  const order = (a, b) => a.id - b.id || a.seq - b.seq;
+  assert.deepEqual((await merged.read()).sort(order), [...incoming, rows[1], rows[2]].sort(order));
+  const removed = await merged.merge([incoming[0]], {
+    on: "target.id = source.id AND target.group IN ('a', 'b')",
+    whenNotMatchedBySource: [{ action: 'delete' }],
+  });
+  assert.deepEqual(await removed.read(), [incoming[0]]);
+});
+
+test('MERGE evaluates conversions on candidate pairs and propagates their errors', async (t) => {
+  const table = await createTable(await tempDirectory(t, 'delta-merge-casts-'), schema, {
+    rows: [{ id: 1, group: 'old' }],
+  });
+  const options = {
+    on: 'CAST(source.group AS INT) > 0 AND target.id = source.id',
+    whenMatched: [{ action: 'update' }],
+  };
+  const merged = await table.merge([{ id: 2, group: 'invalid' }, { id: 1, group: '7' }], options);
+  assert.deepEqual(await merged.read(), [{ id: 1, group: '7' }]);
+  await assert.rejects(merged.merge([{ id: 1, group: 'invalid' }], options), { deltaCode: 'INVALID_ARGUMENT' });
+  assert.equal((await merged.latest()).version, merged.version);
+});
+
+test('a Variant IN (NULL) filter stays in SQL evaluation alongside an indexed key', () => {
+  const fields = { type: 'struct', fields: [...schema.fields, field('payload', 'variant')] };
+  const source = [{ id: 1 }, { id: 2 }];
+  const sql = 'source.id = target.id AND (target.payload IN (NULL) OR target.id = 2)';
+  const plan = planMergeJoin(sql, fields, fields, source);
+  const filter = bindPredicate(plan.filePredicate, fields);
+  for (const row of source) {
+    const target = { ...row, payload: null };
+    assert.equal(filter.evaluate(field => target[field.name]), true);
+    assert.equal(plan.matches({ source: row, target }), row.id === 2);
+  }
+});
+
+test('SQL IN and MERGE use the same UTF-8 string equality as reads', async (t) => {
+  const rows = [{ id: 1, group: '\ufffd' }];
+  const table = await createTable(await tempDirectory(t, 'delta-merge-utf8-'), schema, { rows });
+  const filter = "group IN ('\\uD800')";
+  assert.deepEqual(await table.read({ where: filter }), rows);
+  const source = [{ id: 1, group: 'matched' }];
+  const merged = await table.merge(source, {
+    on: `target.id = source.id AND target.${filter}`,
+    whenMatched: [{ action: 'update' }], whenNotMatched: [{ action: 'insert' }],
+  });
+  assert.deepEqual(await merged.read(), source);
 });
 
 test('SQL merge evaluates the full ON condition before marking either side matched', async (t) => {

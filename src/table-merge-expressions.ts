@@ -3,7 +3,7 @@ import { compile, coerceValue, validateAssignment } from './expression-parser.js
 import { requireBoolean } from './expression-operators.js';
 import { tokens } from './expression-tokens.js';
 import { DEFAULT, type WriteExpressions } from './expressions.js';
-import { mergeCandidates, mergeFilePredicate } from './merge-join.js';
+import { planMergeJoin, scopeSchema } from './merge-join.js';
 import { checkRow, normalizeField, own, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type DeltaType, type Row } from './schema.js';
 import type { planSourceSchema } from './schema-evolution.js';
 import type { ExpressionMergeOptions, MergeAssignments, MergeMatchedClause } from './table.js';
@@ -15,13 +15,6 @@ type BoundClause = { condition: (scope: Scope) => boolean; action: 'update' | 'd
 
 function isArray(value: unknown): boolean {
   return Array.isArray(value);
-}
-
-function scopeSchema(source?: DeltaSchema, target?: DeltaSchema): DeltaSchema {
-  const fields: DeltaField[] = [];
-  if (source) {fields.push({ name: 'source', type: source, nullable: false, metadata: {} });}
-  if (target) {fields.push({ name: 'target', type: target, nullable: false, metadata: {} });}
-  return { type: 'struct', fields };
 }
 
 function condition(sql: string | undefined, schema: DeltaSchema, timeZone: string): (scope: Scope) => boolean {
@@ -136,11 +129,11 @@ export function expressionMerge(
     }));
   };
   const timeZone = options.timeZone ?? 'UTC';
-  const both = scopeSchema(sourceSchema, target);
+  const { scope: both, matches, candidates, filePredicate } = planMergeJoin(options.on, sourceSchema, target, source, {
+    timeZone, prune: target === schema && !options.whenNotMatchedBySource?.length,
+  });
   const sourceOnly = scopeSchema(sourceSchema);
   const targetOnly = scopeSchema(undefined, target);
-  const matches = condition(options.on, both, timeZone);
-  const candidates = mergeCandidates(options.on, sourceSchema, target, source);
   const copyMatched = (scope: Scope): Row => evolution
     ? evolution.merge(requireDefined(scope.target), requireDefined(scope.source)) : copySource(scope);
   const matched = bindClauses(options.whenMatched ?? [], both, target, timeZone, 'matched', copyMatched);
@@ -157,8 +150,7 @@ export function expressionMerge(
   };
 
   return {
-    filePredicate: target === schema && !options.whenNotMatchedBySource?.length
-      ? mergeFilePredicate(options.on, sourceSchema, target, source) : undefined,
+    filePredicate,
     transform(row: Row): Row | null | undefined {
       let found = false;
       let selected: { clause: BoundClause; scope: Scope } | undefined;

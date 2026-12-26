@@ -12,17 +12,21 @@ import type { Expression } from './expression-operators.js';
 export { bindCompare, coerceValue, sqlType, sqlValue };
 export type { Expression, SqlValue } from './expression-operators.js';
 
+type Scope = 'row' | 'merge';
+
 class Parser {
   readonly #tokens: readonly Token[];
   readonly #schema: DeltaSchema;
+  readonly #scope: Scope;
   readonly #timeZone: string | null;
   readonly references = new Set<string>();
   #position = 0;
 
-  constructor(sql: string, schema: DeltaSchema, timeZone: string | null) {
+  constructor(sql: string, schema: DeltaSchema, timeZone: string | null, scope: Scope) {
     if (typeof sql !== 'string' || !sql.trim()) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a SQL expression');}
     this.#tokens = tokens(sql);
     this.#schema = schema;
+    this.#scope = scope;
     this.#timeZone = timeZone;
   }
 
@@ -237,6 +241,15 @@ class Parser {
     } };
   }
 
+  // In a join only target columns can produce file and row pruning predicates.
+  #column(names: readonly string[]): Pick<Expression, 'column' | 'sourceColumn'> {
+    if (this.#scope === 'row') {return names.length === 1 ? { column: requireDefined(names[0]) } : {};}
+    if (names.length !== 2) {return {};}
+    if (names[0] === 'target') {return { column: requireDefined(names[1]) };}
+    if (names[0] === 'source') {return { sourceColumn: requireDefined(names[1]) };}
+    return {};
+  }
+
   #field(path: readonly string[]): Expression {
     let type: DeltaType = this.#schema;
     const names: string[] = [];
@@ -259,7 +272,7 @@ class Parser {
     };
     return {
       type: type === 'void' ? 'null' : type,
-      ...(names.length === 1 ? { column: requireDefined(names[0]) } : {}),
+      ...this.#column(names),
       isNull: (row) => {
         const value = rawValue(row);
         return value === null || value === undefined;
@@ -269,11 +282,13 @@ class Parser {
   }
 }
 
-export function compile(sql: unknown, schema: DeltaSchema, context: string, timeZone: string | null = 'UTC') {
+export function compile(
+  sql: unknown, schema: DeltaSchema, context: string, timeZone: string | null = 'UTC', scope: Scope = 'row',
+) {
   try {
     if (typeof sql !== 'string') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a persisted SQL expression string');}
     if (timeZone !== null) {validateTimeZone(timeZone);}
-    const parser = new Parser(sql, schema, timeZone);
+    const parser = new Parser(sql, schema, timeZone, scope);
     const expression = parser.parse();
     return {
       expression,

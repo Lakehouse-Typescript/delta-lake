@@ -34,8 +34,11 @@ function workload(name) {
   const miss = name === 'in-range-miss';
   const ids = Array.from({ length: size }, (_, i) => 2 * Math.floor((i + 0.5) * rows / size) + Number(miss));
   ids.push(rows * 2);
-  const options = name === 'sql-dv' ? {
-    on: 'target.id = source.id', whenMatched: [{ action: 'update' }], whenNotMatched: [{ action: 'insert' }],
+  const on = name === 'sql-filtered'
+    ? "target.id = source.id AND target.state IN ('old', 'active') AND (target.amount IS NULL OR source.amount >= target.amount)"
+    : 'target.id = source.id';
+  const options = name.startsWith('sql-') ? {
+    on, whenMatched: [{ action: 'update' }], whenNotMatched: [{ action: 'insert' }],
   } : { keys: ['id'], whenMatched: keep ? 'keep' : 'update' };
   return {
     options, input: ids.map(id => row(id, 'new')), changed: new Set(keep ? [rows * 2] : ids),
@@ -97,7 +100,7 @@ try {
     await api.createTable(new api.FileStorage(fixture, { syncWrites: false }), schema, {
       rows: Array.from({ length: rows }, (_, i) => row(i * 2, 'old')), deletionVectors, maxRowsPerFile: rows,
     });
-    const cases = deletionVectors ? ['key-dv', 'sql-dv', 'dense-dv'] : ['insert-only', 'in-range-miss', 'upsert', 'dense'];
+    const cases = deletionVectors ? ['key-dv', 'sql-dv', 'dense-dv'] : ['insert-only', 'in-range-miss', 'upsert', 'sql-filtered', 'dense'];
     for (const name of cases) {
       const spec = workload(name);
       const samples = Object.fromEntries(engines.map(engine => [engine.name, []]));

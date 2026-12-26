@@ -136,7 +136,9 @@ another checkout's built `dist/index.js` to alternate between both builds
 on copies of the same tables. The defaults are `ROWS=120000` and `RUNS=5`.
 
 The fixture has six columns and even IDs. Each sparse merge uses 100 keys
-within the file bounds and one new ID. Dense merges update half the rows.
+within the file bounds and one new ID. The `sql-filtered` case combines an
+ID equality with a target `IN` filter and a grouped `OR` condition. Dense
+merges update half the rows.
 The benchmark times only the merge, skips one warmup per build, and reports
 wall time, CPU time, Parquet reads, bytes read and file writes reported by
 the writer, including discarded writes. Each run reopens the table to check

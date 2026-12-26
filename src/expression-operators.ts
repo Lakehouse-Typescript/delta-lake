@@ -1,7 +1,7 @@
 import { DeltaError, requireDefined } from './errors.js';
 import { dateToEpochDays, decimalType, decimalUnscaled, isNumberOrBigint, normalizeValue, VARIANT_NULL } from './schema.js';
 import type { DeltaType, Row } from './schema.js';
-import { compareUtf8 } from './byte-order.js';
+import { compareUtf8, utf8Value } from './byte-order.js';
 import type { Predicate } from './predicate.js';
 
 export type SqlValue = string | number | bigint | boolean | null | typeof VARIANT_NULL;
@@ -41,10 +41,18 @@ function sqlNumber(value: SqlValue): number {
   return value;
 }
 
+export interface JoinKey {
+  readonly source: string;
+  readonly target: string;
+  readonly nullSafe: boolean;
+}
+
 export interface Expression {
   readonly type: string;
   readonly constant?: SqlValue;
   readonly column?: string;
+  readonly sourceColumn?: string;
+  readonly joinKeys?: readonly JoinKey[];
   readonly predicate?: Predicate;
   readonly pruningPredicate?: Predicate;
   readonly isNull?: (row: Readonly<Row>) => boolean;
@@ -210,8 +218,16 @@ function comparisonPredicateValue(value: SqlValue, constantType: string, columnT
   catch {return;}
 }
 
+function joinEquality(left: Expression, right: Expression, operator: string): JoinKey | undefined {
+  if (left.type !== right.type || left.type === 'null' || !['=', '==', '<=>'].includes(operator)) {return;}
+  const [source, target] = left.sourceColumn === undefined ? [right, left] : [left, right];
+  if (source.sourceColumn === undefined || target.column === undefined) {return;}
+  return { source: source.sourceColumn, target: target.column, nullSafe: operator === '<=>' };
+}
+
 export function bindCompare(left: Expression, right: Expression, operator: string): Expression {
   const compare = comparisonFor(left.type, right.type);
+  const key = joinEquality(left, right, operator);
   let column = left.column;
   let reverse = false;
   let constantSide = right;
@@ -243,6 +259,7 @@ export function bindCompare(left: Expression, right: Expression, operator: strin
   }
   return {
     type: 'boolean',
+    ...(key ? { joinKeys: [key] } : {}),
     ...(predicate === undefined ? {} : { predicate, pruningPredicate: predicate }),
     read(row) {
       const a = left.read(row);
@@ -260,6 +277,9 @@ export function requireBoolean(expression: Expression): void {
 export function logicMany(expressions: readonly Expression[], and: boolean): Expression {
   expressions.forEach(requireBoolean);
   const stop = !and;
+  // Only AND requires every child equality. An OR branch can match without it.
+  const joinKeys = and && expressions.some(item => item.joinKeys)
+    ? expressions.flatMap(item => item.joinKeys ?? []) : undefined;
   const predicates = expressions.map(({ predicate }) => predicate);
   let predicate: Predicate | undefined;
   if (predicates.every((item): item is Predicate => item !== undefined)) {
@@ -276,15 +296,21 @@ export function logicMany(expressions: readonly Expression[], and: boolean): Exp
     pruningPredicate = pruningPredicates.length === 1
       ? pruningPredicates[0] : { op: 'or', predicates: pruningPredicates };
   }
-  return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), ...(pruningPredicate === undefined ? {} : { pruningPredicate }), read(row) {
-    let unknown = false;
-    for (const expression of expressions) {
-      const value = expression.read(row);
-      if (value === stop) {return stop;}
-      if (value === null) {unknown = true;}
-    }
-    return unknown ? null : and;
-  } };
+  return {
+    type: 'boolean',
+    ...(joinKeys ? { joinKeys } : {}),
+    ...(predicate === undefined ? {} : { predicate }),
+    ...(pruningPredicate === undefined ? {} : { pruningPredicate }),
+    read(row) {
+      let unknown = false;
+      for (const expression of expressions) {
+        const value = expression.read(row);
+        if (value === stop) {return stop;}
+        if (value === null) {unknown = true;}
+      }
+      return unknown ? null : and;
+    },
+  };
 }
 
 export function negate(expression: Expression): Expression {
@@ -309,11 +335,14 @@ export function inList(left: Expression, values: readonly Expression[]): Express
   const containsNull = constants.some((value) => value === null);
   const presentConstants = constants.filter((value) => value !== undefined);
   const normalizedConstants = constantsOnly ? presentConstants.map((value) => coerceValue(value, left.type)) : [];
+  const memberKey = (value: SqlValue) => left.type === 'string' && typeof value === 'string' ? utf8Value(value) : value;
   const members = constantsOnly
-    ? new Set(normalizedConstants.filter((value) => value !== null))
+    ? new Set(normalizedConstants.filter((value) => value !== null).map(memberKey))
     : undefined;
+  // Variant supports null checks but no membership predicates in the scan.
+  const column = left.type === 'variant' ? undefined : left.column;
   let pruningValues: SqlValue[] | undefined;
-  if (left.column !== undefined) {
+  if (column !== undefined) {
     const converted = values.map((expression) => {
       if (!Object.hasOwn(expression, 'constant')) {return;}
       const value = sqlValue(expression.constant);
@@ -322,13 +351,13 @@ export function inList(left: Expression, values: readonly Expression[]): Express
     if (converted.every((value): value is SqlValue => value !== undefined)) {pruningValues = converted;}
   }
   let predicate: Predicate | undefined;
-  if (left.column !== undefined && constantsOnly) {
-    predicate = { op: 'in', column: left.column, values: normalizedConstants };
-  } else if (left.column !== undefined && integerConstants && pruningValues !== undefined) {
-    predicate = { op: 'in', column: left.column, values: pruningValues };
+  if (column !== undefined && constantsOnly) {
+    predicate = { op: 'in', column, values: normalizedConstants };
+  } else if (column !== undefined && integerConstants && pruningValues !== undefined) {
+    predicate = { op: 'in', column, values: pruningValues };
   }
-  const pruningPredicate: Predicate | undefined = left.column !== undefined && pruningValues !== undefined
-    ? { op: 'in', column: left.column, values: pruningValues } : undefined;
+  const pruningPredicate: Predicate | undefined = column !== undefined && pruningValues !== undefined
+    ? { op: 'in', column, values: pruningValues } : undefined;
   return { type: 'boolean', ...(predicate === undefined ? {} : { predicate }), ...(pruningPredicate === undefined ? {} : { pruningPredicate }), read(row) {
     const candidate = left.read(row);
     if (candidate === null) {return null;}
@@ -336,7 +365,7 @@ export function inList(left: Expression, values: readonly Expression[]): Express
       if (integerMembers.has(BigInt(candidate))) {return true;}
       return containsNull ? null : false;
     }
-    if (members?.has(candidate)) {return true;}
+    if (members?.has(memberKey(candidate))) {return true;}
     if (constantsOnly) {return containsNull ? null : false;}
     let containsNullValue = false;
     for (let index = 0; index < values.length; index++) {
