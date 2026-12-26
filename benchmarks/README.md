@@ -128,3 +128,16 @@ The limited-history calls reduced filesystem `lstat` operations from 1,607 to
 207 and `stat` operations from 200 to zero. Full history recorded 274 Delta
 action JSON parses in each build. Both scan paths opened 200 data files in this
 fixture. Timings vary with hardware, filesystem, and system load.
+
+## MERGE
+
+After building, run `node --expose-gc benchmarks/merge.mjs`. Set `BASELINE` to
+another checkout's built `dist/index.js` to alternate between both builds
+on copies of the same tables. The defaults are `ROWS=120000` and `RUNS=5`.
+
+The fixture has six columns and even IDs. Each sparse merge uses 100 keys
+within the file bounds and one new ID. Dense merges update half the rows.
+The benchmark times only the merge, skips one warmup per build, and reports
+wall time, CPU time, Parquet reads, bytes read and file writes reported by
+the writer, including discarded writes. Each run reopens the table to check
+row IDs, states and operation metrics. Local writes use buffered storage.

@@ -3,18 +3,26 @@ import { requireColumns } from './column-projection.js';
 import { DEFAULT } from './expressions.js';
 import type { WriteExpressions } from './expressions.js';
 import type { SnapshotState } from './log.js';
+import { readColumnRanges } from './parquet.js';
+import { throwIfAborted } from './progress.js';
+import type { DeltaStorage } from './storage.js';
 import { bindPredicate, type Predicate } from './predicate.js';
 import { columnMapping, type Action, type AddFile, type Metadata, type Protocol } from './protocol.js';
 import { checkRow, normalizeField, own, rowNormalizer, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { getRowTrackingValues, preserveRowTracking } from './writer-row-tracking.js';
 import type { planSourceSchema } from './schema-evolution.js';
 import type { KeyMergeOptions } from './table.js';
-import { isChangeType, changed, mergeKey } from './table-support.js';
+import { isChangeType, changed, mergeKey, compositeMergeKey } from './table-support.js';
 
 type MergeEvolution = ReturnType<typeof planSourceSchema>;
 type MergeSchemaChange = { schema: DeltaSchema; protocol: Protocol; metadata: Metadata; actions: Action[] };
 
-export interface MergeSetup {
+interface MergeScan {
+  readonly files: Iterable<AddFile, void, unknown>;
+  readonly candidates?: ReturnType<typeof bindPredicate>['bindColumns'];
+}
+
+export interface MergeSetup extends MergeScan {
   readonly schema: DeltaSchema;
   readonly nextSchema: DeltaSchema;
   readonly metadata: Metadata;
@@ -28,7 +36,6 @@ export interface MergeSetup {
   readonly sourceByKey: Map<unknown, Row>;
   readonly withoutKeys: Row[];
   readonly normalizeOutput: (row: Row) => Row;
-  readonly files: Iterable<AddFile, void, unknown>;
 }
 
 export function validateMergePolicy<RowType extends object>(options: KeyMergeOptions<RowType>): { matched: MergeSetup['matched']; unmatched: MergeSetup['unmatched'] } {
@@ -95,7 +102,7 @@ export function collectMergeSourceRows(
     if (key === undefined) {withoutKeys.push(row); continue;}
     if (sourceByKey.has(key)) {throw new DeltaError('INVALID_OPERATION', 'Delta merge has multiple source rows for a key');}
     sourceByKey.set(key, row);
-    for (const [index, column] of keys.entries()) {valuesByColumn[index]?.add(own(values, column));}
+    for (let i = 0; i < valuesByColumn.length; i++) {valuesByColumn[i]?.add(own(values, requireDefined(keys[i])));}
   }
   return { sourceByKey, withoutKeys, valuesByColumn };
 }
@@ -103,8 +110,8 @@ export function collectMergeSourceRows(
 export function mergeSourceFiles(
   sourceByKey: ReadonlyMap<unknown, Row>, valuesByColumn: ReadonlyArray<ReadonlySet<unknown>>, keys: readonly string[], schema: DeltaSchema,
   active: SnapshotState['active'], metadata: Metadata, protocol: Protocol,
-): Iterable<AddFile, void, unknown> {
-  if (!sourceByKey.size) {return [];}
+): MergeScan {
+  if (!sourceByKey.size) {return { files: [] };}
   const predicates = keys.map((column, index): Predicate => ({
     op: 'in', column, values: [...(keys.length === 1 ? sourceByKey.keys() : requireDefined(valuesByColumn[index]))],
   }));
@@ -114,24 +121,48 @@ export function mergeSourceFiles(
 
 export function pruneMergeFiles(
   predicate: Predicate, schema: DeltaSchema, active: SnapshotState['active'], metadata: Metadata, protocol: Protocol,
-): Iterable<AddFile, void, unknown> {
+): MergeScan {
   const membership = bindPredicate(predicate, schema);
   const partitions = new Set(metadata.partitionColumns);
   const mapping = columnMapping(protocol, metadata);
-  return (function* () {
+  const files = (function* () {
     for (const file of active.values()) {
       if (membership.forFile(file, partitions, mapping) !== false) {yield file;}
     }
   })();
+  return { files, candidates: membership.bindColumns };
+}
+
+// Insert-only merges need to know which source keys already exist. Never stage target rows.
+export async function findExistingKeys(
+  storage: DeltaStorage, setup: MergeSetup, seen: Set<unknown>, signal?: AbortSignal,
+): Promise<void> {
+  if (setup.unmatched === 'ignore') {return;}
+  const mapping = columnMapping(setup.protocol, setup.metadata);
+  for (const file of setup.files) {
+    throwIfAborted(signal);
+    const ranges = readColumnRanges(storage, file, setup.fields, setup.metadata.partitionColumns, mapping, { signal });
+    for await (const { columns, start, length, indices } of ranges) {
+      throwIfAborted(signal);
+      const first = requireDefined(columns[0]).get;
+      for (let offset = 0; offset < length; offset++) {
+        const index = indices ? requireDefined(indices[offset]) : start + offset;
+        const key = columns.length === 1 ? first(index) : compositeMergeKey(columns.map(({ get }) => get(index)));
+        if (!setup.sourceByKey.has(key)) {continue;}
+        seen.add(key);
+        if (seen.size === setup.sourceByKey.size) {return;}
+      }
+    }
+  }
 }
 
 export function mergeTransform(setup: MergeSetup, seen: Set<unknown>): (row: Row) => Row | null | undefined {
+  const keys = setup.fields.map(({ name }) => name);
   return (row) => {
-    const key = mergeKey(row, setup.fields.map(({ name }) => name));
+    const key = mergeKey(row, keys);
     const match = key === undefined ? undefined : setup.sourceByKey.get(key);
     if (!match) {return;}
     seen.add(requireDefined(key));
-    if (setup.matched === 'keep') {return;}
     if (setup.matched === 'delete') {return null;}
     const patch = setup.evolution ? setup.evolution.merge(row, match) : match;
     if (setup.expressions) {return setup.expressions.update(row, patch);}
@@ -141,9 +172,12 @@ export function mergeTransform(setup: MergeSetup, seen: Set<unknown>): (row: Row
 
 export function mergeInserts(setup: MergeSetup, seen: ReadonlySet<unknown>): Row[] {
   if (setup.unmatched !== 'insert') {return [];}
-  const remaining = [...setup.sourceByKey].filter(([key]) => !seen.has(key)).map(([, row]) => row);
-  const inserts = [...setup.withoutKeys, ...remaining];
-  return inserts.map((row) => setup.normalizeOutput(setup.evolution ? setup.evolution.project(row) : row));
+  const normalize = (row: Row) => setup.normalizeOutput(setup.evolution ? setup.evolution.project(row) : row);
+  const inserts = setup.withoutKeys.map(normalize);
+  for (const [key, row] of setup.sourceByKey) {
+    if (!seen.has(key)) {inserts.push(normalize(row));}
+  }
+  return inserts;
 }
 
 export function normalizeMergeRows(rows: readonly Row[], schema: DeltaSchema, expressions: WriteExpressions | undefined): Row[] {

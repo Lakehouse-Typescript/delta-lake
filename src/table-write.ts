@@ -25,7 +25,7 @@ import { expressionMerge } from './table-merge-expressions.js';
 import { catalogMaintenance } from './catalog-storage.js';
 import {
   validateMergePolicy, validateMergeFields, validateEvolutionKeys, sourceNormalizer, collectMergeSourceRows,
-  mergeSourceFiles, pruneMergeFiles, mergeTransform, mergeInserts, normalizeMergeChanges, normalizeMergeRows, type MergeSetup,
+  mergeSourceFiles, pruneMergeFiles, findExistingKeys, mergeTransform, mergeInserts, normalizeMergeChanges, normalizeMergeRows, type MergeSetup,
 } from './table-merge.js';
 
 const defaultOptimizeConflictRetries = 8;
@@ -278,7 +278,7 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
     return {
       schema, nextSchema, metadata, protocol, fields, matched, unmatched, evolution, extra, expressions,
       sourceByKey, withoutKeys, normalizeOutput,
-      files: mergeSourceFiles(sourceByKey, valuesByColumn, options.keys, schema, active, metadata, protocol),
+      ...mergeSourceFiles(sourceByKey, valuesByColumn, options.keys, schema, active, metadata, protocol),
     };
   }
 
@@ -297,29 +297,37 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
     if (!options || !Array.isArray(options.keys)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta merge keys or a SQL merge condition');}
     const setup = this._prepareMerge(source, options);
     const seen = new Set<unknown>();
-    const plan = await this._collectRewrites(mergeTransform(setup, seen), undefined, setup.files, setup.expressions, 'UTC', options.signal);
-    plan.rowMetrics.source = source.length;
-  const changeData = this._changeData();
-  const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {
-    for await (const event of plan.rewriteEvents) {
-      if (event.type === 'rows' && setup.nextSchema !== setup.schema) {
-        yield { ...event, rows: normalizeMergeRows(event.rows, setup.nextSchema, setup.expressions) };
-      } else if (event.type === 'changes' && setup.nextSchema !== setup.schema) {
-        const changes = [...event.rows];
-        normalizeMergeChanges(changes, setup);
-        yield { ...event, rows: changes };
-      } else {yield event;}
-    }
-    const inserts = mergeInserts(setup, seen);
-    plan.rowMetrics.inserted = inserts.length;
-    if (inserts.length) {yield { type: 'rows', rows: inserts };}
-    if (changeData && inserts.length) {
-      yield { type: 'changes', rows: inserts.map((row) => changed(row, 'insert')) };
-    }
-  })();
-  return this._write('MERGE', [], {}, options, {
-    ...setup.extra, rewriteEvents, rowMetrics: plan.rowMetrics, writeExpressions: setup.expressions,
-  });
+    const plan = setup.matched === 'keep' ? undefined : await this._collectRewrites(
+      mergeTransform(setup, seen), undefined, setup.files, setup.expressions, 'UTC', options.signal, setup.candidates,
+    );
+    const rowMetrics = plan?.rowMetrics ?? { updated: 0, deleted: 0 };
+    rowMetrics.source = source.length;
+    const changeData = this._changeData();
+    const storage = this._storage;
+    const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {
+      if (!plan) {
+        await findExistingKeys(storage, setup, seen, options.signal);
+      } else {
+        for await (const event of plan.rewriteEvents) {
+          if (event.type === 'rows' && setup.nextSchema !== setup.schema) {
+            yield { ...event, rows: normalizeMergeRows(event.rows, setup.nextSchema, setup.expressions) };
+          } else if (event.type === 'changes' && setup.nextSchema !== setup.schema) {
+            const changes = [...event.rows];
+            normalizeMergeChanges(changes, setup);
+            yield { ...event, rows: changes };
+          } else {yield event;}
+        }
+      }
+      const inserts = mergeInserts(setup, seen);
+      rowMetrics.inserted = inserts.length;
+      if (inserts.length) {yield { type: 'rows', rows: inserts };}
+      if (changeData && inserts.length) {
+        yield { type: 'changes', rows: inserts.map((row) => changed(row, 'insert')) };
+      }
+    })();
+    return this._write('MERGE', [], {}, options, {
+      ...setup.extra, rewriteEvents, rowMetrics, writeExpressions: setup.expressions,
+    });
   }
 
   private async _mergeExpression(source: readonly Row[], options: ExpressionMergeOptions<RowType>): Promise<Self> {
@@ -337,10 +345,9 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
     const removesFiles = Boolean(options.whenMatched?.length || options.whenNotMatchedBySource?.length);
     const expressions = checkWriter(extra?.protocol ?? protocol, extra?.metadata ?? metadata, nextSchema, removesFiles, options.timeZone);
     const merge = expressionMerge(source, options, schema, nextSchema, evolution, expressions);
-    let files: Iterable<AddFile, void, unknown> = [];
-    if (source.length || options.whenNotMatchedBySource?.length) {files = active.values();}
-    if (merge.filePredicate) {files = pruneMergeFiles(merge.filePredicate, schema, active, metadata, protocol);}
-    const plan = await this._collectRewrites(merge.transform, undefined, files, expressions, options.timeZone, options.signal);
+    const scan = merge.filePredicate ? pruneMergeFiles(merge.filePredicate, schema, active, metadata, protocol) : undefined;
+    const files = scan?.files ?? (source.length || options.whenNotMatchedBySource?.length ? active.values() : []);
+    const plan = await this._collectRewrites(merge.transform, undefined, files, expressions, options.timeZone, options.signal, scan?.candidates);
     plan.rowMetrics.source = source.length;
     const changeData = this._changeData();
     const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {

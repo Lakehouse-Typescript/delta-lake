@@ -128,10 +128,12 @@ interface RowSelection {
   readonly signal?: AbortSignal | undefined;
   readonly limit?: number | undefined;
   readonly physicalFilter?: ((index: number) => boolean) | undefined;
+  readonly onRowCount?: (count: bigint) => void;
   readonly onPhysicalRow?: ((index: number) => void) | undefined;
   readonly onMaskedRow?: ((index: number) => void) | undefined;
   readonly unmappedFields?: ReadonlySet<DeltaField> | undefined;
   readonly filter?: {
+    readonly fileOnly?: boolean;
     readonly projection: ReadonlySet<DeltaField>;
     readonly nullOnly: ReadonlySet<DeltaField>;
     readonly nullColumn?: string | undefined;
@@ -214,8 +216,11 @@ async function prepareBatchRead(
   if (groupSizes.some((size) => !Number.isSafeInteger(size) || size < 0)) {
     throw new DeltaError('CORRUPT_DATA', 'Parquet row group size exceeds the supported range');
   }
+  // A single decoded group can disprove a match for the whole file. With multiple
+  // groups we must keep earlier rows in case a later group needs a rewrite.
+  const filter = selection.filter?.fileOnly && groupSizes.length !== 1 ? undefined : selection.filter;
   const nodes = new Map<DeltaField, SchemaTree>();
-  if (selection.filter?.mayMatch) {
+  if (filter?.mayMatch) {
     for (const { field, name } of projection) {
       const node = name === undefined ? undefined : footer.tree.children.find(({ element }) => element.name === name);
       if (node) {nodes.set(field, node);}
@@ -225,7 +230,7 @@ async function prepareBatchRead(
     file, metadata: footer.metadata, ...(mask ? { mask } : {}), projection, columns,
     ...(projected ? { readMetadata: projected.metadata } : {}),
     groupSizes, nodes, orderedFields: footer.orderedFields ?? new Set(),
-    ...(selection.filter ? { filter: selection.filter } : {}),
+    ...(filter ? { filter } : {}),
     ...(selection.physicalFilter ? { physicalFilter: selection.physicalFilter } : {}),
     ...(selection.onPhysicalRow ? { onPhysicalRow: selection.onPhysicalRow } : {}),
     ...(selection.onMaskedRow ? { onMaskedRow: selection.onMaskedRow } : {}),
@@ -270,6 +275,12 @@ async function projectGroup(
   const columns = output.map(({ field, get }) => ({ name: field.name, get }));
   const byField = context.filter && new Map(accessors.map(({ field, get }) => [field, get]));
   const select = context.filter?.bindColumns((field) => requireDefined(requireDefined(byField).get(field)));
+  if (select && context.filter?.fileOnly) {
+    for (let index = 0; index < groupSize; index++) {
+      if (!context.mask?.has(physicalRow + index) && select(index) === true) {return { columns };}
+    }
+    return;
+  }
   return { columns, ...(select ? { select } : {}) };
 }
 
@@ -365,12 +376,12 @@ export async function* readDataBatches(
   partitions: readonly string[],
   mode: ColumnMappingMode,
   unmapped?: DeltaField,
-  { filter, limit, physicalFilter, onPhysicalRow, onMaskedRow, unmappedFields, signal }: RowSelection = {},
+  { onRowCount, ...selection }: RowSelection = {},
 ): AsyncGenerator<Row[], void, unknown> {
   try {
-    const context = await prepareBatchRead(storage, fileAction, fields, partitions, mode, unmapped,
-      { filter, limit, physicalFilter, onPhysicalRow, onMaskedRow, unmappedFields, signal });
-    const cursor: RowCursor = { remaining: limit ?? Infinity, done: false };
+    const context = await prepareBatchRead(storage, fileAction, fields, partitions, mode, unmapped, selection);
+    onRowCount?.(context.metadata.num_rows);
+    const cursor: RowCursor = { remaining: selection.limit ?? Infinity, done: false };
     let physicalRow = 0;
     for (const [groupIndex, groupSize] of context.groupSizes.entries()) {
       for await (const batch of groupBatches(context, groupIndex, physicalRow, groupSize, cursor)) {yield batch;}

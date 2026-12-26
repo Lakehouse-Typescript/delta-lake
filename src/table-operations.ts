@@ -5,7 +5,7 @@ import { prepareDeletionVector } from './deletion-vector-write.js';
 import { hasIdentityMetadata } from './expressions.js';
 import type { WriteExpressions } from './expressions.js';
 import { assertSnapshotIdentity, nextInCommitTimestamp, snapshotAfterCommit } from './log.js';
-import { readDataBatches, dataFileRowCount } from './parquet.js';
+import { readDataBatches } from './parquet.js';
 import type { bindPredicate, RowFilter, RowPredicate } from './predicate.js';
 import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, inCommitTimestampsEnabled, schemaJson, protocolWithFeatures, versionNumber, changeDataEnabled, deletionVectorsEnabled, readSchema } from './protocol.js';
@@ -47,7 +47,7 @@ interface RewriteVector {
   positions: number[];
   previous: number[];
   selected: number[];
-  visible: number;
+  physicalRows: bigint;
 }
 
 interface RewriteContext<RowType extends object = Row> {
@@ -58,6 +58,7 @@ interface RewriteContext<RowType extends object = Row> {
   readonly tracking: RowTrackingFields | undefined;
   readonly trackingFields: DeltaField[];
   readonly bound: BoundRowPredicate | undefined;
+  readonly candidates: BoundRowPredicate['bindColumns'] | undefined;
   readonly callback: RowPredicate<RowType> | undefined;
   readonly transform: (row: Row) => Row | null | undefined;
   readonly expressions: WriteExpressions | undefined;
@@ -86,7 +87,8 @@ function transformRewriteBatch<RowType extends object>(
 ): { replacement: Row[]; changes: Row[]; touched: boolean } {
   const replacement: Row[] = [];
   const changes: Row[] = [];
-  const select = context.bound?.bindColumns(({ name }) => (index) => requireDefined(rows[index])[name]);
+  // Vector rewrites already applied bound predicates before projecting rows.
+  const select = vector ? undefined : context.bound?.bindColumns(({ name }) => (index) => requireDefined(rows[index])[name]);
   let touched = false;
   for (let index = 0; index < rows.length; index++) {
     const trackedRow = requireDefined(rows[index]);
@@ -114,15 +116,17 @@ function transformRewriteBatch<RowType extends object>(
   return { replacement, changes, touched };
 }
 
-async function rewriteVectorAction(
-  storage: DeltaStorage, file: AddFile, vector: RewriteVector | undefined,
-): Promise<{ action?: Action; sidecar?: { key: string; bytes: Uint8Array } }> {
-  if (!vector || vector.selected.length >= vector.visible) {return {};}
-  const count = await dataFileRowCount(storage, file);
-  if (count !== BigInt(vector.visible + vector.previous.length)
-    || vector.previous.length !== Number(file.deletionVector?.cardinality ?? 0)) {
+function rewriteVectorAction(
+  file: AddFile, vector: RewriteVector | undefined,
+): { action?: Action; sidecar?: { key: string; bytes: Uint8Array } } {
+  if (!vector) {return {};}
+  // Projection can skip visible rows. Use the validated physical count from the scan footer.
+  const count = vector.physicalRows;
+  const deleted = BigInt(vector.previous.length + vector.selected.length);
+  if (deleted > count || vector.previous.length !== Number(file.deletionVector?.cardinality ?? 0)) {
     throw new DeltaError('INVALID_OPERATION', `Invalid physical row positions in Delta data file ${file.path}`);
   }
+  if (deleted === count) {return {};}
   const prepared = prepareDeletionVector(vector.previous.concat(vector.selected));
   const { stats_parsed: _, ...add } = file;
   return {
@@ -138,17 +142,22 @@ async function* rewriteFile<RowType extends object>(context: RewriteContext<RowT
   yield { type: 'begin', file };
   const positions: number[] = [];
   const vector: RewriteVector | undefined = context.useVectors
-    ? { positions: [], previous: [], selected: [], visible: 0 } : undefined;
+    ? { positions, previous: [], selected: [], physicalRows: 0n } : undefined;
+  const fields = [...context.schema.fields, ...context.trackingFields];
   const selection = {
     signal: context.signal,
     ...(context.tracking ? { unmappedFields: new Set(context.trackingFields) } : {}),
-    onPhysicalRow: (index: number) => {
-      positions.push(index);
-      if (vector) {vector.positions.push(index);}
+    ...(context.tracking || vector ? { onPhysicalRow: (index: number) => positions.push(index) } : {}),
+    ...(vector ? {
+      onRowCount: (count: bigint) => {vector.physicalRows = count;},
+      onMaskedRow: (index: number) => vector.previous.push(index),
+    } : {}),
+    filter: context.candidates && {
+      projection: new Set(fields), nullOnly: new Set<DeltaField>(), bindColumns: context.candidates,
+      // Copy-on-write retains all rows in touched files. Vectors retain non-matches in place.
+      fileOnly: !vector,
     },
-    ...(vector ? { onMaskedRow: (index: number) => vector.previous.push(index) } : {}),
   };
-  const fields = [...context.schema.fields, ...context.trackingFields];
   const defaults = context.tracking ? rowTrackingDefaults(file) : undefined;
   let touched = false;
   for await (const sourceBatch of readDataBatches(
@@ -156,18 +165,14 @@ async function* rewriteFile<RowType extends object>(context: RewriteContext<RowT
   )) {
     throwIfAborted(context.signal);
     const rows = trackedRewriteRows(sourceBatch, positions, file, context.tracking, defaults);
-    positions.length = 0;
     const batch = transformRewriteBatch(rows, vector, context);
+    positions.length = 0;
     touched ||= batch.touched;
     if (batch.replacement.length) {yield { type: 'rows', rows: batch.replacement };}
     if (batch.changes.length) {yield { type: 'changes', rows: batch.changes };}
-    if (vector) {
-      vector.visible += rows.length;
-      vector.positions.length = 0;
-    }
   }
   if (!touched) {yield { type: 'finish', file, touched: false }; return;}
-  const vectorResult = await rewriteVectorAction(context.storage, file, vector);
+  const vectorResult = rewriteVectorAction(file, vector);
   yield {
     type: 'finish', file, touched: true,
     ...(vectorResult.action ? { actions: [vectorResult.action] } : {}),
@@ -213,6 +218,7 @@ protected async _collectRewrites<FilterRow extends object = Row>(
     expressions?: WriteExpressions,
     timeZone = 'UTC',
     signal?: AbortSignal,
+    candidates?: BoundRowPredicate['bindColumns'],
   ): Promise<{ rewriteEvents: AsyncIterable<RewriteEvent, void, unknown>; rowMetrics: RowMetrics }> {
     const { schema, protocol, metadata } = this._state;
     const tracking = rowTrackingProperties(protocol, metadata).enabled ? rowTrackingFields(protocol, metadata, schema) : undefined;
@@ -227,6 +233,7 @@ protected async _collectRewrites<FilterRow extends object = Row>(
     const context: RewriteContext<FilterRow> = {
       storage: this._storage, schema, metadata, mapping: columnMapping(protocol, metadata), tracking,
       trackingFields: materializedTrackingFields(tracking), bound: filter.bound,
+      candidates: filter.callback ? undefined : candidates ?? filter.bound?.bindColumns,
       callback: filter.callback, transform: measuredTransform, expressions,
       cdf: this._changeData(), useVectors: deletionVectorsEnabled(protocol, metadata), signal,
     };

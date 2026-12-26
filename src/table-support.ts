@@ -448,7 +448,10 @@ export function mergeIdentityHighWaterMarks(previous: DeltaSchema, replacement: 
 
 export function mergeKey(row: Row, keys: readonly string[]): unknown {
   if (keys.length === 1) {return own(row, requireDefined(keys[0])) ?? undefined;}
-  const values = keys.map((key) => own(row, key));
+  return compositeMergeKey(keys.map((key) => own(row, key)));
+}
+
+export function compositeMergeKey(values: readonly unknown[]): string | undefined {
   if (values.some((value) => value == null)) {return;}
   return json(values.map((value) => typeof value === 'number' && !Number.isFinite(value) ? { float: String(value) } : value));
 }

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createTable, FileStorage } from '../dist/index.js';
+import { createTable, FileStorage, openTable } from '../dist/index.js';
 import { mergeFilePredicate } from '../dist/merge-join.js';
 import { bindPredicate } from '../dist/predicate.js';
 import { collectMergeSourceRows, mergeSourceFiles } from '../dist/table-merge.js';
+import { parquetMetadata } from './parquet-utils.mjs';
 import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
@@ -14,7 +15,7 @@ const file = (path, minValues, maxValues = minValues) => ({
   path, partitionValues: {}, size: 1, modificationTime: 0, dataChange: true,
   ...(minValues && { stats: JSON.stringify({ numRecords: 1, minValues, maxValues, nullCount: {} }) }),
 });
-const paths = (files) => [...files].map(({ path }) => path);
+const paths = ({ files }) => [...files].map(({ path }) => path);
 
 test('prunes large key sets and composite keys using independent bounds', () => {
   const files = [file('match', { id: 10, group: 'a' }), file('other', { id: 60000, group: 'a' }), file('unknown')];
@@ -105,4 +106,109 @@ test('scattered merges retain the original file when deletion vectors are enable
   const rows = await merged.read();
   assert.equal(rows.length, 20);
   assert.deepEqual(rows.filter(({ value }) => value === 'new').map(({ id }) => id).toSorted((a, b) => a - b), [1, 5, 11, 17]);
+});
+
+test('insert-only merges stop after finding all keys and never stage target rows', async (t) => {
+  const storage = new FileStorage(await tempDirectory(t, 'delta-merge-keep-'), { syncWrites: false });
+  const table = await createTable(storage, schema, {
+    rows: [0, 4, 8, 1, 5, 9].map(id => ({ id, group: 'old' })), maxRowsPerFile: 3,
+  });
+  const read = storage.read.bind(storage);
+  const scanned = new Set();
+  storage.read = async (path, ...args) => {
+    if (path.endsWith('.parquet')) {scanned.add(path);}
+    return read(path, ...args);
+  };
+  const progress = [];
+  const options = { keys: ['id'], whenMatched: 'keep', maxRowsPerFile: 1, onProgress: event => progress.push(event) };
+  const firstId = (await table.read({ limit: 2 }))[1].id;
+  scanned.clear();
+  assert.strictEqual(await table.merge([{ id: firstId, group: 'ignored' }], options), table);
+  assert.equal(scanned.size, 1);
+  assert.deepEqual(progress, []);
+  scanned.clear();
+  assert.strictEqual(await table.merge([{ id: 4 }], { ...options, whenNotMatched: 'ignore' }), table);
+  assert.equal(scanned.size, 0);
+  await assert.rejects(table.merge([{ id: 3 }, { id: 3 }], options), /multiple source rows/);
+
+  const merged = await table.merge([{ id: 4, group: 'ignored' }, { id: 6, group: 'new' }], options);
+  assert.equal(progress.at(-1).rowsProcessed, 1);
+  assert.equal((await merged.operationMetrics()).insertedRows, 1);
+  assert.equal((await merged.operationMetrics()).removedFiles, 0);
+  assert.deepEqual(await merged.read({ where: 'id = 4 OR id = 6' }).then(rows => rows.sort((a, b) => a.id - b.id)),
+    [{ id: 4, group: 'old' }, { id: 6, group: 'new' }]);
+});
+
+test('insert-only merges check visible composite keys in mapped partitioned files', async (t) => {
+  const path = await tempDirectory(t, 'delta-merge-key-columns-');
+  const target = { type: 'struct', fields: [...schema.fields, field('value', 'string')] };
+  let table = await createTable(path, target, {
+    partitionBy: ['group'], columnMapping: 'name', changeDataFeed: true, deletionVectors: true,
+    rows: [1, 2, 3, null].map(id => ({ id, group: 'a', value: 'old' })),
+  });
+  table = await table.delete({ where: 'id = 2' });
+  const merged = await table.merge([
+    { group: 'a', id: 2, value: 'restored' }, { group: 'a', id: 3, value: 'ignored' },
+    { group: 'a', id: null, value: 'new' }, { group: 'b', id: 1, value: 'other' },
+  ], { keys: ['group', 'id'], whenMatched: 'keep' });
+  const rows = await (await openTable(path)).read();
+  assert.deepEqual(rows.map(({ id, group, value }) => [id, group, value]).sort(), [
+    [1, 'a', 'old'], [3, 'a', 'old'], [null, 'a', 'old'], [2, 'a', 'restored'],
+    [null, 'a', 'new'], [1, 'b', 'other'],
+  ].sort());
+  const changes = await Array.fromAsync(merged.changes(2, 2));
+  assert.deepEqual(changes.map(row => row._change_type), ['insert', 'insert', 'insert']);
+  assert.equal((await merged.operationMetrics()).insertedRows, 3);
+});
+
+test('copy-on-write skips in-range misses and retains groups before and after a match', async (t) => {
+  const storage = new FileStorage(await tempDirectory(t, 'delta-merge-groups-'), { syncWrites: false });
+  const rows = Array.from({ length: 100 }, (_, i) => ({ id: i * 2, group: `row-${i}` }));
+  const original = await createTable(storage, schema, { rows });
+  const progress = [];
+  const unchanged = await original.merge([{ id: 41 }], {
+    keys: ['id'], whenNotMatched: 'ignore', maxRowsPerFile: 5, onProgress: event => progress.push(event),
+  });
+  assert.strictEqual(unchanged, original);
+  assert.deepEqual(progress, []);
+  let table = await original.setProperties({ 'delta.parquet.row-group-size-bytes': '300' });
+  table = await table.overwrite(rows);
+  assert.ok(parquetMetadata(await storage.read(table.files()[0].path)).row_groups.length > 2);
+  const patch = { id: 100, group: 'updated' };
+  const merged = await table.merge([patch], { keys: ['id'] });
+  assert.deepEqual(await merged.read(), rows.with(50, patch));
+});
+
+test('vector rewrites reuse the footer and preserve masked positions, row IDs and change data', async (t) => {
+  const storage = new FileStorage(await tempDirectory(t, 'delta-merge-positions-'), { syncWrites: false });
+  const rows = Array.from({ length: 8200 }, (_, id) => ({ id, group: 'old' }));
+  let table = await createTable(storage, schema, {
+    rows, deletionVectors: true, rowTracking: true, changeDataFeed: true, columnMapping: 'name',
+  });
+  const path = table.files()[0].path;
+  table = await table.delete({ where: 'id = 4096' });
+  let reads = 0;
+  const read = storage.read.bind(storage);
+  storage.read = async (key, ...args) => {
+    if (key === path) {reads++;}
+    return read(key, ...args);
+  };
+  table = await table.merge([1, 4096, 8198].map(id => ({ id, group: 'new' })), {
+    on: 'source.id = target.id', whenMatched: [{ action: 'update' }], whenNotMatched: [{ action: 'insert' }],
+  });
+  assert.equal(reads, 1);
+  assert.equal(Number(table.files().find(file => file.path === path).deletionVector.cardinality), 3);
+  const result = await (await openTable(storage)).read({ includeRowTracking: true });
+  assert.equal(result.length, rows.length);
+  assert.equal(new Set(result.map(row => row._metadata.row_id)).size, rows.length);
+  const updated = result.filter(row => row.group === 'new').sort((a, b) => a.id - b.id);
+  assert.deepEqual(updated.map(row => row.id), [1, 4096, 8198]);
+  assert.equal(updated[0]._metadata.row_id, 1n);
+  assert.equal(updated[2]._metadata.row_id, 8198n);
+  assert.notEqual(updated[1]._metadata.row_id, 4096n);
+  assert.deepEqual((await Array.fromAsync(table.changes(2, 2))).map(row => row._change_type).sort(),
+    ['insert', 'update_postimage', 'update_postimage', 'update_preimage', 'update_preimage']);
+  table = await table.delete({ where: "group = 'old'" });
+  assert.ok(table.files().every(file => file.path !== path));
+  assert.deepEqual((await table.read()).map(row => row.id).sort((a, b) => a - b), [1, 4096, 8198]);
 });
