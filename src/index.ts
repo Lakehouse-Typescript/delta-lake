@@ -46,3 +46,4 @@ export type { DeltaErrorCode } from './errors.js';
 import { DeltaTable } from './table.js';
 export const openTable = DeltaTable.open;
 export const createTable = DeltaTable.create;
+export type { BatchSource, BufferOptions, StreamingBatch } from './streaming-batches.js';

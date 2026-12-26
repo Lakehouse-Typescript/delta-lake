@@ -25,7 +25,9 @@ export interface Plan {
   readonly compaction?: AsyncIterable<CompactionBatch, void, unknown> | undefined;
   readonly rewriteEvents?: AsyncIterable<RewriteEvent, void, unknown> | undefined;
   readonly columnar?: ColumnarBatch | undefined;
-  readonly columnarBatches?: AsyncIterable<ColumnarBatch, void, unknown> | undefined;
+  readonly columnarBatches?: import('./streaming-batches.js').BatchSource | undefined;
+  readonly bufferOptions?: import('./streaming-batches.js').BufferOptions | undefined;
+  readonly deletedRows?: AsyncIterable<object, void, unknown> | undefined;
   readonly rowMetrics?: RowMetrics | undefined;
   readonly changes?: readonly Row[] | undefined;
   readonly remove?: readonly AddFile[] | undefined;

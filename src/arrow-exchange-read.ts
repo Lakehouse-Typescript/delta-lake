@@ -6,6 +6,7 @@ import {
 import type { DeltaSchema, DeltaType, Row } from './schema.js';
 import type { ArrowBatch } from './arrow-types.js';
 import { variantDecode } from 'parquet-typescript/internal';
+import type { StreamingBatch } from './streaming-batches.js';
 import type { ColumnarBatch } from './writer.js';
 
 type ArrowVector = Vector<DataType>;
@@ -164,11 +165,16 @@ export function arrowBatchToColumnar(batch: ArrowBatch, schema: DeltaSchema): Co
   };
 }
 
-export async function* arrowBatchesToColumnar<RowType extends object>(
+export async function* arrowBatchesToColumnar(
   batches: AsyncIterable<ArrowBatch, void, unknown> | Iterable<ArrowBatch, void, unknown>,
   schema: DeltaSchema,
-): AsyncGenerator<ColumnarBatch<RowType>, void, unknown> {
+): AsyncGenerator<StreamingBatch, void, unknown> {
   for await (const batch of batches) {
-    yield arrowBatchToColumnar(batch, schema) as ColumnarBatch<RowType>;
+    const {rowCount, vectors} = arrowBatchVectors(batch, schema);
+    // The coalescer takes ownership one row at a time before we advance the Arrow producer.
+    const columns = Object.fromEntries(vectors.map(({field, vector}) => [
+      field.name, {length: rowCount, get: (index: number) => arrowValue(vector, index, field.type)},
+    ]));
+    yield {rowCount, columns};
   }
 }

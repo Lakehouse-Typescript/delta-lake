@@ -8,7 +8,7 @@ import type { SqlColumn, SqlValue } from './sql-values.js';
 type SqlComparison = 'eq' | 'neq' | 'lt' | 'lte' | 'gt' | 'gte';
 type SqlPredicateLiteral = string | number | bigint | boolean;
 
-type SqlScanPredicate =
+export type SqlScanPredicate =
   | { readonly op: 'runtime'; readonly evaluate: (row: unknown) => boolean }
   | { readonly op: 'and'; readonly predicates: readonly SqlScanPredicate[] }
   | { readonly op: 'or'; readonly predicates: readonly SqlScanPredicate[] }
@@ -32,7 +32,7 @@ interface DeltaSqlTable {
   }): AsyncIterable<{ readonly rowCount: number; readonly columns: object }, unknown, unknown>;
 }
 
-interface SqlBatch {
+export interface SqlBatch {
   readonly rowCount: number;
   readonly vectors: readonly { get(index: number): SqlValue }[];
 }
@@ -211,9 +211,14 @@ export function deltaSource(
             if (!isVector(vector) || vector.length !== input.rowCount) {
               throw new DeltaError('CORRUPT_DATA', `Invalid Delta column vector ${column.name}`);
             }
-            return Array.from({ length: input.rowCount }, (_, index) => convert(vector[index]));
+            return { get(index: number) {
+              if (!Number.isInteger(index) || index < 0 || index >= input.rowCount) {
+                throw new DeltaError('INVALID_ARGUMENT', 'SQL batch row index is out of range');
+              }
+              return convert(vector[index]);
+            } };
           });
-          yield batch(input.rowCount, values);
+          yield { rowCount: input.rowCount, vectors: values };
         }
         return;
       }
@@ -242,3 +247,5 @@ export function deltaSource(
     },
   };
 }
+
+export { writableDeltaSource } from './sql-write.js';

@@ -62,6 +62,7 @@ test('scanArrow emits typed RecordBatches and appendArrowBatches preserves Delta
   assert.equal(batches[0].getChild('id').get(0), inputRows[0].id);
 
   const copied = await destination.appendArrowBatches(batches);
+  assert.equal(copied.files().length, 1);
   assert.deepEqual(await copied.read(), await source.read());
 });
 
@@ -137,4 +138,21 @@ test('rejects malformed Arrow map entries before reading their values', () => {
     };
     assert.throws(() => arrowBatchToColumnar(batch, schema), { deltaCode: 'INVALID_ARGUMENT' });
   }
+});
+
+test('stops reading an Arrow vector as soon as staging is cancelled', async t => {
+  const table = await createTable(await tempDirectory(t, 'delta-arrow-stop-'), {
+    type: 'struct', fields: [field('id', 'integer', false)],
+  });
+  const controller = new AbortController();
+  let reads = 0;
+  const batch = {
+    numRows: 10_000, columns: [{}], schema: {fields: [{name: 'id'}]},
+    getChild: () => ({type: 'int32', get(i) {reads++; return i;}}),
+  };
+  await assert.rejects(table.appendArrowBatches([batch], {
+    maxRowsPerFile: 2, signal: controller.signal, onProgress: () => controller.abort(),
+  }), {name: 'AbortError'});
+  assert.equal(reads, 2);
+  assert.equal((await table.latest()).version, 0n);
 });

@@ -1,3 +1,4 @@
+import type { BatchSource, BufferOptions } from './streaming-batches.js';
 import { DeltaTableMaintenance } from './table-maintenance.js';
 import { createTable } from './table-create.js';
 import { loadOpenSnapshot } from './log.js';
@@ -38,7 +39,8 @@ export interface ReadOptions<
   readonly includeRowTracking?: boolean;
 }
 
-interface CreateSettings extends FileStorageOptions, WriteOptions {
+interface CreateSettings extends FileStorageOptions, WriteOptions, BufferOptions {
+  readonly transaction?: AppendOptions['transaction'];
   readonly name?: string;
   readonly constraints?: Readonly<Record<string, string>>;
   readonly description?: string;
@@ -77,9 +79,9 @@ export interface OptimizeOptions extends WriteOptions, ConflictRetryOptions {
 }
 
 type CreateData<RowType extends object> =
-  | { readonly rows?: never; readonly columnar?: never }
-  | { readonly rows: readonly RowType[]; readonly columnar?: never }
-  | { readonly rows?: never; readonly columnar: ColumnarBatch<RowType> }
+  | { readonly rows?: never; readonly columnar?: never; readonly batches?: BatchSource<RowType> }
+  | { readonly rows: readonly RowType[]; readonly columnar?: never; readonly batches?: never }
+  | { readonly rows?: never; readonly columnar: ColumnarBatch<RowType>; readonly batches?: never }
 ;
 
 export type CreateOptions<RowType extends object = Row> = CreateSettings & CreateData<RowType>;
@@ -154,13 +156,11 @@ export interface AppendOptions extends WriteOptions, ConflictRetryOptions {
   readonly transaction?: { readonly appId: string; readonly version: number | bigint };
   /** Called after each successful conflict refresh, before the next write or replay skip. */
   readonly onRetry?: (retry: AppendRetry) => void;
-  /** Retries after a commit conflict; defaults to eight with bounded jittered backoff. */
+  /** Retries after a commit conflict; defaults to 32 with bounded jittered backoff. */
   readonly retries?: number;
 }
 
-export interface StreamingAppendOptions extends WriteOptions {
-  /** A repeated transaction is skipped before the input is consumed. */
-  readonly transaction?: AppendOptions['transaction'];
+export interface StreamingAppendOptions extends Omit<AppendOptions, 'sourceSchema'>, BufferOptions {
 }
 
 export interface KeyMergeOptions<RowType extends object = Row> extends WriteOptions, ConflictRetryOptions {
@@ -327,6 +327,11 @@ export class DeltaTable<RowType extends object = Row, WriteRow extends object = 
     return schema === undefined
       ? restored
       : new DeltaTable(this._storage, restored._state, true);
+  }
+
+  /** @internal SQL validates values against the runtime schema of this snapshot. */
+  _sqlSnapshot(): DeltaTable {
+    return new DeltaTable(this._storage, this._state, true);
   }
 
   private constructor(storage: DeltaStorage, state: SnapshotState, checkRebaseSchema: boolean) {

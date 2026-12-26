@@ -179,3 +179,18 @@ export function expressionMerge(
     },
   };
 }
+
+export function boundMerge(
+  schema: DeltaSchema, expressions: WriteExpressions | undefined,
+  select: (row: Row) => Row | null | undefined, unmatched: () => Row[],
+) {
+  const normalize = rowNormalizer(schema);
+  return {
+    transform(row: Row) {
+      const patch = select(row);
+      if (patch == null) {return patch;}
+      return expressions ? expressions.update(row, patch) : normalize({ ...row, ...patch });
+    },
+    inserts: () => unmatched().map(expressions?.insert ?? normalize),
+  };
+}

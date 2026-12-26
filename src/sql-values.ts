@@ -30,6 +30,7 @@ export interface SqlColumn {
   readonly name: string;
   readonly type: SqlType;
   readonly nullable: boolean;
+  readonly hasWriteDefault?: boolean;
   readonly icebergType: string;
   readonly icebergFieldType?: NestedFieldType;
 }
@@ -159,11 +160,13 @@ function valueMapping(type: DeltaType): ValueMapping {
   };
 }
 
-export function sqlColumn({ name, type, nullable }: DeltaField) {
+export function sqlColumn({ name, type, nullable, metadata }: DeltaField) {
   const mapping = valueMapping(type);
   const fieldType = mapping.fieldType;
   const column: SqlColumn = {
     name, type: mapping.type, nullable,
+    ...(['CURRENT_DEFAULT', 'delta.generationExpression', 'delta.identity.start'].some(key => Object.hasOwn(metadata, key)) &&
+      {hasWriteDefault: true}),
     icebergType: typeof fieldType === 'string' ? fieldType : fieldType.type,
     ...(typeof fieldType !== 'string' && { icebergFieldType: fieldType }),
   };

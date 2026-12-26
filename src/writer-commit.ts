@@ -1,3 +1,4 @@
+import { coalesce, deleteBatches } from './streaming-batches.js';
 import { randomUUID } from 'node:crypto';
 import packageMetadata from '../package.json' with { type: 'json' };
 import { FileStorage, stageFile, stageFiles, syncPublishedDirectories } from './fs-storage.js';
@@ -12,12 +13,11 @@ import type { Row } from './schema.js';
 import { readStorage } from './storage.js';
 import type { DeltaStorage } from './storage.js';
 import { getRowTrackingValues, preserveRowTracking } from './writer-row-tracking.js';
-import { captureColumnarInput, rowsFromColumns, prepareColumnarFiles, prepareFlatFiles, supportsColumnarSchema } from './writer-files.js';
+import { rowsFromColumns, prepareColumnarFiles, prepareFlatFiles, supportsColumnarSchema } from './writer-files.js';
 import type { CompactionBatch, PreparedFile, RewriteEvent } from './writer-files.js';
 import { assertCurrentVersion, cleanup, isMissingFile, preparedFileArray, removeActions, sameBytes, withoutRowTracking } from './writer-commit-utils.js';
 import type { Plan } from './writer-commit-utils.js';
-import { prepareCommitSettings } from './writer-commit-settings.js';
-import type { CommitSettings } from './writer-commit-settings.js';
+import { prepareCommitSettings, type CommitSettings } from './writer-commit-settings.js';
 import { fileStatistics } from './writer-statistics.js';
 import { initializeCommitActions } from './writer-commit-initialization.js';
 import { publishPlannedCommit } from './writer-commit-publication.js';
@@ -83,7 +83,7 @@ class CommitPlanWriter {
 
   private stagedConflict(): DeltaCommitConflictError {
     const files = {
-      actions: this.actions.filter((action) => action.add).map(withoutRowTracking), paths: [...this.created],
+      actions: this.actions.filter((action) => action.add || action.cdc).map(withoutRowTracking), paths: [...this.created],
       metrics: { rows: this.outputRows, bytes: this.outputBytes },
     };
     const remove = this.plan.remove;
@@ -207,9 +207,11 @@ class CommitPlanWriter {
   private async stageColumnarBatches(batches: NonNullable<Plan['columnarBatches']>): Promise<void> {
     const cdf = changeDataEnabled(this.plan.protocol, this.plan.metadata);
     const normalize = this.settings.expressions?.insert ?? rowNormalizer(this.plan.schema);
-    for await (const input of batches) {
+    for await (const rows of deleteBatches(this.plan, this.settings)) {
+      await this.stage(rowFiles(this.settings, rows, true), true, false);
+    }
+    for await (const batch of coalesce(batches, this.plan, this.settings)) {
       throwIfAborted(this.plan.signal);
-      const batch = captureColumnarInput(input);
       if (cdf || this.settings.expressions || !supportsColumnarSchema(this.plan.schema)) {
         const rows = this.normalizeRows(rowsFromColumns(batch, this.plan.schema), normalize);
         await this.stage(rowFiles(this.settings, rows, false), false, false);

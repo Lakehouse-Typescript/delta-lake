@@ -16,6 +16,9 @@ This package runs on Node.js, Bun, and Deno.
 
 ## Quick start
 
+The installed command is `delta`. Its aliases are `delta-ts` and `delta-typescript`.
+For scripts that used `delta-lake inspect`, use `delta inspect`.
+
 Use Node.js 22 or later, Bun 1.4.5, or Deno 2.9.6. Install the package:
 
 ```sh
@@ -64,7 +67,7 @@ to filter Delta rows and read the same Parquet files through an Iceberg mirror.
 - Read table history, follow change data, restore an earlier version, and run
   maintenance operations.
 - Inspect a table with
-  `npx --package=delta-typescript delta-lake inspect ./table`.
+  `npx --package=delta-typescript delta inspect ./table`.
 
 The [usage guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/docs/guide.md) shows how to create, read, change, and store
 tables.

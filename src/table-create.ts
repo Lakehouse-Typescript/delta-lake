@@ -18,7 +18,7 @@ import { checkChangeColumns, assignMapping, captureColumnarInput, commitPlan } f
 import type { CreateOptions, TableLocation } from './table.js';
 import {
   constraintKey, durabilityProperty, materializedRowCommitVersionProperty, materializedRowIdProperty,
-  rowTrackingFields, storageFor, usesInvariants,
+  rowTrackingFields, storageFor, transactionId, usesInvariants,
 } from './table-support.js';
 
 interface CreateConfiguration {
@@ -164,7 +164,7 @@ export async function createTable<RowType extends object = Row>(
 ): Promise<{ storage: DeltaStorage; state: SnapshotState }> {
   throwIfAborted(options.signal);
   validateSchema(initialSchema);
-  if (options.rows !== undefined && options.columnar !== undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors');}
+  if ([options.rows, options.columnar, options.batches].filter(value => value !== undefined).length > 1) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors');}
   const columnar = options.columnar ? captureColumnarInput(options.columnar) : undefined;
   const storage = storageFor(location, options);
   if ((await listLog(storage)).latest !== undefined) {throw new DeltaError('INVALID_OPERATION', 'Delta table already exists');}
@@ -176,7 +176,7 @@ export async function createTable<RowType extends object = Row>(
   if (options.rowTracking) {rowTrackingFields(protocol, metadata, schema);}
   const actions = await commitPlan(storage, {
     operation: 'CREATE TABLE', version: 0n, protocol, metadata, schema, rows: (options.rows ?? []).map(requireRow),
-    columnar, inCommitTimestamp,
+    columnar, inCommitTimestamp, columnarBatches: options.batches, bufferOptions: options, transaction: transactionId(options.transaction),
     actions: [
       { protocol }, { metaData: metadata },
       ...(clusteringColumns === undefined ? [] : [{ domainMetadata: clusteringDomainMetadata(clusteringColumns) }]),

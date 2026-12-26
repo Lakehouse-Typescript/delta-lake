@@ -267,7 +267,9 @@ protected async _write(
       sidecars?: readonly { readonly key: string; readonly bytes: Uint8Array }[] | undefined;
       dataChange?: boolean | undefined;
       columnar?: ColumnarBatch | undefined;
-      columnarBatches?: AsyncIterable<ColumnarBatch, void, unknown> | undefined;
+      columnarBatches?: import('./streaming-batches.js').BatchSource | undefined;
+      readonly bufferOptions?: import('./streaming-batches.js').BufferOptions | undefined;
+      readonly deletedRows?: AsyncIterable<object, void, unknown> | undefined;
       rowMetrics?: RowMetrics | undefined;
       compaction?: AsyncIterable<CompactionBatch, void, unknown> | undefined;
       rewriteEvents?: AsyncIterable<RewriteEvent, void, unknown> | undefined;

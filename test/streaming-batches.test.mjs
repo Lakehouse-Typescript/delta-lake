@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { test } from 'node:test';
-import { createTable, openTable } from '../dist/index.js';
+import { createTable, DeltaCommitOutcomeUnknownError, FileStorage, openTable } from '../dist/index.js';
 import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type = 'integer', nullable = false) => ({ name, type, nullable, metadata: {} });
@@ -66,7 +66,7 @@ test('reports a conflict without replaying a one-shot stream', async (t) => {
     await table.append([{ id: 2, label: 'other' }]);
     yield batch(3);
   }
-  await assert.rejects(table.appendBatches(input()), { deltaCode: 'COMMIT_CONFLICT' });
+  await assert.rejects(table.appendBatches(input(), { retries: 0 }), { deltaCode: 'COMMIT_CONFLICT' });
   assert.equal(starts, 1);
   assert.deepEqual(await (await table.latest()).read(), [{ id: 2, label: 'other' }]);
 });
@@ -146,4 +146,133 @@ test('streams mapped, newly added and callback-filtered columns and stops betwee
   assert.deepEqual(first.value.columns.id, Int32Array.of(1));
   controller.abort(new Error('stop reading'));
   await assert.rejects(scan.next(), /stop reading/);
+});
+
+test('coalesces borrowed vectors across batches, limits partitions and splits oversized inputs', async t => {
+  const path = await tempDirectory(t, 'delta-coalesce-');
+  const table = await createTable(path, schema, { partitionBy: ['label'] });
+  const vector = new Int32Array(4);
+  function* inputs() {
+    for (let i = 0; i < 3; i++) {
+      vector.set([4*i, 4*i+1, 4*i+2, 4*i+3]);
+      yield { rowCount: 4, columns: { label: ['a', 'b', 'a', 'b'], id: { length: 4, get: index => vector[index] } } };
+    }
+    vector.fill(-1);
+  }
+  const written = await table.appendBatches(inputs(), { maxRowsPerFile: 5 });
+  assert.equal(written.files().length, 4);
+  assert.deepEqual(sorted(await written.read()).map(r => r.id), Array.from({ length: 12 }, (_, i) => i));
+  const replaced = await written.overwriteBatches(inputs(), { maxActivePartitions: 1 });
+  assert.equal(replaced.files().length, 12);
+  assert.equal((await replaced.overwriteBatches([])).files().length, 0);
+  for (const option of ['maxActivePartitions', 'targetFileSizeBytes', 'maxBufferedBytes']) {
+    await assert.rejects((await table.latest()).appendBatches([batch(0)], { [option]: 0 }), { deltaCode: 'INVALID_ARGUMENT' });
+  }
+});
+
+test('reuses fully staged files after conflict and reassigns row IDs with change data intact', async t => {
+  const table = await createTable(await tempDirectory(t, 'delta-staged-'), schema, { changeDataFeed: true, rowTracking: true });
+  const retries = [];
+  let starts = 0;
+  async function* input() {
+    starts++;
+    yield batch(1);
+    await table.append([{ id: 2, label: 'other' }]);
+    yield batch(3);
+  }
+  const latest = await table.appendBatches(input(), { onRetry: event => retries.push(event) });
+  assert.equal(starts, 1);
+  assert.equal(retries[0].reusedFiles, 2);
+  assert.deepEqual(sorted(await latest.read()).map(r => r.id), [1, 2, 3]);
+  assert.deepEqual(sorted(await Array.fromAsync(latest.changes(2, 2))).map(r => r.id), [1, 3]);
+  const next = await latest.overwriteBatches([batch(4)]);
+  const changes = await Array.fromAsync(next.changes(3, 3));
+  assert.deepEqual(sorted(changes).map(r => r._change_type), ['delete', 'delete', 'delete', 'insert']);
+});
+
+test('creates a single streaming commit and cleans up staged files on source failure', async t => {
+  const path = await tempDirectory(t, 'delta-create-stream-');
+  async function* broken() {yield batch(1, 2, 3); throw new Error('broken input');}
+  await assert.rejects(createTable(path, schema, { batches: broken(), maxRowsPerFile: 1 }), /broken input/);
+  assert.deepEqual((await readdir(path)).filter(f => f.endsWith('.parquet')), []);
+  const transaction = { appId: 'source', version: 3n };
+  const table = await createTable(path, schema, { batches: [batch(1), batch(2)], transaction });
+  assert.equal(table.version, 0n);
+  assert.equal(table.files().length, 1);
+  assert.equal((await table.appendBatches(broken(), { transaction })).version, 0n);
+  const split = await table.appendBatches([batch(3, 4, 5)], { maxBufferedBytes: 1 });
+  assert.equal(split.files().length, 4);
+});
+
+test('preserves generated values, omitted defaults and borrowed nested binary values', async t => {
+  const path = await tempDirectory(t, 'delta-stream-defaults-');
+  const layout = { type: 'struct', fields: [
+    field('id'), { ...field('total'), metadata: { 'delta.generationExpression': 'id * 2' } },
+    { ...field('label', 'string', true), metadata: { CURRENT_DEFAULT: "'default'" } },
+    field('values', { type: 'array', elementType: 'binary', containsNull: false }),
+  ] };
+  const table = await createTable(path, layout, { changeDataFeed: true });
+  const bytes = new Uint8Array(1);
+  function* input() {
+    for (let i = 0; i < 4; i++) {
+      bytes[0] = i;
+      yield {rowCount: 1, columns: {id: [i], values: [[bytes]], ...(i === 3 && {label: [null]})}};
+    }
+    bytes.fill(99);
+  }
+  const latest = await table.appendBatches(input());
+  assert.deepEqual(sorted(await latest.read()), Array.from({length: 4}, (_, id) => ({
+    id, total: id * 2, label: id === 3 ? null : 'default', values: [Uint8Array.of(id)],
+  })));
+  assert.equal((await Array.fromAsync(latest.changes(1, 1))).length, 4);
+});
+
+test('releases retained files on incompatible refresh, transaction replay and retry cancellation', async t => {
+  for (const cause of ['definition', 'transaction', 'cancel']) {
+    const path = await tempDirectory(t, 'delta-stream-refresh-');
+    const table = await createTable(path, schema);
+    const controller = new AbortController();
+    const transaction = { appId: 'writer', version: 1n };
+    let reads = 0;
+    async function* input() {
+      reads++;
+      yield batch(1);
+      if (cause === 'definition') {await table.addColumns([field('extra', 'string', true)]);}
+      else {await table.append([{id: 2, label: 'other'}], cause === 'transaction' ? {transaction} : {});}
+    }
+    const pending = table.appendBatches(input(), {
+      transaction, signal: controller.signal,
+      onRetry: () => {if (cause === 'cancel') {controller.abort(new Error('cancel retry'));}},
+    });
+    if (cause === 'transaction') {assert.equal((await pending).version, 1n);}
+    else {await assert.rejects(pending, cause === 'cancel' ? /cancel retry/ : {deltaCode: 'COMMIT_CONFLICT'});}
+    assert.equal(reads, 1);
+    const latest = await openTable(path);
+    assert.deepEqual((await readdir(path)).filter(name => name.startsWith('part-')).sort(), latest.files().map(file => file.path).sort());
+    assert.equal(latest.version, 1n);
+  }
+});
+
+test('keeps rebased files when the winning commit response is lost', async t => {
+  const path = await tempDirectory(t, 'delta-stream-unknown-');
+  class UncertainStorage extends FileStorage {
+    async create(key, bytes) {
+      const result = await super.create(key, bytes);
+      if (key === '_delta_log/00000000000000000002.json') {throw new Error('response lost');}
+      return result;
+    }
+  }
+  const table = await createTable(new UncertainStorage(path), schema);
+  let reads = 0;
+  async function* input() {
+    reads++;
+    yield batch(1);
+    await table.append([{id: 2, label: 'other'}]);
+  }
+  const transaction = {appId: 'load', version: 1n};
+  await assert.rejects(table.appendBatches(input(), {transaction}), DeltaCommitOutcomeUnknownError);
+  const latest = await table.appendBatches(input(), {transaction});
+  assert.equal(reads, 1);
+  assert.equal(latest.version, 2n);
+  assert.deepEqual(sorted(await latest.read()).map(r => r.id), [1, 2]);
 });

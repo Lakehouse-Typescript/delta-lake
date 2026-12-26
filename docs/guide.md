@@ -97,8 +97,22 @@ for await (const batch of updatedTable.scanColumnar({ columns: ['id'], batchSize
 ```
 
 `appendBatches()` consumes a synchronous or asynchronous stream of columnar
-batches in one commit. Supply a fresh stream when retrying a conflict. An
-optional transaction ID skips batches already committed by the same application.
+batches in one commit. It reads each input once, combines small batches by
+partition, and flushes partial files at the end. Vectors can be indexed arrays
+or borrowed objects with `length` and `get(index)`. The producer can reuse
+its buffers when the next batch is requested.
+
+The defaults are 100,000 rows per file, a 128 MiB target per file, 64 MiB
+across pending partitions and 128 active partitions. The byte limits estimate
+uncompressed values. Allow extra space for the input batch, the largest row,
+encoding and commit metadata. Tune these with `maxRowsPerFile`,
+`targetFileSizeBytes`, `maxBufferedBytes` and `maxActivePartitions`.
+Use `createTable(path, schema, { batches })` for an initial streaming commit
+or `overwriteBatches(batches)` for an atomic full replacement.
+
+After a known conflict, eligible streams reuse fully staged files when the
+write definition still matches. Set `retries: 0` for immediate conflict reporting.
+An optional transaction ID skips batches already committed by the application.
 
 ```ts
 async function* incomingBatches() {
@@ -145,7 +159,8 @@ that covers your longest replay window.
 For fields with matching names and types, pass batches from Iceberg's
 `scanArrow()` directly to Delta's `appendArrowBatches()`. Delta's Arrow schema
 and buffers preserve exact scalar, nested, decimal, timestamp, and Variant
-values.
+values. The streaming writer reads each Arrow vector on demand, so it can
+flush a file or stop on cancellation partway through a large record batch.
 
 ```ts
 import { scanArrow } from 'iceberg-typescript/arrow';
@@ -182,7 +197,25 @@ console.log(result.rows);
 Use the same adapter with `SqlSession` from `iceberg-sql`. The adapter streams
 selected columns from the supplied snapshot in batches. Use
 `deltaSource(await table.atVersion(version))` to query an earlier snapshot.
-Keep writes in the Delta table API.
+For SQL writes, register `writableDeltaSource` with `spark-sql`. Each statement
+reads a fixed snapshot. Successful writes advance the provider for subsequent
+statements. The original Delta handle continues to refer to its own version.
+
+```ts
+import { writableDeltaSource } from 'delta-typescript/sql';
+
+const sales = writableDeltaSource(await openTable('./scratch-sales'));
+const db = new SqlSession().register('sales', sales);
+await db.execute("INSERT INTO sales (id, label) SELECT 10, 'east'");
+await db.execute("UPDATE sales SET label = 'west' WHERE id = 10");
+const result = await db.query('SELECT * FROM sales VERSION AS OF 1');
+```
+
+`INSERT INTO` and full-table `INSERT OVERWRITE` stream their input.
+Use row-local conditions for `UPDATE` and `DELETE`. `MERGE INTO` keeps the
+source rows and a lookup index in memory and streams the target. Size the
+source for that working set. Each mutation uses the table's native commit
+and change feed handling.
 
 `latest()` returns a new handle for the newest table version. Use that handle
 after writes made through another handle:
@@ -292,7 +325,7 @@ const table = await catalog.openTable('main.analytics.events', {
 ```
 
 Inspect a local table with
-`npx --package=delta-typescript delta-lake inspect ./table`. Add
+`npx --package=delta-typescript delta inspect ./table`. Add
 `--vacuum-preview` to include a list of files eligible for vacuum.
 
 ### Catalog-managed tables
@@ -381,7 +414,7 @@ instead. Delta can skip unrelated files unless the merge has a
 `whenNotMatchedBySource` clause.
 
 Concurrent append writers refresh to the latest table snapshot and retry commit
-conflicts up to eight times by default. A short capped backoff spreads retries
+conflicts up to 32 times by default. A short capped backoff spreads retries
 across writers. Set the `retries` option on `append()` to choose a different
 retry count.
 
@@ -395,7 +428,7 @@ transactional writes, reuse staged data files and assign row-tracking IDs for
 the new version. For busy tables, start with a bounded number of writers and
 measure retry frequency and end-to-end latency together.
 
-Use `onRetry` on `append()` or `appendArrow()` to observe each successful
+Use `onRetry` on any append method to observe each successful
 snapshot refresh after a conflict. The callback runs before the next attempt.
 It reports the one-based retry number, contested log version, scheduled backoff,
 refresh time, and files and bytes available for reuse. `transactionSkipped`
