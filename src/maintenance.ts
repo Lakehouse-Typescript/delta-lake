@@ -348,10 +348,9 @@ async function addRetiredStagedCommits(storage: DeltaStorage, anchor: bigint, ca
   }
 }
 
-async function orphanSidecarPaths(
-  storage: DeltaStorage, entries: readonly StorageEntry[], keep: ReadonlySet<string>, oldest: number,
-): Promise<string[]> {
-  const candidates: string[] = [];
+async function addOrphanSidecars(
+  storage: DeltaStorage, entries: readonly StorageEntry[], keep: ReadonlySet<string>, oldest: number, candidates: string[],
+): Promise<void> {
   for (const { name, modifiedAt } of entries) {
     if (keep.has(name) || !/^[^/\\]+\.parquet$/i.test(name) || name.includes('\0')) {continue;}
     const key = `_delta_log/_sidecars/${name}`;
@@ -362,7 +361,6 @@ async function orphanSidecarPaths(
       if (!hasErrorCode(error, 'ENOENT')) {throw error;}
     }
   }
-  return candidates;
 }
 
 export async function metadataCleanupCandidates(storage: DeltaStorage, state: SnapshotState): Promise<string[]> {
@@ -396,7 +394,7 @@ export async function metadataCleanupCandidates(storage: DeltaStorage, state: Sn
     const keep = await referencedSidecars(storage, index.checkpoints.filter(({ version }) => version >= anchor));
     if (keep) {
       const newestOrphan = Math.floor(now / dayMillis) * dayMillis - dayMillis;
-      candidates.push(...await orphanSidecarPaths(storage, sidecars, keep, newestOrphan));
+      await addOrphanSidecars(storage, sidecars, keep, newestOrphan, candidates);
     }
   }
   return candidates.sort();

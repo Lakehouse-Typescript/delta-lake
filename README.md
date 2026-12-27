@@ -45,9 +45,10 @@ const rows = await updatedTable.read({ columns: ['id', 'label'] });
 console.log(rows);
 ```
 
-`createTable()` creates the table folder. `append()` returns a handle to the
-new table version, and `read()` returns its rows. The package also includes
-TypeScript declarations for type checking.
+The first read returns `[]` because `table` still points to the empty version.
+The second reads the version returned by `append()` and shows both regions.
+For a larger table, use `for await (const row of updatedTable.scan({ columns: ['id'] }))`
+with a loop body that processes each ID as it arrives.
 
 Try the [local Spark and Iceberg example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/delta-spark-iceberg.md)
 to filter Delta rows and read the same Parquet files through an Iceberg mirror.
