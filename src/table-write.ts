@@ -129,23 +129,7 @@ protected async _overwrite(rows: readonly Row[], options: OverwriteOptions<RowTy
         ...extra, remove: [...this._state.active.values()],
       });
     }
-    let materialized = rows;
-    let changes: Row[] | undefined;
-    if (this._changeData()) {
-      materialized = Array.from(rows, expressions?.insert ?? rowNormalizer(this._state.schema));
-      changes = await this._overwriteDeletes(options.signal);
-      for (const row of materialized) {changes.push(changed(row, 'insert'));}
-    }
-    return this._rewrite('WRITE', materialized, { mode: 'Overwrite' }, options, changes, expressions);
-  }
-
-  private async _overwriteDeletes(signal?: AbortSignal): Promise<Row[]> {
-    const changes: Row[] = [];
-    // Public reads unwrap Variant scalars and lose the original Parquet encoding.
-    for await (const batch of this._scanBatches(signal ? { signal } : {}, true)) {
-      for (const row of batch) {changes.push(changed(row, 'delete'));}
-    }
-    return changes;
+    return this._overwriteAllRows(rows, options, expressions);
   }
 
 /** @internal */

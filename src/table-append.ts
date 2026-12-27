@@ -1,13 +1,14 @@
 import type { BatchSource, BufferOptions } from './streaming-batches.js';
 import { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaError } from './errors.js';
 import { sameWriteDefinition, stagedWrite, type StagedWrite } from './staged-write.js';
+import type { WriteExpressions } from './expressions.js';
 import type { SnapshotState } from './log.js';
 import { cleanup } from './writer-commit-utils.js';
-import { minLong, requireRow, type DeltaSchema, type Row } from './schema.js';
+import { minLong, requireRow, rowNormalizer, type DeltaSchema, type Row } from './schema.js';
 import type { DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { captureColumnarInput, rowsFromColumns, type ColumnarBatch } from './writer.js';
-import { transactionId } from './table-support.js';
+import { changed, transactionId } from './table-support.js';
 import type { DeltaTable, AppendOptions, StreamingAppendOptions, WriteOptions } from './table.js';
 import { DeltaTableRead } from './table-read.js';
 import { throwIfAborted } from './progress.js';
@@ -80,8 +81,34 @@ export abstract class DeltaTableAppend<
     this._checkRewrite(options.timeZone);
     return this._write('WRITE', [], { mode: 'Overwrite' }, options, {
       remove: [...this._state.active.values()], columnarBatches: batches, bufferOptions: options,
-      deletedRows: this._changeData() ? this.scan(options.signal ? { signal: options.signal } : {}) : undefined,
+      deletedRows: this._changeData() ? this._scanDeletedRows(options.signal) : undefined,
     });
+  }
+
+  private _overwriteDeleteBatches(signal: AbortSignal | undefined, collect = false) {
+    // Public scan() unwraps Variant scalars, losing the original Parquet types.
+    return this._scanBatches(signal ? { signal } : {}, collect);
+  }
+
+  private async *_scanDeletedRows(signal?: AbortSignal): AsyncGenerator<Row, void, unknown> {
+    for await (const batch of this._overwriteDeleteBatches(signal)) {yield* batch;}
+  }
+
+  /** @internal */
+  protected async _overwriteAllRows(
+    rows: readonly Row[], options: WriteOptions, expressions: WriteExpressions | undefined,
+  ): Promise<Self> {
+    let materialized = rows;
+    let changes: Row[] | undefined;
+    if (this._changeData()) {
+      materialized = Array.from(rows, expressions?.insert ?? rowNormalizer(this._state.schema));
+      changes = [];
+      for await (const batch of this._overwriteDeleteBatches(options.signal, true)) {
+        for (const row of batch) {changes.push(changed(row, 'delete'));}
+      }
+      for (const row of materialized) {changes.push(changed(row, 'insert'));}
+    }
+    return this._rewrite('WRITE', materialized, { mode: 'Overwrite' }, options, changes, expressions);
   }
 
   /** Append one Apache Arrow RecordBatch using the table or supplied source schema. */

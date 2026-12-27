@@ -134,6 +134,26 @@ test('full overwrite preserves the original Variant encoding in change feed dele
   assert.deepEqual(stored.filter(row => row._change_type === 'insert'), [{ id: 3, payload: null, _change_type: 'insert' }]);
 });
 
+test('streaming overwrite preserves Variant bytes across change feed delete files', async (t) => {
+  const storage = await storageFor(t);
+  const nested = { name: 'nested', type: { type: 'struct', fields: [payload] }, nullable: false, metadata: {} };
+  const layout = { type: 'struct', fields: [...withPayload.fields, nested] };
+  const uuid = variantScalarValue({ type: 'uuid', value: '123e4567-e89b-12d3-a456-426614174000' });
+  const time = variantScalarValue({ type: 'time', value: 123n });
+  const float = variantScalarValue({ type: 'float', value: 1.25 });
+  const table = await createTable(storage, layout, { changeDataFeed: true, rows: [
+    { id: 1, payload: uuid, nested: { payload: time } },
+    { id: 2, payload: float, nested: { payload: { values: [uuid, time] } } },
+  ] });
+  const original = await readParquetRecords(storage, table.files()[0].path);
+  const overwritten = await table.overwriteBatches([], { maxRowsPerFile: 1 });
+  const actions = await readCommit(storage, overwritten.version);
+  const files = actions.flatMap(action => action.cdc ? [action.cdc] : []);
+  assert.equal(files.length, 2);
+  const deleted = await Promise.all(files.map(file => readParquetRecords(storage, file.path)));
+  assert.deepEqual(deleted.flat(), original.map(row => ({ ...row, _change_type: 'delete' })));
+});
+
 test('mutating a change timestamp cannot affect other rows of the same commit', async (t) => {
   const table = await createTable(await storageFor(t), schema, { changeDataFeed: true, rows: [{ id: 1 }, { id: 2 }] });
   const updated = await table.update({ where: 'id = 1', values: { id: 3 } });
