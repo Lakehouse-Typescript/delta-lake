@@ -14,6 +14,7 @@ import { containsType, isRecord, requireRow, validateSchema } from './schema.js'
 import type { DeltaSchema, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 import { throwIfAborted } from './progress.js';
+import { validateBatchSource } from './streaming-batches.js';
 import { checkChangeColumns, assignMapping, captureColumnarInput, commitPlan } from './writer.js';
 import type { CreateOptions, TableLocation } from './table.js';
 import {
@@ -164,7 +165,11 @@ export async function createTable<RowType extends object = Row>(
 ): Promise<{ storage: DeltaStorage; state: SnapshotState }> {
   throwIfAborted(options.signal);
   validateSchema(initialSchema);
-  if ([options.rows, options.columnar, options.batches].filter(value => value !== undefined).length > 1) {throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors');}
+  const { batches } = options;
+  if ([options.rows, options.columnar, batches].filter(value => value !== undefined).length > 1) {
+    throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors, or use batches alone');
+  }
+  if (batches !== undefined) {validateBatchSource(batches);}
   const columnar = options.columnar ? captureColumnarInput(options.columnar) : undefined;
   const storage = storageFor(location, options);
   if ((await listLog(storage)).latest !== undefined) {throw new DeltaError('INVALID_OPERATION', 'Delta table already exists');}
@@ -176,7 +181,7 @@ export async function createTable<RowType extends object = Row>(
   if (options.rowTracking) {rowTrackingFields(protocol, metadata, schema);}
   const actions = await commitPlan(storage, {
     operation: 'CREATE TABLE', version: 0n, protocol, metadata, schema, rows: (options.rows ?? []).map(requireRow),
-    columnar, inCommitTimestamp, columnarBatches: options.batches, bufferOptions: options, transaction: transactionId(options.transaction),
+    columnar, inCommitTimestamp, columnarBatches: batches, bufferOptions: options, transaction: transactionId(options.transaction),
     actions: [
       { protocol }, { metaData: metadata },
       ...(clusteringColumns === undefined ? [] : [{ domainMetadata: clusteringDomainMetadata(clusteringColumns) }]),

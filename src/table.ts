@@ -160,7 +160,19 @@ export interface AppendOptions extends WriteOptions, ConflictRetryOptions {
   readonly retries?: number;
 }
 
-export interface StreamingAppendOptions extends Omit<AppendOptions, 'sourceSchema'>, BufferOptions {
+export interface StreamingAppendOptions extends AppendOptions, BufferOptions {
+  readonly sourceSchema?: never;
+}
+
+/** A one-shot stream can only replace the full table with its existing schema. */
+export interface StreamingOverwriteOptions extends WriteOptions, BufferOptions {
+  readonly where?: never;
+  readonly dynamicPartitions?: false;
+  readonly schema?: never;
+  readonly partitionBy?: never;
+  readonly sourceSchema?: never;
+  readonly transaction?: never;
+  readonly retries?: 0;
 }
 
 export interface KeyMergeOptions<RowType extends object = Row> extends WriteOptions, ConflictRetryOptions {

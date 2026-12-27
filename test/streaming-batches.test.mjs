@@ -9,6 +9,73 @@ const schema = { type: 'struct', fields: [field('id'), field('label', 'string', 
 const batch = (...ids) => ({ rowCount: ids.length, columns: { id: Int32Array.from(ids), label: ids.map((id) => `row-${id}`) } });
 const sorted = (rows) => rows.toSorted((a, b) => a.id - b.id);
 
+test('a source schema cannot bypass stream consumption and advance a transaction', async t => {
+  const path = await tempDirectory(t, 'delta-stream-schema-');
+  const table = await createTable(path, schema, { changeDataFeed: true });
+  const transaction = { appId: 'orders-0', version: 42n };
+  const options = { sourceSchema: schema, transaction };
+  let starts = 0;
+  function* input() {starts++; yield batch(1, 2);}
+  async function* arrow() {starts++; yield* table.scanArrow();}
+
+  await assert.rejects(table.appendBatches(input(), options), { deltaCode: 'INVALID_ARGUMENT' });
+  await assert.rejects(table.appendArrowBatches(arrow(), options), { deltaCode: 'INVALID_ARGUMENT' });
+  assert.equal(starts, 0);
+  const reopened = await openTable(path);
+  assert.equal(reopened.version, 0n);
+  assert.equal(reopened.transactionVersion(transaction.appId), undefined);
+
+  const written = await reopened.appendBatches(input(), { transaction });
+  const replay = await reopened.appendBatches(input(), { transaction });
+  assert.equal(starts, 1);
+  assert.equal(replay.version, 1n);
+  assert.equal(written.transactionVersion(transaction.appId), 42n);
+  assert.deepEqual((await replay.read()).map(row => row.id), [1, 2]);
+});
+
+test('streaming overwrites reject incompatible write modes before replacing any partition', async t => {
+  const path = await tempDirectory(t, 'delta-stream-modes-');
+  const rows = [{ id: 1, label: 'keep' }, { id: 2, label: 'row-2' }];
+  const table = await createTable(path, schema, { rows, partitionBy: ['label'], changeDataFeed: true });
+  let starts = 0;
+  function* input() {starts++; yield batch(2);}
+  for (const options of [
+    { where: "label = 'row-2'" }, { dynamicPartitions: true }, { schema }, { partitionBy: ['id'] },
+    { sourceSchema: schema }, { transaction: { appId: 'orders', version: 1 } }, { retries: 1 },
+  ]) {
+    await assert.rejects(table.overwriteBatches(input(), options), { deltaCode: 'INVALID_ARGUMENT' });
+  }
+  assert.equal(starts, 0);
+  const reopened = await openTable(path);
+  assert.equal(reopened.version, 0n);
+  assert.deepEqual(sorted(await reopened.read()), rows);
+});
+
+test('missing input cannot clear a table or record a transaction, but an explicit empty stream can', async t => {
+  const path = await tempDirectory(t, 'delta-stream-missing-');
+  const transaction = { appId: 'orders', version: 1 };
+  const invalid = { deltaCode: 'INVALID_ARGUMENT' };
+  await assert.rejects(createTable(path, schema, { batches: null, transaction }), invalid);
+  const rows = [{ id: 1, label: 'keep' }];
+  const table = await createTable(path, schema, { rows, changeDataFeed: true });
+  await assert.rejects(table.append(undefined, { transaction }), invalid);
+  for (const missing of [undefined, null, false, 0, '', {}]) {
+    await assert.rejects(table.appendBatches(missing, { transaction }), invalid);
+    await assert.rejects(table.appendArrowBatches(missing, { transaction }), invalid);
+    await assert.rejects(table.overwriteBatches(missing), invalid);
+  }
+  const reopened = await openTable(path);
+  assert.equal(reopened.version, 0n);
+  assert.equal(reopened.transactionVersion(transaction.appId), undefined);
+  assert.deepEqual(await reopened.read(), rows);
+
+  const marked = await reopened.appendBatches([], { transaction });
+  assert.equal(marked.transactionVersion(transaction.appId), 1n);
+  const emptied = await marked.overwriteBatches([]);
+  assert.deepEqual(await emptied.read(), []);
+  assert.deepEqual((await Array.fromAsync(emptied.changes(2, 2))).map(r => r._change_type), ['delete']);
+});
+
 test('streams bounded columnar batches into one commit with change data and metrics', async (t) => {
   const path = await tempDirectory(t, 'delta-stream-');
   let table = await createTable(path, schema, { changeDataFeed: true, rowTracking: true });

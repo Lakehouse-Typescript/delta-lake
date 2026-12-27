@@ -17,6 +17,15 @@ export interface StreamingBatch<T extends object = Row> {
 export type BatchSource<T extends object = Row> =
   AsyncIterable<StreamingBatch<T>, unknown, unknown> | Iterable<StreamingBatch<T>, unknown, unknown>;
 
+// A missing source must never be mistaken for an intentional empty write.
+// Check for the iterator without starting a one-shot producer.
+export function validateBatchSource(source: unknown): void {
+  if (source === null || (typeof source !== 'object' && typeof source !== 'function')
+    || !(Symbol.iterator in source || Symbol.asyncIterator in source)) {
+    throw new DeltaError('INVALID_ARGUMENT', 'Expected a synchronous or asynchronous iterable of batches');
+  }
+}
+
 export interface BufferOptions {
   /** Estimated uncompressed value bytes per file. Defaults to 128 MiB. */
   readonly targetFileSizeBytes?: number;

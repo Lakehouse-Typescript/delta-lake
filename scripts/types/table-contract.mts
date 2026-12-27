@@ -29,6 +29,15 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
     },
   });
   await table.append({ rowCount: 1, columns: { id: new Int32Array([2]), at: [new Date()] } });
+  const evolving = { sourceSchema: layout, transaction: { appId: 'orders', version: 1 } };
+  // @ts-expect-error A shared append configuration cannot enable schema evolution on a stream.
+  await table.appendBatches([], evolving);
+  // @ts-expect-error Arrow streams also require the table schema.
+  await table.appendArrowBatches([], evolving);
+  const selective = { where: 'id = 2', maxRowsPerFile: 100 };
+  // @ts-expect-error Streaming overwrites cannot apply a predicate.
+  await table.overwriteBatches([], selective);
+  await table.overwriteBatches([], { maxRowsPerFile: 100, maxBufferedBytes: 4096 });
   for await (const batch of table.scanArrow()) {
     const copied = await table.appendArrow(batch);
     expectType<{ id: number; label: string | null; at: bigint }>(first(await copied.read()));

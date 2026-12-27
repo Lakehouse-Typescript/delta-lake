@@ -110,6 +110,14 @@ encoding and commit metadata. Tune these with `maxRowsPerFile`,
 Use `createTable(path, schema, { batches })` for an initial streaming commit
 or `overwriteBatches(batches)` for an atomic full replacement.
 
+Streaming writes use the current table schema. To supply `sourceSchema`, use
+`append()` or `appendArrow()`. For a predicate, dynamic partition overwrite
+or schema replacement, use `overwrite()`. Passing these options to the
+corresponding batch methods raises `INVALID_ARGUMENT` before the stream starts.
+
+`overwriteBatches([])` removes every visible row. Missing input is an error.
+Streaming overwrites do not support transaction IDs or automatic retries.
+
 After a known conflict, eligible streams reuse fully staged files when the
 write definition still matches. Set `retries: 0` for immediate conflict reporting.
 An optional transaction ID skips batches already committed by the application.
