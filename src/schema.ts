@@ -383,6 +383,15 @@ const integerBounds: Readonly<Record<'byte' | 'short' | 'integer', readonly [num
   integer: [-2147483648, 2147483647],
 };
 
+// Compare before narrowing. A source integer outside the target domain cannot
+// match, but the original row can still be used by a MERGE insert clause.
+export function integerKeyConverter(type: DeltaType): ((value: number | bigint) => number | bigint | undefined) | undefined {
+  if (type === 'long') {return signedLongValue;}
+  if (type !== 'byte' && type !== 'short' && type !== 'integer') {return;}
+  const [min, max] = integerBounds[type];
+  return value => value >= min && value <= max ? Number(value) : undefined;
+}
+
 function normalizeMapValue(value: unknown, type: Extract<DeltaType, { type: 'map' }>): Map<unknown, unknown> {
   let entries: Iterable<unknown, void, unknown> | undefined;
   if (value instanceof Map) {

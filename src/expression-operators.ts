@@ -1,5 +1,5 @@
 import { DeltaError, requireDefined } from './errors.js';
-import { dateToEpochDays, decimalType, decimalUnscaled, isNumberOrBigint, normalizeValue, VARIANT_NULL } from './schema.js';
+import { dateToEpochDays, decimalType, decimalUnscaled, integerKeyConverter, isNumberOrBigint, normalizeValue, VARIANT_NULL } from './schema.js';
 import type { DeltaType, Row } from './schema.js';
 import { compareUtf8, utf8Value } from './byte-order.js';
 import type { Predicate } from './predicate.js';
@@ -45,6 +45,7 @@ export interface JoinKey {
   readonly source: string;
   readonly target: string;
   readonly nullSafe: boolean;
+  readonly convertSource?: (value: number | bigint) => number | bigint | undefined;
 }
 
 export interface Expression {
@@ -219,10 +220,14 @@ function comparisonPredicateValue(value: SqlValue, constantType: string, columnT
 }
 
 function joinEquality(left: Expression, right: Expression, operator: string): JoinKey | undefined {
-  if (left.type !== right.type || left.type === 'null' || !['=', '==', '<=>'].includes(operator)) {return;}
+  if (left.type === 'null' || !['=', '==', '<=>'].includes(operator)) {return;}
   const [source, target] = left.sourceColumn === undefined ? [right, left] : [left, right];
   if (source.sourceColumn === undefined || target.column === undefined) {return;}
-  return { source: source.sourceColumn, target: target.column, nullSafe: operator === '<=>' };
+  const key = { source: source.sourceColumn, target: target.column, nullSafe: operator === '<=>' };
+  if (source.type === target.type) {return key;}
+  if (!integers.has(source.type)) {return;}
+  const convertSource = integerKeyConverter(target.type);
+  if (convertSource) {return { ...key, convertSource };}
 }
 
 export function bindCompare(left: Expression, right: Expression, operator: string): Expression {

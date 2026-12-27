@@ -4,6 +4,7 @@ import { requireBoolean } from './expression-operators.js';
 import { tokens } from './expression-tokens.js';
 import { DEFAULT, type WriteExpressions } from './expressions.js';
 import { planMergeJoin, scopeSchema } from './merge-join.js';
+import type { Predicate } from './predicate.js';
 import { checkRow, normalizeField, own, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type DeltaType, type Row } from './schema.js';
 import type { planSourceSchema } from './schema-evolution.js';
 import type { ExpressionMergeOptions, MergeAssignments, MergeMatchedClause } from './table.js';
@@ -12,6 +13,17 @@ import { canRebaseSchema } from './schema-compatibility.js';
 type Evolution = ReturnType<typeof planSourceSchema>;
 type Scope = { source?: Row; target?: Row };
 type BoundClause = { condition: (scope: Scope) => boolean; action: 'update' | 'delete' | 'insert'; values?: (scope: Scope) => Row };
+
+export interface MergePlan {
+  readonly filePredicate: Predicate | undefined;
+  readonly hasBySource: boolean;
+  transform(row: Row): Row | null | undefined;
+  inserts(): Row[];
+}
+
+export interface SqlMergePlan extends MergePlan {
+  readonly modifiesTarget: boolean;
+}
 
 function isArray(value: unknown): boolean {
   return Array.isArray(value);
@@ -104,7 +116,7 @@ function firstClause(clauses: readonly BoundClause[], scope: Scope): BoundClause
 export function expressionMerge(
   input: readonly Row[], options: ExpressionMergeOptions, schema: DeltaSchema, target: DeltaSchema,
   evolution: Evolution | undefined, expressions: WriteExpressions | undefined,
-) {
+): MergePlan {
   if (typeof options.on !== 'string') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a SQL expression for the Delta merge condition');}
   const sourceSchema = options.sourceSchema ?? schema;
   validateSchema(sourceSchema);
@@ -151,6 +163,7 @@ export function expressionMerge(
 
   return {
     filePredicate,
+    hasBySource: bySource.length > 0,
     transform(row: Row): Row | null | undefined {
       let found = false;
       let selected: { clause: BoundClause; scope: Scope } | undefined;
@@ -181,16 +194,17 @@ export function expressionMerge(
 }
 
 export function boundMerge(
-  schema: DeltaSchema, expressions: WriteExpressions | undefined,
-  select: (row: Row) => Row | null | undefined, unmatched: () => Row[],
-) {
+  schema: DeltaSchema, expressions: WriteExpressions | undefined, plan: SqlMergePlan,
+): MergePlan {
   const normalize = rowNormalizer(schema);
   return {
+    filePredicate: plan.filePredicate,
+    hasBySource: plan.hasBySource,
     transform(row: Row) {
-      const patch = select(row);
+      const patch = plan.transform(row);
       if (patch == null) {return patch;}
       return expressions ? expressions.update(row, patch) : normalize({ ...row, ...patch });
     },
-    inserts: () => unmatched().map(expressions?.insert ?? normalize),
+    inserts: () => plan.inserts().map(expressions?.insert ?? normalize),
   };
 }

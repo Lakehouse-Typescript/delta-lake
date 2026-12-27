@@ -111,17 +111,87 @@ test('grouping never turns OR, NOT or computed comparisons into merge keys', () 
   }
 });
 
-test('mixed numeric equality uses SQL coercion and never becomes an index key', () => {
+test('mixed integer equality uses the target representation for indexing and pruning', () => {
   const incoming = { type: 'struct', fields: [field('id', 'long'), field('group', 'string')] };
-  const source = [{ id: 1n, group: 'a' }, { id: 2n, group: 'b' }];
+  const source = Array.from({ length: 10000 }, (_, id) => ({ id: BigInt(id), group: 'a' }));
+  source.push({ id: 9007199254740993n, group: 'a' });
   const sql = 'source.id = target.id';
-  const full = planMergeJoin(sql, incoming, schema, source);
-  assert.equal(full.filePredicate, undefined);
-  assert.equal(full.candidates({ id: 1 }).length, 2);
-  const plan = planMergeJoin(sql + ' AND source.group = target.group', incoming, schema, source);
+  const plan = planMergeJoin(sql, incoming, schema, source);
+  let pairs = 0;
+  for (let id = 0; id < 10000; id++) {pairs += plan.candidates({ id }).length;}
+  assert.equal(pairs, 10000);
+  const predicate = bindPredicate(plan.filePredicate, schema);
+  assert.equal(predicate.forFile(file('outside', { id: 10000 }), new Set(), 'none'), false);
   const target = { id: 1, group: 'a' };
-  assert.deepEqual(plan.candidates(target), [[0, source[0]]]);
-  assert.ok(plan.matches({ target, source: source[0] }));
+  const composite = planMergeJoin(sql + ' AND source.group = target.group', incoming, schema, source);
+  assert.deepEqual(composite.candidates(target), [[1, source[1]]]);
+  assert.equal(bindPredicate(composite.filePredicate, schema).evaluate(f => target[f.name]), true);
+  assert.ok(composite.matches({ target, source: source[1] }));
+});
+
+test('mixed integer candidates agree with full SQL evaluation across widths and null semantics', () => {
+  const types = ['byte', 'short', 'integer', 'long'];
+  const integers = [-128, 0, 0, 127, -129, 128, -32768, 32767, -32769, 32768, -2147483648, 2147483647];
+  const values = [integers.slice(0, 4), integers.slice(0, 8), integers,
+    [...integers.map(BigInt), -2147483649n, 2147483648n, -9223372036854775808n, 9223372036854775807n]];
+  for (const [i, sourceType] of types.entries()) {
+    const sourceSchema = { type: 'struct', fields: [field('key', sourceType)] };
+    const source = [null, ...values[i]].map(key => ({ key }));
+    for (const [j, targetType] of types.entries()) {
+      const targetSchema = { type: 'struct', fields: [field('id', targetType)] };
+      for (const sql of ['target.id = source.key', 'source.key <=> target.id']) {
+        const plan = planMergeJoin(sql, sourceSchema, targetSchema, source);
+        const filter = bindPredicate(plan.filePredicate, targetSchema);
+        const full = compile(sql, plan.scope, 'full scan').expression;
+        for (const id of [null, ...values[j]]) {
+          const target = { id };
+          const expected = source.flatMap((row, k) => full.read({ target, source: row }) === true ? [k] : []);
+          assert.deepEqual(plan.candidates(target).map(([k]) => k), expected);
+          assert.equal(filter.evaluate(() => id) === true, expected.length > 0);
+        }
+      }
+    }
+  }
+});
+
+test('mixed floating-point and decimal equality still uses the full SQL comparator', () => {
+  for (const [type, value] of [['double', 1], ['decimal(6,2)', '1.00']]) {
+    const incoming = { type: 'struct', fields: [field('id', type)] };
+    const source = [{ id: value }, { id: null }];
+    const plan = planMergeJoin('source.id = target.id', incoming, schema, source);
+    assert.equal(plan.filePredicate, undefined);
+    assert.equal(plan.candidates({ id: 1 }).length, 2);
+    assert.ok(plan.matches({ target: { id: 1 }, source: source[0] }));
+  }
+});
+
+test('mixed integer MERGE skips unrelated files and retains out-of-range sources for inserts', async t => {
+  const storage = new FileStorage(await tempDirectory(t, 'delta-merge-integer-'), { syncWrites: false });
+  const table = await createTable(storage, schema, {
+    rows: [1, 2, 3].map(id => ({ id, group: 'old' })), maxRowsPerFile: 1, columnMapping: 'name',
+  });
+  const scanned = new Set();
+  const read = storage.read.bind(storage);
+  storage.read = async (key, ...args) => {
+    if (key.endsWith('.parquet')) {scanned.add(key);}
+    return read(key, ...args);
+  };
+  const options = {
+    on: 'target.id = source.key',
+    sourceSchema: { type: 'struct', fields: [field('key', 'long'), field('group', 'string')] },
+    whenMatched: [{ action: 'update', set: { group: 'source.group' } }],
+  };
+  const merged = await table.merge([{ key: 2n, group: 'new' }, { key: 9223372036854775807n, group: 'large' }], {
+    ...options, whenNotMatched: [{ action: 'insert', values: { id: '4', group: 'source.group' } }],
+  });
+  assert.equal(scanned.size, 1);
+  assert.deepEqual((await merged.read()).sort((a, b) => a.id - b.id), [
+    { id: 1, group: 'old' }, { id: 2, group: 'new' }, { id: 3, group: 'old' }, { id: 4, group: 'large' },
+  ]);
+  const removed = await merged.merge([{ key: 2n, group: 'kept' }], {
+    ...options, whenNotMatchedBySource: [{ action: 'delete' }],
+  });
+  assert.deepEqual(await removed.read(), [{ id: 2, group: 'kept' }]);
 });
 
 test('a required equality stays indexed alongside compound SQL conditions', () => {

@@ -412,8 +412,10 @@ console.log(await result.operationMetrics());
 expressions use the target alias. Set `evolveSchema: true` with `sourceSchema`
 to add incoming columns.
 
-Delta indexes a same-type equality between top-level source and target
-columns when every match requires that equality. For example,
+Delta indexes equality between top-level source and target columns when
+every match requires that equality. The types can be identical or any
+combination of `byte`, `short`, `integer` and `long`. A source ID outside the
+target type's range can still trigger `whenNotMatched`. For example,
 `source.id = target.id AND (target.seq IS NULL OR source.seq > target.seq)`
 checks the full condition only for matching IDs. This also works with
 `IN`, `BETWEEN`, casts and arithmetic. A cast on an unrelated pair may

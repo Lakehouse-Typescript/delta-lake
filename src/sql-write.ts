@@ -1,6 +1,7 @@
 import { variantDecode } from 'parquet-typescript/internal';
 import { DeltaError, requireDefined } from './errors.js';
-import { dateFromEpochDays, decimalString, isRecord, own, VARIANT_NULL, type Row } from './schema.js';
+import { dateFromEpochDays, decimalString, integerKeyConverter, isNumberOrBigint, isRecord, own, VARIANT_NULL, type DeltaSchema, type Row } from './schema.js';
+import { membership } from './merge-join.js';
 import { deltaSource, type DeltaSqlSourceOptions, type SqlScanPredicate } from './sql.js';
 import { sqlColumn, type SqlValue } from './sql-values.js';
 import type { DeltaTable } from './table.js';
@@ -27,7 +28,7 @@ interface Insert extends Controls {
 interface Merge<Source extends Values> extends Controls {
   type: 'merge';
   rows: AsyncIterable<Source, unknown, unknown>;
-  keys: readonly { column: string; evaluate(row: Source): unknown; sourceType: string }[];
+  keys: readonly { column: string; evaluate(row: Source): unknown; sourceType: string; nullsMatch?: boolean }[];
   onMatch?: (target: Target, source: Source) => boolean;
   matched?: (target: Target, source: Source) => Action | undefined;
   bySource?: (target: Target) => Action | undefined;
@@ -128,25 +129,39 @@ async function* batches(request: Insert, size: number): AsyncGenerator<Streaming
   if (rowCount) {yield {rowCount, columns};}
 }
 
+function mergeKey<Source extends Values>(schema: DeltaSchema, keys: Merge<Source>['keys']) {
+  for (const key of keys) {
+    const type = schema.fields.find(field => field.name === key.column)?.type;
+    if (!type) {continue;}
+    if ((type === 'string' || type === 'boolean') && type === key.sourceType) {return key;}
+    if (key.sourceType !== 'integer' && key.sourceType !== 'bigint') {continue;}
+    const convert = integerKeyConverter(type);
+    if (convert) {
+      return {...key, evaluate(row: Source) {
+        const value = key.evaluate(row);
+        return isNumberOrBigint(value) ? convert(value) : value;
+      }};
+    }
+  }
+}
+
 async function mergeRows<Source extends Values>(table: DeltaTable, request: Merge<Source>, convert: (row: Row) => Target) {
   const matches = request.onMatch ?? invalid('Delta SQL MERGE requires a bound ON expression');
   const {signal} = request;
   const source: Source[] = [];
   const seen = new Set<number>();
-  const fields = table.schema.fields;
-  // Restrict indexing to keys with the same representation on both sides.
-  const key = request.keys.find(k => fields.some(f => f.name === k.column && (
-    f.type === 'string' && k.sourceType === 'string' || f.type === 'boolean' && k.sourceType === 'boolean' ||
-    f.type === 'integer' && k.sourceType === 'integer' || f.type === 'long' && k.sourceType === 'bigint'
-  )));
+  const key = mergeKey(table.schema, request.keys);
   const index = new Map<unknown, number[]>();
   for await (const row of request.rows) {
     signal?.throwIfAborted();
     const value = key?.evaluate(row);
+    const position = source.length;
+    source.push(row);
+    // Older callers omit nullsMatch. In that case onMatch decides null equality.
+    if (key && (value === undefined || value === null && key.nullsMatch === false)) {continue;}
     let group = index.get(value);
     if (!group) {group = []; index.set(value, group);}
-    group.push(source.length);
-    source.push(row);
+    group.push(position);
   }
   function select(row: Row) {
     const target = convert(row);
@@ -172,7 +187,11 @@ async function mergeRows<Source extends Values>(table: DeltaTable, request: Merg
     const values = seen.has(i) ? undefined : request.byTarget?.(row);
     return values ? [patch(values)] : [];
   });
-  return table._mergeSql(source.length, select, inserts, signal ? {signal} : {}, Boolean(request.matched || request.bySource));
+  return table._mergeSql(source.length, {
+    transform: select, inserts, modifiesTarget: Boolean(request.matched || request.bySource),
+    hasBySource: Boolean(request.bySource),
+    filePredicate: key && !request.bySource ? membership(key.column, index.keys()) : undefined,
+  }, signal ? {signal} : {});
 }
 
 /** Register an evolving Delta table while each SQL statement reads one immutable snapshot. */

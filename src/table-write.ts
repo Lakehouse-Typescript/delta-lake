@@ -21,7 +21,7 @@ import { schemaBackedReadRow } from './read-row.js';
 import { DeltaTableAppend, isRowInput, type WriteInput, type WriteResult } from './table-append.js';
 import { throwIfAborted } from './progress.js';
 import { queueRewrite, waitForWriteRetry, writeRetryCount } from './write-retry.js';
-import { expressionMerge, boundMerge } from './table-merge-expressions.js';
+import { expressionMerge, boundMerge, type MergePlan, type SqlMergePlan } from './table-merge-expressions.js';
 import { catalogMaintenance } from './catalog-storage.js';
 import {
   validateMergePolicy, validateMergeFields, validateEvolutionKeys, sourceNormalizer, collectMergeSourceRows,
@@ -325,7 +325,7 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
   }
 
   private async _mergeExpression(source: readonly Row[], options: ExpressionMergeOptions<RowType>): Promise<Self> {
-    const { schema, metadata, protocol, active } = this._state;
+    const { schema, metadata, protocol } = this._state;
     if (options.evolveSchema !== undefined && typeof options.evolveSchema !== 'boolean') {
       throw new DeltaError('INVALID_ARGUMENT', 'Expected a boolean Delta merge schema evolution setting');
     }
@@ -339,28 +339,24 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
     const removesFiles = Boolean(options.whenMatched?.length || options.whenNotMatchedBySource?.length);
     const expressions = checkWriter(extra?.protocol ?? protocol, extra?.metadata ?? metadata, nextSchema, removesFiles, options.timeZone);
     const merge = expressionMerge(source, options, schema, nextSchema, evolution, expressions);
-    const scan = merge.filePredicate ? pruneMergeFiles(merge.filePredicate, schema, active, metadata, protocol) : undefined;
-    const files = scan?.files ?? (source.length || options.whenNotMatchedBySource?.length ? active.values() : []);
-    return this._commitMerge(merge, source.length, files, expressions, options, nextSchema, extra, scan?.candidates);
+    return this._commitMerge(merge, source.length, expressions, options, nextSchema, extra);
   }
 
   /** @internal Commit a SQL engine's bound expressions through the native rewrite path. */
-  async _mergeSql(
-    sourceCount: number, select: (row: Row) => Row | null | undefined, unmatched: () => Row[],
-    options: WriteOptions, modifiesTarget: boolean,
-  ): Promise<Self> {
-    const { protocol, metadata, schema, active } = this._state;
-    const expressions = checkWriter(protocol, metadata, schema, modifiesTarget, options.timeZone);
-    return this._commitMerge(boundMerge(schema, expressions, select, unmatched), sourceCount, active.values(), expressions, options, schema);
+  async _mergeSql(sourceCount: number, plan: SqlMergePlan, options: WriteOptions): Promise<Self> {
+    const { protocol, metadata, schema } = this._state;
+    const expressions = checkWriter(protocol, metadata, schema, plan.modifiesTarget, options.timeZone);
+    return this._commitMerge(boundMerge(schema, expressions, plan), sourceCount, expressions, options, schema);
   }
 
   private async _commitMerge(
-    merge: Pick<ReturnType<typeof expressionMerge>, 'transform' | 'inserts'>, sourceCount: number,
-    files: Iterable<AddFile, void, unknown>, expressions: ReturnType<typeof checkWriter>, options: WriteOptions,
-    nextSchema: MergeSetup['nextSchema'], extra?: MergeSetup['extra'], candidates?: MergeSetup['candidates'],
+    merge: MergePlan, sourceCount: number, expressions: ReturnType<typeof checkWriter>, options: WriteOptions,
+    nextSchema: MergeSetup['nextSchema'], extra?: MergeSetup['extra'],
   ): Promise<Self> {
-    const schema = this._state.schema;
-    const plan = await this._collectRewrites(merge.transform, undefined, files, expressions, options.timeZone, options.signal, candidates);
+    const { schema, active, metadata, protocol } = this._state;
+    const scan = merge.filePredicate ? pruneMergeFiles(merge.filePredicate, schema, active, metadata, protocol) : undefined;
+    const files = scan?.files ?? (sourceCount || merge.hasBySource ? active.values() : []);
+    const plan = await this._collectRewrites(merge.transform, undefined, files, expressions, options.timeZone, options.signal, scan?.candidates);
     plan.rowMetrics.source = sourceCount;
     const changeData = this._changeData();
     const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {

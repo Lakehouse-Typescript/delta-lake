@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTable, openTable } from '../dist/index.js';
+import { createTable, FileStorage, openTable } from '../dist/index.js';
 import { writableDeltaSource } from '../dist/sql.js';
 import { tempDirectory } from './temp-directory.mjs';
 
@@ -61,6 +61,63 @@ test('SQL mutations preserve native change rows and reject ambiguous merges atom
   const table = await openTable(path);
   const changes = await Array.fromAsync(table.changes(2, 2));
   assert.deepEqual(changes.map(r => r._change_type).sort(), ['insert', 'update_postimage', 'update_preimage']);
+});
+
+test('SQL MERGE indexes mixed integer keys and prunes only when unmatched targets are irrelevant', async t => {
+  const storage = new FileStorage(await tempDirectory(t, 'delta-sql-merge-'), {syncWrites: false});
+  const table = await createTable(storage, schema, {
+    rows: [1, 2, 3].map(id => ({id, amount: 0})), maxRowsPerFile: 1,
+  });
+  const source = writableDeltaSource(table);
+  const scanned = new Set();
+  const readFile = storage.read.bind(storage);
+  storage.read = async (key, ...args) => {
+    if (key.endsWith('.parquet')) {scanned.add(key);}
+    return readFile(key, ...args);
+  };
+  let pairs = 0;
+  const merge = {
+    type: 'merge', keys: [{column: 'id', evaluate: row => row[0], sourceType: 'bigint'}],
+    onMatch: ([id], [key]) => {pairs++; return BigInt(id) === key;},
+    matched: (_, [, amount]) => ({type: 'update', values: {amount}}),
+  };
+  const result = await source.mutate({
+    ...merge, rows: rows([2n, 42], [9007199254740993n, 7]),
+    byTarget: ([, amount]) => ({id: 4, amount}),
+  });
+  assert.equal(pairs, 1);
+  assert.equal(scanned.size, 1);
+  assert.equal(result.rowsAffected, 2n);
+  assert.deepEqual(await read(source), [[1, 0], [2, 42], [3, 0], [4, 7]]);
+  await source.mutate({...merge, rows: rows([2n, 9]), bySource: () => ({type: 'delete'})});
+  assert.deepEqual(await read(source), [[2, 9]]);
+  await source.mutate({...merge, rows: rows(), bySource: () => ({type: 'delete'})});
+  assert.deepEqual(await read(source), []);
+});
+
+test('SQL MERGE skips ordinary null keys and preserves null-safe equality', async t => {
+  const nullable = {type: 'struct', fields: [{...schema.fields[0], type: 'long', nullable: true}, schema.fields[1]]};
+  const path = await tempDirectory(t, 'delta-sql-null-keys-');
+  const source = writableDeltaSource(await createTable(path, nullable, {
+    rows: [{id: null, amount: 0}, {id: 7n, amount: 0}],
+  }));
+  for (const nullsMatch of [false, true]) {
+    let pairs = 0;
+    const result = await source.mutate({
+      type: 'merge', rows: rows([null, 1], [7, 2]),
+      keys: [{column: 'id', evaluate: row => row[0], sourceType: 'integer', nullsMatch}],
+      onMatch: ([id], [key]) => {
+        pairs++;
+        return key === null ? nullsMatch && id === null : BigInt(key) === id;
+      },
+      matched: (_, [, amount]) => ({type: 'update', values: {amount}}),
+    });
+    assert.equal(pairs, nullsMatch ? 2 : 1);
+    assert.equal(result.rowsAffected, BigInt(pairs));
+    const table = await openTable(path);
+    assert.deepEqual(await table.read({where: 'id IS NULL'}), [{id: null, amount: Number(nullsMatch)}]);
+    assert.deepEqual(await table.read({where: 'id = 7'}), [{id: 7n, amount: 2}]);
+  }
 });
 
 test('validates empty SQL sources and advertises generated columns', async t => {
