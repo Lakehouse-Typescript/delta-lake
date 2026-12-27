@@ -3,7 +3,7 @@ import { isRowRecord, type Row } from './schema.js';
 
 // Observe every supplied rejection before the first storage await, including
 // siblings of an invalid value. Accessors and one-shot streams stay lazy.
-export function checkWriteValues(values: readonly unknown[]): void {
+export function checkWriteColumns(columns: readonly ArrayLike<unknown>[]): void {
   let invalid = false;
   let seen: WeakSet<object> | undefined;
   function visit(value: unknown, nested = false): void {
@@ -23,8 +23,16 @@ export function checkWriteValues(values: readonly unknown[]): void {
       if (descriptor && 'value' in descriptor) {visit(descriptor.value, true);}
     }
   }
-  for (const value of values) {visit(value);}
+  // Captured vectors are owned, dense arrays. Avoid enumerating their index keys.
+  for (const column of columns) {
+    if (ArrayBuffer.isView(column)) {continue;}
+    for (let index = 0; index < column.length; index++) {visit(column[index]);}
+  }
   if (invalid) {throw new DeltaError('INVALID_ARGUMENT', 'Expected synchronous Delta write values');}
+}
+
+export function checkWriteValues(values: readonly unknown[]): void {
+  checkWriteColumns([values]);
 }
 
 export function captureRows(input: readonly unknown[]): Row[] {

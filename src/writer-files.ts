@@ -1,7 +1,7 @@
 import { DeltaError, requireDefined } from './errors.js';
 import { types } from 'node:util';
 import { flatColumnNormalizer, flatRowNormalizer } from './flat-row-normalizer.js';
-import { checkWriteValues } from './write-input.js';
+import { checkWriteColumns } from './write-input.js';
 import { ClusteringStatisticsCollector } from './clustering.js';
 import type { ClusteringColumn, ClusteringStatistics } from './clustering.js';
 import type { EncodedParquet, WriteColumn } from './parquet-write-types.js';
@@ -51,8 +51,8 @@ export function captureColumnarInput(input: ColumnarBatch): ColumnarBatch {
     if (values.length !== rowCount) {throw new DeltaError('INVALID_ARGUMENT', `Column ${name} has an invalid vector length`);}
     entries.push([name, values]);
   }
+  checkWriteColumns(entries.map(([, values]) => values));
   const captured: ColumnarBatch = { rowCount, columns: Object.fromEntries(entries) };
-  checkWriteValues([captured.columns]);
   capturedColumnarInputs.add(captured);
   return captured;
 }
