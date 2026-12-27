@@ -133,6 +133,17 @@ The project also provides `npm run test:bun`, `npm run test:deno`, and
 `npm run test:race`. Spark and delta-rs are used in the comparison suites.
 See the [parity suite guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/parity/README.md) for setup instructions.
 
+### Check which files a merge reads
+
+Use composite keys to narrow candidate files with independent column bounds.
+The pruning fixtures keep files with unknown bounds and check equivalent
+UTF-8 keys against the merge predicate.
+
+```sh
+npm run build
+node --test test/merge-pruning.test.mjs
+```
+
 ## Lakehouse TypeScript ecosystem
 
 Open-source data infrastructure libraries for TypeScript and JavaScript.
