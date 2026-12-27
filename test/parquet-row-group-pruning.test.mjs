@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { createTable, FileStorage, openTable } from '../dist/index.js';
 import { readColumnRanges, readDataRows, writeDataRows } from '../dist/parquet.js';
 import { prepareRowFilterScan } from '../dist/row-filter.js';
 import { parquetMetadata, rewriteParquetMetadata } from './parquet-utils.mjs';
+import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type) => ({ name, type, nullable: true, metadata: {} });
 const fields = [field('id', 'integer'), field('label', 'string'), field('payload', 'string')];
@@ -48,6 +50,39 @@ test('skips row groups using Parquet bounds while preserving SQL null semantics'
   assert.deepEqual(selected.result, [rows[312]]);
   assert.ok(selected.transferred < all.transferred * 0.75,
     `selected ${selected.transferred} bytes, full scan ${all.transferred} bytes`);
+});
+
+test('vector deletes and updates skip unrelated groups and retain earlier deletes in those groups', async t => {
+  class CountingStorage extends FileStorage {
+    transferred = 0;
+    async read(path, range, signal) {
+      const data = await super.read(path, range, signal);
+      if (path.startsWith('part-')) {this.transferred += data.length;}
+      return data;
+    }
+  }
+  const storage = new CountingStorage(await tempDirectory(t, 'delta-vector-pruning-'));
+  let table = await createTable(storage, schema, { deletionVectors: true, changeDataFeed: true });
+  table = await table.setProperties({
+    'delta.parquet.compression.codec': 'uncompressed', 'delta.parquet.row-group-size-bytes': '64000',
+  });
+  table = await table.append(rows);
+  const [file] = table.files();
+  const start = table.version + 1n;
+  for (const id of [2, 650, 312]) {
+    storage.transferred = 0;
+    table = id === 650
+      ? await table.update({ where: { op: 'eq', column: 'id', value: id }, values: { label: 'changed' } })
+      : await table.delete({ where: `id = ${id}` });
+    assert.ok(storage.transferred < Number(file.size) / 2, `id ${id} read ${storage.transferred} of ${file.size} bytes`);
+  }
+  const latest = await openTable(storage);
+  assert.equal(Number(latest.files().find(entry => entry.path === file.path).deletionVector.cardinality), 3);
+  const visible = await latest.read();
+  assert.deepEqual(visible.filter(row => row.id !== 650), rows.filter(row => ![2, 650, 312].includes(row.id)));
+  assert.deepEqual(visible.filter(row => row.id === 650), [{ ...rows[650], label: 'changed' }]);
+  const changes = await Array.fromAsync(latest.changes(start), row => [row.id, row._change_type]);
+  assert.deepEqual(changes, [[2, 'delete'], [650, 'update_preimage'], [650, 'update_postimage'], [312, 'delete']]);
 });
 
 test('reads groups with missing bounds and keeps physical row positions', async () => {

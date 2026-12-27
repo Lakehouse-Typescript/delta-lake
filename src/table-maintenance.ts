@@ -1,11 +1,11 @@
 import { mapInBatches } from './async-batches.js';
-import { DeltaError, DeltaVersionError } from './errors.js';
+import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
 import { clusteringDomain, parseClusteringColumns, type ClusteringColumn } from './clustering.js';
 import { deletionMask } from './deletion-vector.js';
 import { assertSnapshotIdentity, commitTimestamp, listLog, replayChangeCommits } from './log.js';
 import type { SnapshotState } from './log.js';
 import { ensureDataExists, metadataCleanupCandidates, removeMetadataCleanupCandidates, removeVacuumCandidates, vacuumCandidates, type VacuumOptions } from './maintenance.js';
-import { dataFileRowCount, readDataRows } from './parquet.js';
+import { dataFileRowCount, readDataBatches, readDataRows } from './parquet.js';
 import { actionKey, changeDataEnabled, checkWriter, columnMapping, columnMappingMaxId, inCommitTimestampsEnabled, schemaJson, readSchema, versionNumber, type Action, type AddFile, type ChangeFile, type Metadata, type Protocol } from './protocol.js';
 import { schemaBackedReadRow } from './read-row.js';
 import { containsType, own } from './schema.js';
@@ -100,12 +100,13 @@ async function restoredFileAction(
   schema: DeltaSchema, metadata: Metadata, protocol: Protocol, clusteringColumns: readonly ClusteringColumn[] | undefined,
 ): Promise<Action | undefined> {
   await ensureDataExists(storage, file.path);
-  if (file.deletionVector) {await deletionMask(storage, file.deletionVector);}
+  const count = file.deletionVector ? await dataFileRowCount(storage, file) : undefined;
+  if (file.deletionVector && count !== undefined) {(await deletionMask(storage, file.deletionVector)).assertFits(count);}
   if (active.has(key)) {return;}
   let stats = file.stats;
   if (clusteringColumns?.length) {
     stats = (await clusterStatisticsForFile(storage, file, schema, metadata, protocol, clusteringColumns)).stats;
-  } else if (file.deletionVector) {stats = statsForDeletionVector(file, await dataFileRowCount(storage, file));}
+  } else if (count !== undefined) {stats = statsForDeletionVector(file, count);}
   const { stats_parsed: _, ...add } = file;
   const restoredFile = { ...add };
   delete restoredFile.stats;
@@ -127,6 +128,36 @@ async function restoredFileActions(
 }
 
 type ProjectChange = (row: Row, kind: ChangeType) => ChangeRow;
+
+async function* vectorChanges(
+  storage: DeltaStorage, original: AddFile, added: AddFile, schema: DeltaSchema, metadata: Metadata,
+  mode: ReturnType<typeof columnMapping>, project: ProjectChange,
+): AsyncGenerator<ChangeRow, void, unknown> {
+  const { deletionVector, ...physical } = original;
+  if (!deletionVector && !added.deletionVector) {return;}
+  const [before, after] = await Promise.all([
+    deletionVector && deletionMask(storage, deletionVector),
+    added.deletionVector && deletionMask(storage, added.deletionVector),
+  ]);
+  // Scan the shared Parquet file once. Only materialize rows whose visibility changed.
+  const kinds: ChangeType[] = [];
+  const batches = readDataBatches(storage, physical, schema.fields, metadata.partitionColumns, mode, undefined, {
+    onRowCount(count) {
+      before?.assertFits(count);
+      after?.assertFits(count);
+    },
+    physicalFilter(position) {
+      const wasDeleted = before?.has(position) ?? false;
+      if (wasDeleted === (after?.has(position) ?? false)) {return false;}
+      kinds.push(wasDeleted ? 'insert' : 'delete');
+      return true;
+    },
+  });
+  for await (const rows of batches) {
+    for (const [index, row] of rows.entries()) {yield project(row, requireDefined(kinds[index]));}
+    kinds.length = 0;
+  }
+}
 
 async function assertChangeIdentity(
   storage: DeltaStorage, pinned: SnapshotState, version: bigint, metadata: Metadata, actions: readonly Action[],
@@ -263,19 +294,13 @@ async *changes(start: number | bigint, end: number | bigint = this.version): Asy
           const file = originals.get(actionKey(remove));
           if (!file) {throw new DeltaError('INVALID_OPERATION', `Missing original Delta file for change feed: ${remove.path}`);}
           const added = addedByPath.get(file.path);
-          const newMask = added?.deletionVector && await deletionMask(this._storage, added.deletionVector);
-          const deleted = added ? (index: number) => newMask?.has(index) ?? false : undefined;
-          for await (const row of readDataRows(this._storage, file, schema.fields, metadata.partitionColumns, mode,
-            undefined, { physicalFilter: deleted })) {
-            yield project(row, 'delete');
+          if (added) {
+            replaced.add(added.path);
+            yield* vectorChanges(this._storage, file, added, schema, metadata, mode, project);
+            continue;
           }
-          if (!added) {continue;}
-          replaced.add(added.path);
-          if (!file.deletionVector) {continue;}
-          const oldMask = await deletionMask(this._storage, file.deletionVector);
-          for await (const row of readDataRows(this._storage, added, schema.fields, metadata.partitionColumns, mode,
-            undefined, { physicalFilter: (index) => oldMask.has(index) })) {
-            yield project(row, 'insert');
+          for await (const row of readDataRows(this._storage, file, schema.fields, metadata.partitionColumns, mode)) {
+            yield project(row, 'delete');
           }
         }
       }

@@ -67,7 +67,7 @@ function bitmapContainer() {
   return bitmap;
 }
 
-function duplicateBucketKeys() {
+function twoBuckets() {
   const bitmap = new Uint8Array(56);
   const view = new DataView(bitmap.buffer);
   view.setUint32(0, 1681511377, true);
@@ -79,14 +79,14 @@ function duplicateBucketKeys() {
   view.setUint16(26, 0, true);
   view.setUint32(28, 16, true);
   view.setUint16(32, 1, true);
-  view.setUint32(34, 0, true);
+  view.setUint32(34, 1, true);
   view.setUint32(38, 12346, true);
   view.setUint32(42, 1, true);
   view.setUint16(46, 0, true);
   view.setUint16(48, 0, true);
   view.setUint32(50, 16, true);
   view.setUint16(54, 2, true);
-  return inline(bitmap, 2);
+  return bitmap;
 }
 
 test('decodes array, run, bitmap, and high bucket deletion containers', async () => {
@@ -108,6 +108,40 @@ test('decodes array, run, bitmap, and high bucket deletion containers', async ()
   const highMask = await deletionMask(storage, high);
   assert.equal(highMask.has(4), false);
   assert.equal(highMask.has(0x1_0000_0000 + 4), true);
+  for (const [mask, last] of [[arrayMask, 7], [runMask, 7], [bitmapMask, 4096], [highMask, 0x1_0000_0000 + 4]]) {
+    mask.assertFits(BigInt(last + 1));
+    assert.throws(() => mask.assertFits(BigInt(last)), { deltaCode: 'CORRUPT_DATA' });
+  }
+});
+
+test('reads the Rust Kernel inline tail and the Spark empty vector without accepting malformed groups', async () => {
+  const storage = new MemoryStorage();
+  const empty = { storageType: 'i', pathOrInlineDv: '', sizeInBytes: 0, cardinality: 0n };
+  assert.equal((await deletionMask(storage, empty)).has(0), false);
+  await assert.rejects(deletionMask(storage, { ...empty, cardinality: 1 }), { deltaCode: 'CORRUPT_DATA' });
+
+  // Delta Kernel's cdf-table-with-dv version 5 stores row 3 in a two-byte tail.
+  const prefix = '^Bg9^0rr910000000000iXQKl0rr91000005c8Xg';
+  const vector = { storageType: 'i', sizeInBytes: 34, cardinality: 1, pathOrInlineDv: prefix + '##093' };
+  const mask = await deletionMask(storage, vector);
+  assert.deepEqual([2, 3, 4].map(index => mask.has(index)), [false, true, false]);
+  // Rust z85 encodings of a run and a run followed by a second array container.
+  const run = await deletionMask(storage, {
+    storageType: 'i', sizeInBytes: 31, cardinality: 3, pathOrInlineDv: '^Bg9^0rr910000000000j1{Tm0rr9300966#0062',
+  });
+  const mixed = await deletionMask(storage, {
+    storageType: 'i', sizeInBytes: 37, cardinality: 4, pathOrInlineDv: '^Bg9^0rr910000000000j1{Wn0rr93009610096600ieB###21',
+  });
+  assert.deepEqual([4, 5, 6, 7, 8].map(index => run.has(index)), [false, true, true, true, false]);
+  assert.equal(mixed.has(5), true);
+  assert.equal(mixed.has(0x1abcd), true);
+  assert.equal(mixed.has(0x1abce), false);
+  for (const suffix of ['###93', '#0093', '##ZZZ', '##0_3']) {
+    await assert.rejects(deletionMask(storage, { ...vector, pathOrInlineDv: prefix + suffix }), { deltaCode: 'CORRUPT_DATA' });
+  }
+  assert.throws(() => deletionVectorPath({ storageType: 'u', pathOrInlineDv: '0'.repeat(15) + '##093' }),
+    { deltaCode: 'CORRUPT_DATA' });
+  await assert.rejects(deletionMask(storage, { ...vector, cardinality: 1.5 }), { deltaCode: 'CORRUPT_DATA' });
 });
 
 test('resolves deletion vector paths and checks inline and sidecar integrity', async () => {
@@ -122,6 +156,22 @@ test('resolves deletion vector paths and checks inline and sidecar integrity', a
   const sidecarMask = await deletionMask(storage, prepared.descriptor);
   assert.equal(sidecarMask.has(4999), true);
   assert.equal(sidecarMask.has(5000), false);
+  storage.files.set(prepared.sidecar.key, prepared.sidecar.bytes.subarray(0, -1));
+  await assert.rejects(deletionMask(storage, prepared.descriptor), { deltaCode: 'CORRUPT_DATA' });
+
+  const shared = new Uint8Array(2 * prepared.sidecar.bytes.length - 1);
+  const offset = prepared.sidecar.bytes.length;
+  shared.set(prepared.sidecar.bytes);
+  shared.set(prepared.sidecar.bytes.subarray(1), offset);
+  const ranges = [];
+  const second = await deletionMask({
+    async read(_key, { start, end }) {
+      ranges.push([start, end]);
+      return shared.subarray(start, end);
+    },
+  }, { ...prepared.descriptor, offset });
+  assert.equal(second.has(4999), true);
+  assert.deepEqual(ranges, [[0, 1], [offset, shared.length]]);
 
   const badChecksum = prepared.sidecar.bytes.slice();
   badChecksum[badChecksum.length - 1] ^= 1;
@@ -139,11 +189,35 @@ test('resolves deletion vector paths and checks inline and sidecar integrity', a
   await assert.rejects(deletionMask(storage, { storageType: 'i', pathOrInlineDv: '#####', sizeInBytes: 12, cardinality: 0 }), /Invalid Z85 deletion vector group/);
 });
 
+test('reports truncated buckets, container headers and runs as corrupt data', async () => {
+  const storage = new MemoryStorage();
+  const corrupt = { deltaCode: 'CORRUPT_DATA' };
+  const buckets = twoBuckets();
+  const mask = await deletionMask(storage, inline(buckets, 2));
+  assert.equal(mask.has(1), true);
+  assert.equal(mask.has(0x1_0000_0000 + 2), true);
+  for (let end = 0; end < buckets.length; end++) {
+    await assert.rejects(deletionMask(storage, inline(buckets.subarray(0, end), 2)), corrupt);
+  }
+  const run = runContainer();
+  for (let end = 0; end < run.length; end++) {
+    await assert.rejects(deletionMask(storage, roaring64(run.subarray(0, end), 3)), corrupt);
+  }
+  const view = new DataView(run.buffer);
+  view.setUint16(7, 1, true); // The run contains three rows, the header declares two.
+  await assert.rejects(deletionMask(storage, roaring64(run, 2)), corrupt);
+  view.setUint16(7, 2, true);
+  view.setUint16(11, 65535, true);
+  await assert.rejects(deletionMask(storage, roaring64(run, 3)), corrupt);
+});
+
 test('rejects malformed roaring containers and unsupported sidecar versions', async () => {
   const storage = new MemoryStorage();
   const malformed = roaring64(runContainer(), 4);
   await assert.rejects(deletionMask(storage, malformed), /Invalid Roaring bitmap/);
-  await assert.rejects(deletionMask(storage, duplicateBucketKeys()), /Invalid Roaring bitmap/);
+  const duplicate = twoBuckets();
+  new DataView(duplicate.buffer).setUint32(34, 0, true);
+  await assert.rejects(deletionMask(storage, inline(duplicate, 2)), /Invalid Roaring bitmap/);
   await assert.rejects(deletionMask(storage, inline(new Uint8Array(12), 0)), /Unsupported Delta deletion vector bitmap format/);
 
   const oversized = new Uint8Array(8);

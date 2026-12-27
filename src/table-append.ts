@@ -40,6 +40,23 @@ function reuseMetrics(staged: StagedWrite | undefined) {
   return { reusedFiles: staged?.paths.length ?? 0, reusedBytes: staged?.metrics.bytes ?? 0 };
 }
 
+function trackStream(source?: BatchSource) {
+  let started = false;
+  return {
+    batches: source && (async function* () {
+      started = true;
+      for await (const batch of source) {yield batch;}
+    })(),
+    canRefresh(staged: boolean, transactional: boolean) {
+      return !started || staged || transactional;
+    },
+    canRetry(staged: boolean, skipped: boolean, initial: SnapshotState, current: SnapshotState) {
+      // A competing writer may already have committed this batch along with a schema change.
+      return !source || skipped || ((!started || staged) && sameWriteDefinition(initial, current));
+    },
+  };
+}
+
 export type WriteInput<Options, Field extends string, Fallback extends object> =
   [Options] extends [Readonly<Record<Field, infer Schema extends DeltaSchema>>] ? DeltaWriteRow<Schema> : Fallback;
 export type WriteResult<Options, Field extends string, Unchanged> = Field extends keyof Options
@@ -70,18 +87,7 @@ export abstract class DeltaTableAppend<
     options: StreamingAppendOptions = {},
   ): Promise<Self> {
     validateBatchSource(batches);
-    return this._appendBatches(batches, options);
-  }
-
-  private async _appendBatches(batches: BatchSource, options: StreamingAppendOptions): Promise<Self> {
-    throwIfAborted(options.signal);
-    const transaction = transactionId(options.transaction);
-    let table = this._sameSnapshot();
-    if (transaction) {
-      table = await this._refreshForWrite();
-      if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
-    }
-    return table._append([], options, undefined, batches);
+    return this._append([], options, undefined, batches);
   }
 
   /** Replace every visible row in one commit, including an empty replacement. */
@@ -139,27 +145,26 @@ export abstract class DeltaTableAppend<
     options: StreamingAppendOptions = {},
   ): Promise<Self> {
     validateBatchSource(batches);
-    return this._appendBatches(arrowBatchesToColumnar(batches, this._state.schema), options);
+    return this._append([], options, undefined, arrowBatchesToColumnar(batches, this._state.schema));
   }
 
 /** @internal */
 protected async _append(rows: readonly Row[], options: AppendOptions & BufferOptions, columnar?: ColumnarBatch, batches?: BatchSource): Promise<Self> {
+    throwIfAborted(options.signal);
     const sourceSchema = appendSourceSchema(options, batches);
-    let started = false;
-    const stream = batches && (async function* (source: BatchSource) {
-      started = true;
-      for await (const batch of source) {yield batch;}
-    })(batches);
+    const stream = trackStream(batches);
+    // Capture the marker once, before an asynchronous refresh or a one-shot producer can advance it.
     const transaction = transactionId(options.transaction);
     const retries = writeRetryCount(options.retries, defaultAppendConflictRetries, 'Append');
-    let table: Self = this._sameSnapshot();
+    let table = batches && transaction ? await this._refreshForWrite() : this._sameSnapshot();
+    const initial = table._state;
     let retained: { conflict: StagedWrite; base: SnapshotState } | undefined;
     try {
       for (let attempt = 0; ; attempt++) {
         throwIfAborted(options.signal);
         if (table._state.metadata.id !== this._state.metadata.id) {throw new DeltaError('COMMIT_CONFLICT', 'Delta table identity changed during append');}
         if (transactionCovered(table, transaction)) {return table;}
-        if (noInput(rows, transaction, sourceSchema, columnar, stream)) {return table;}
+        if (noInput(rows, transaction, sourceSchema, columnar, batches)) {return table;}
         try {
           if (retained) {
             const result = await table._write('WRITE', [], { mode: 'Append' }, options, {
@@ -171,7 +176,7 @@ protected async _append(rows: readonly Row[], options: AppendOptions & BufferOpt
           if (columnar !== undefined) {columnar = captureColumnarInput(columnar);}
           if (sourceSchema === undefined) {
             return await table._write('WRITE', rows, { mode: 'Append' }, options, {
-              transaction, columnar, columnarBatches: stream, bufferOptions: options, retainStagedFilesOnConflict: attempt < retries,
+              transaction, columnar, columnarBatches: stream.batches, bufferOptions: options, retainStagedFilesOnConflict: attempt < retries,
             });
           }
           return await table._appendSource(rows, options, columnar, sourceSchema, transaction);
@@ -179,18 +184,19 @@ protected async _append(rows: readonly Row[], options: AppendOptions & BufferOpt
           const staged = stagedWrite(error);
           if (staged?.kind === 'append') {retained = { conflict: staged, base: table._state };}
           if (error instanceof DeltaCommitOutcomeUnknownError) {retained = undefined;}
-          if (!(error instanceof DeltaCommitConflictError) || attempt >= retries || (started && !retained)) {throw error;}
+          if (!(error instanceof DeltaCommitConflictError) || attempt >= retries) {throw error;}
+          if (!stream.canRefresh(Boolean(retained), Boolean(transaction))) {throw error;}
           const conflictVersion = table.version + 1n;
           const backoffMs = await waitForWriteRetry(attempt, options.signal);
           const start = performance.now();
           table = await table._refreshForWrite();
           const refreshMs = performance.now() - start;
-          if (stream && !sameWriteDefinition(this._state, table._state)) {throw error;}
+          const transactionSkipped = transactionCovered(table, transaction);
+          if (!stream.canRetry(Boolean(retained), transactionSkipped, initial, table._state)) {throw error;}
           if (retained && !sameWriteDefinition(retained.base, table._state)) {
             await cleanup(this._storage, retained.conflict.paths);
             retained = undefined;
           }
-          const transactionSkipped = transactionCovered(table, transaction);
           options.onRetry?.({
             retry: attempt + 1, conflictVersion, backoffMs, refreshMs, transactionSkipped,
             ...reuseMetrics(transactionSkipped ? undefined : retained?.conflict),

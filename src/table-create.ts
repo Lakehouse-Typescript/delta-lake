@@ -165,12 +165,15 @@ export async function createTable<RowType extends object = Row>(
 ): Promise<{ storage: DeltaStorage; state: SnapshotState }> {
   throwIfAborted(options.signal);
   validateSchema(initialSchema);
-  const { batches } = options;
-  if ([options.rows, options.columnar, batches].filter(value => value !== undefined).length > 1) {
+  const { rows: input, columnar: vectors, batches } = options;
+  if ([input, vectors, batches].filter(value => value !== undefined).length > 1) {
     throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors, or use batches alone');
   }
+  if (input !== undefined && !Array.isArray(input)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected an array of Delta rows');}
   if (batches !== undefined) {validateBatchSource(batches);}
-  const columnar = options.columnar ? captureColumnarInput(options.columnar) : undefined;
+  const transaction = transactionId(options.transaction);
+  const rows = input === undefined ? [] : Array.from(input, requireRow);
+  const columnar = vectors === undefined ? undefined : captureColumnarInput(vectors);
   const storage = storageFor(location, options);
   if ((await listLog(storage)).latest !== undefined) {throw new DeltaError('INVALID_OPERATION', 'Delta table already exists');}
   const configured = configureCreate(storage, initialSchema, options);
@@ -180,8 +183,8 @@ export async function createTable<RowType extends object = Row>(
   readSchema(protocol, metadata);
   if (options.rowTracking) {rowTrackingFields(protocol, metadata, schema);}
   const actions = await commitPlan(storage, {
-    operation: 'CREATE TABLE', version: 0n, protocol, metadata, schema, rows: (options.rows ?? []).map(requireRow),
-    columnar, inCommitTimestamp, columnarBatches: batches, bufferOptions: options, transaction: transactionId(options.transaction),
+    operation: 'CREATE TABLE', version: 0n, protocol, metadata, schema, rows,
+    columnar, inCommitTimestamp, columnarBatches: batches, bufferOptions: options, transaction,
     actions: [
       { protocol }, { metaData: metadata },
       ...(clusteringColumns === undefined ? [] : [{ domainMetadata: clusteringDomainMetadata(clusteringColumns) }]),

@@ -78,6 +78,7 @@ function validateColumnarInput(input: ColumnarBatch, schema: DeltaSchema) {
 }
 
 function columnarInputShape(input: ColumnarBatch) {
+  if (input == null || typeof input !== 'object') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta columnar batch');}
   const { rowCount, columns } = input;
   if (!Number.isSafeInteger(rowCount) || rowCount < 0) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta columnar row count');}
   if (!isRecord(columns)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta column vectors by name');}

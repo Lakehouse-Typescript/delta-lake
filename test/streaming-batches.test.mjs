@@ -320,6 +320,26 @@ test('releases retained files on incompatible refresh, transaction replay and re
   }
 });
 
+test('recognizes a transaction won by a writer that also adds a nullable column', async t => {
+  const path = await tempDirectory(t, 'delta-stream-evolved-');
+  const table = await createTable(path, schema);
+  const transaction = { appId: 'loader', version: 9n };
+  const sourceSchema = { type: 'struct', fields: [...schema.fields, field('extra', 'string', true)] };
+  let starts = 0;
+  async function* input() {
+    starts++;
+    yield batch(1);
+    await table.append([{ id: 1, label: 'row-1', extra: 'winner' }], { transaction, sourceSchema });
+  }
+  const retries = [];
+  const result = await table.appendBatches(input(), { transaction, onRetry: event => retries.push(event) });
+  assert.equal(starts, 1);
+  assert.equal(result.version, 1n);
+  assert.deepEqual(retries.map(({ transactionSkipped, reusedFiles }) => [transactionSkipped, reusedFiles]), [[true, 0]]);
+  assert.deepEqual(await result.read(), [{ id: 1, label: 'row-1', extra: 'winner' }]);
+  assert.deepEqual((await readdir(path)).filter(name => name.startsWith('part-')), result.files().map(file => file.path));
+});
+
 test('keeps rebased files when the winning commit response is lost', async t => {
   const path = await tempDirectory(t, 'delta-stream-unknown-');
   class UncertainStorage extends FileStorage {

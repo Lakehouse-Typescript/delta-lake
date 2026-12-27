@@ -156,6 +156,7 @@ async function* rewriteFile<RowType extends object>(context: RewriteContext<RowT
       projection: new Set(fields), nullOnly: new Set<DeltaField>(), bindColumns: context.candidates,
       // Copy-on-write retains all rows in touched files. Vectors retain non-matches in place.
       fileOnly: !vector,
+      ...(vector && context.bound ? { mayMatch: context.bound.mayMatch } : {}),
     },
   };
   const defaults = context.tracking ? rowTrackingDefaults(file) : undefined;

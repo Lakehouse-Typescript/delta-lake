@@ -209,6 +209,7 @@ async function prepareBatchRead(
   const footer = await dataFooter(file, storage, path, Boolean(selection.filter?.mayMatch));
   const mask = deletionVector ? await deletionMask(storage, deletionVector, selection.signal) : undefined;
   const count = parquetRowCount(footer.metadata);
+  mask?.assertFits(footer.metadata.num_rows);
   const projection = bindProjection(fields, partitions, mode, footer.tree, partitionValues, unmapped, selection.unmappedFields);
   const columns = batchColumns(projection);
   const projected = columns.length ? projectedFooter(footer) : undefined;
@@ -262,10 +263,18 @@ async function projectGroup(
   context: BatchReadContext, groupIndex: number, physicalRow: number, groupSize: number,
 ): Promise<GroupProjection | undefined> {
   const group = context.metadata.row_groups[groupIndex];
-  if (group && !context.onMaskedRow && context.filter?.mayMatch && !context.filter.mayMatch((field) => {
+  if (group && context.filter?.mayMatch && !context.filter.mayMatch((field) => {
     const node = context.nodes.get(field);
     return parquetGroupStatistics(field, node, group, node !== undefined && context.orderedFields.has(node.element));
-  })) {return;}
+  })) {
+    // A replacement vector must carry forward deletes even in groups skipped by the predicate.
+    if (context.mask && context.onMaskedRow) {
+      for (let position = physicalRow; position < physicalRow + groupSize; position++) {
+        if (context.mask.has(position)) {context.onMaskedRow(position);}
+      }
+    }
+    return;
+  }
   const chunks = await readGroupChunks(context, groupIndex, groupSize);
   const rowEnd = physicalRow + groupSize;
   const accessors = context.projection.map(({ field, name, bind }) => ({

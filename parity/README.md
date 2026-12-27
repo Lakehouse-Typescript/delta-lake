@@ -89,3 +89,24 @@ the Spark adapter uses dynamic partition overwrite directly, while the
 delta-rs adapter builds the matching predicate from incoming partition
 values. The report compares table behavior; generated paths, physical file
 sizes, and unrelated commit metadata can vary by engine.
+
+## Check mixed writers locally
+
+After building the package and installing the Python dependencies, run the
+shared-table scenarios with the Spark settings above. Each run creates its
+own temporary tables.
+
+```sh
+.parity-env/bin/python parity/mixed_writers.py
+.parity-env/bin/python parity/mixed_writers.py --skip-spark --typescript-runtime bun
+```
+
+The recovery scenario interrupts a TypeScript append after staging and again
+after publication. A delta-rs writer adds a column, appends rows and writes a
+checkpoint. The check verifies file cleanup, exact 64-bit transaction versions,
+and a single copy of each row after replay.
+
+The Spark scenario alternates TypeScript and Spark deletes on one Parquet
+file. TypeScript, Spark and delta-rs compare the live rows, schema and change
+feed across inline deletion vectors, sidecars and checkpoints. Use
+`--skip-spark` for the recovery scenario alone.

@@ -101,6 +101,6 @@ test('covers additional invalid deletion vector encodings', async () => {
   await assert.rejects(deletionMask(storage, { storageType: 'i', pathOrInlineDv: '_____', sizeInBytes: 12, cardinality: 0 }), /Z85 deletion vector character/);
   await assert.rejects(deletionMask(storage, { storageType: 'i', pathOrInlineDv: '00000', sizeInBytes: 12, cardinality: 0 }), /inline deletion vector size/);
   const valid = { storageType: 'p', pathOrInlineDv: 'v.bin', sizeInBytes: 12, cardinality: 0 };
-  await assert.rejects(deletionMask(storage, { ...valid, offset: Number.MAX_SAFE_INTEGER }), /Invalid Roaring bitmap/);
+  await assert.rejects(deletionMask(storage, { ...valid, offset: Number.MAX_SAFE_INTEGER }), /Invalid Delta deletion vector offset/);
   assert.equal(z85Alphabet.length, 85);
 });

@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { createTable, openTable } from '../dist/index.js';
+import { createTable, DeltaCommitOutcomeUnknownError, FileStorage, openTable } from '../dist/index.js';
 
 function predicate([operation, column, value]) {
   return (row) => {
@@ -13,10 +13,45 @@ function predicate([operation, column, value]) {
   };
 }
 
+async function streamAppend(path, { rows, transaction, interrupt }) {
+  const failure = new Error('Interrupted stream');
+  let consumed = false;
+  let staged = false;
+  class InterruptedStorage extends FileStorage {
+    async create(key, bytes) {
+      const created = await super.create(key, bytes);
+      if (created && interrupt === 'after' && /^_delta_log\/\d{20}\.json$/.test(key)) {throw failure;}
+      return created;
+    }
+  }
+  function* batches() {
+    consumed = true;
+    for (const row of rows) {
+      yield { rowCount: 1, columns: Object.fromEntries(Object.entries(row).map(([key, value]) => [key, [value]])) };
+      if (interrupt === 'before' && staged) {throw failure;}
+    }
+  }
+  const table = await openTable(new InterruptedStorage(path));
+  try {
+    const next = await table.appendBatches(batches(), {
+      transaction, maxRowsPerFile: 1, onProgress: () => {staged = true;},
+    });
+    return { version: next.version, consumed };
+  } catch (error) {
+    if (error === failure) {return { interrupted: 'before', staged };}
+    if (error instanceof DeltaCommitOutcomeUnknownError && error.cause === failure) {
+      return { interrupted: 'after', version: error.version };
+    }
+    throw error;
+  }
+}
+
 async function run({ op, path, ...args }) {
+  if (op === 'stream_append') {return streamAppend(path, args);}
   if (op === 'create') {
     await createTable(path, args.schema, {
       rows: args.rows, partitionBy: args.partitions, appendOnly: args.appendOnly, changeDataFeed: args.cdf,
+      deletionVectors: args.deletionVectors,
       name: args.name, description: args.description, maxRowsPerFile: args.maxRowsPerFile,
     });
     return;
@@ -40,7 +75,7 @@ async function run({ op, path, ...args }) {
   const table = await openTable(path);
   switch (op) {
     case 'append':
-      return (await table.append(args.rows, { transaction: args.transaction, maxRowsPerFile: args.maxRowsPerFile })).version;
+      return (await table.append(args.rows, { transaction: args.transaction ?? undefined, maxRowsPerFile: args.maxRowsPerFile })).version;
     case 'concurrent_append':
       return Promise.all(args.batches.map(async (rows) => (await table.append(rows)).version));
     case 'overwrite':

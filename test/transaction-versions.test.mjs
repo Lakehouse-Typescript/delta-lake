@@ -13,6 +13,55 @@ const versionName = (version) => String(version).padStart(20, '0');
 
 const directory = (t) => tempDirectory(t, 'delta-transaction-versions-');
 
+test('pins transaction identity before creation and streaming refresh can yield to the producer', async t => {
+  const path = await directory(t);
+  const transaction = { appId: 'orders', version: 1n };
+  const rows = [{ id: 1 }];
+  const creating = createTable(path, schema, { rows, transaction });
+  transaction.version = 2n;
+  rows.length = 0;
+  let table = await creating;
+  assert.equal(table.transactionVersion('orders'), 1n);
+  assert.deepEqual(await table.read(), [{ id: 1 }]);
+  const batch = { rowCount: 1, columns: { id: [2] } };
+  const appending = table.appendBatches([batch], { transaction });
+  transaction.version = 3n;
+  table = await appending;
+  assert.equal(table.transactionVersion('orders'), 2n);
+  const arrows = table.scanArrow({ limit: 1 });
+  const copying = table.appendArrowBatches(arrows, { transaction });
+  transaction.appId = 'another-stream';
+  transaction.version = 99n;
+  table = await copying;
+  assert.equal(table.transactionVersion('orders'), 3n);
+  assert.equal(table.transactionVersion('another-stream'), undefined);
+  const next = await table.append([{ id: 4 }], { transaction: { appId: 'orders', version: 4n } });
+  assert.equal(next.version, 3n);
+  assert.deepEqual((await next.read()).map(row => row.id).sort(), [1, 1, 2, 4]);
+});
+
+test('invalid transaction or create input leaves the application free to replay its batch', async t => {
+  const path = await directory(t);
+  const invalid = { deltaCode: 'INVALID_ARGUMENT' };
+  const transaction = { appId: 'orders', version: 1 };
+  for (const input of [{ rows: null }, { rows: {} }, { columnar: null }, { columnar: false }, { rows: Array(1) }]) {
+    await assert.rejects(createTable(path, schema, { ...input, transaction }), invalid);
+  }
+  await assert.rejects(createTable(path, schema, { transaction: null }), invalid);
+  const table = await createTable(path, schema);
+  let starts = 0;
+  function* batches() {starts++; yield { columns: { id: [1] }, rowCount: 1 };}
+  for (const invalidId of [null, false, 0, '']) {
+    await assert.rejects(table.append([{ id: 1 }], { transaction: invalidId }), invalid);
+    await assert.rejects(table.appendBatches(batches(), { transaction: invalidId }), invalid);
+  }
+  assert.equal(starts, 0);
+  assert.equal((await openTable(path)).version, 0n);
+  const written = await table.appendBatches(batches(), { transaction });
+  assert.equal(written.transactionVersion('orders'), 1n);
+  assert.deepEqual(await written.read(), [{ id: 1 }]);
+});
+
 async function setTransactionTimestamp(path, version, appId, lastUpdated) {
   const filename = join(path, '_delta_log', `${versionName(version)}.json`);
   const actions = (await readFile(filename, 'utf8')).trim()

@@ -137,6 +137,9 @@ console.log(await appended.operationMetrics());
 ### Order transaction versions by stream
 
 Each `appId` tracks the highest committed transaction version for that stream.
+Table creation and appends capture the application ID and version when you
+call the method. Supply both fields together, or omit `transaction` for an
+ordinary write. Pass an explicit empty array to record an empty batch.
 Submit batches in increasing order and await each commit before starting the
 next one for the same ID. Once version 16 commits, Delta treats versions 16
 and below as already processed, even when they contain different rows.
@@ -602,11 +605,17 @@ await identityTable.append([{ event: 'opened' }, { event: 'closed' }]);
   `inCommitTimestamps`, `deletionVectors`, `rowTracking`, and
   `checkpointPolicy` options.
 - Enable change data feed to read row changes with `changes(start, end)`.
-  The method reads change-data files and can derive changes between two file
-  versions when their deletion vectors differ.
+  The method reads change-data files when present. When a commit replaces a
+  deletion vector on the same Parquet file, the reader compares both vectors
+  in one scan. It emits newly deleted rows as `delete` and restored rows as
+  `insert` in physical row order within that file.
 - Read row IDs and commit versions with `read({ includeRowTracking: true })`.
 - For partial row changes, `delete()`, `update()`, and `merge()` can record
   deleted row positions in a deletion vector while keeping the Parquet file.
+  Reads support inline vectors from Spark and Rust Kernel as well as shared
+  sidecar files. Scans and restores check row positions against the Parquet
+  footer. With deletion vectors enabled, `delete()` and `update()` use
+  Parquet statistics to skip row groups that fall outside the predicate.
   When reading these tables from Python with `deltalake`, select the DataFusion
   engine with `table.to_pandas(engine="datafusion")`. Use this engine for
   deletion vector support in place of the default PyArrow reader. See the

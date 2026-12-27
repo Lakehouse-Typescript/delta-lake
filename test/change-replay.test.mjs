@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createTable, FileStorage, openTable, VARIANT_NULL, variantScalarValue } from '../dist/index.js';
-import { readCommit } from '../dist/log.js';
+import { encodeCommit, readCommit } from '../dist/log.js';
+import { prepareDeletionVector } from '../dist/deletion-vector-write.js';
 import { readParquetRecords } from '../dist/parquet.js';
 import { tempDirectory } from './temp-directory.mjs';
 
@@ -20,6 +21,77 @@ class TrackLogReads extends FileStorage {
 }
 
 const storageFor = async (t) => new TrackLogReads(await tempDirectory(t, 'delta-changes-'));
+
+async function replaceVector(storage, table, deletionVector) {
+  const [original] = table.files();
+  const { deletionVector: previous, ...file } = original;
+  const actions = [
+    { remove: { path: file.path, dataChange: true, deletionVector: previous } },
+    { add: { ...file, dataChange: true, deletionVector } },
+  ];
+  assert.equal(await storage.create(...encodeCommit(table.version + 1n, actions)), true);
+  return openTable(storage);
+}
+
+test('replays mixed inserts and deletes from Rust Kernel inline vectors through a checkpoint', async t => {
+  const storage = await storageFor(t);
+  const rows = Array.from({ length: 10 }, (_, id) => ({ id }));
+  const original = await createTable(storage, schema, { changeDataFeed: true, deletionVectors: true, rows });
+  const before = await replaceVector(storage, original, prepareDeletionVector([0, 5]).descriptor);
+  const next = await replaceVector(storage, before, {
+    storageType: 'i', pathOrInlineDv: '^Bg9^0rr910000000000iXQKl0rr91000005c8Xg##093', sizeInBytes: 34, cardinality: 1,
+  });
+  await next.checkpoint();
+  const table = await openTable(storage);
+  const expected = rows.filter(row => row.id !== 3);
+  assert.deepEqual(await table.read(), expected);
+  assert.deepEqual(Array.from((await table.readColumnar()).columns.id), expected.map(row => row.id));
+  const restored = await replaceVector(storage, table, undefined);
+  const changes = await Array.fromAsync(restored.changes(2), row => [Number(row._commit_version), row.id, row._change_type]);
+  assert.deepEqual(changes, [[2, 0, 'insert'], [2, 3, 'delete'], [2, 5, 'insert'], [3, 3, 'insert']]);
+});
+
+test('scans a shared Parquet file and each sidecar once across change batches', async t => {
+  const reads = [];
+  class CountingStorage extends FileStorage {
+    read(key, range, signal) {
+      if (key.endsWith('.bin') || key.endsWith('.parquet')) {reads.push([key, range]);}
+      return super.read(key, range, signal);
+    }
+  }
+  const storage = new CountingStorage(await tempDirectory(t, 'delta-vector-diff-'));
+  const rows = Array.from({ length: 10_000 }, (_, id) => ({ id }));
+  let table = await createTable(storage, schema, { changeDataFeed: true, deletionVectors: true, rows });
+  const sidecars = [];
+  for (const parity of [0, 1]) {
+    const positions = rows.filter(({ id }) => id % 2 === parity).map(({ id }) => id);
+    const { sidecar, descriptor } = prepareDeletionVector(positions);
+    await storage.create(sidecar.key, sidecar.bytes);
+    sidecars.push(sidecar.key);
+    table = await replaceVector(storage, table, descriptor);
+  }
+  reads.length = 0;
+  const changes = await Array.fromAsync(table.changes(2), row => [row.id, row._change_type]);
+  assert.deepEqual(changes, rows.map(({ id }) => [id, id % 2 ? 'delete' : 'insert']));
+  const [file] = table.files();
+  assert.equal(reads.filter(([key]) => key === file.path).length, 1);
+  for (const path of sidecars) {
+    assert.equal(reads.filter(([key]) => key === path).length, 1);
+  }
+});
+
+test('rejects out-of-range deletion positions before returning rows or committing a restore', async t => {
+  const storage = await storageFor(t);
+  const original = await createTable(storage, schema, { changeDataFeed: true, deletionVectors: true, rows: [{ id: 0 }, { id: 1 }] });
+  const invalid = await replaceVector(storage, original, prepareDeletionVector([2]).descriptor);
+  const corrupt = { deltaCode: 'CORRUPT_DATA' };
+  await assert.rejects(invalid.read({ limit: 1 }), corrupt);
+  await assert.rejects(invalid.readColumnar({ columns: [] }), corrupt);
+  await assert.rejects(invalid.changes(1).next(), corrupt);
+  const current = await replaceVector(storage, invalid, undefined);
+  await assert.rejects(current.restore(1), corrupt);
+  assert.equal((await openTable(storage)).version, current.version);
+});
 
 test('a pinned change feed rejects a replacement table before and during replay', async (t) => {
   const root = await tempDirectory(t, 'delta-changes-replaced-');

@@ -382,15 +382,16 @@ export async function validateRowIdHighWaterMark(
 }
 
 export function transactionId(transaction: AppendOptions['transaction']): TransactionId | undefined {
-  if (!transaction) {return;}
-  if (typeof transaction.appId !== 'string' || transaction.appId.length === 0) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a transaction appId');}
-  const { version } = transaction;
+  if (transaction === undefined) {return;}
+  if (transaction === null || typeof transaction !== 'object') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta transaction');}
+  const { appId, version } = transaction;
+  if (typeof appId !== 'string' || appId.length === 0) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a transaction appId');}
   if (typeof version !== 'bigint' && (typeof version !== 'number' || !Number.isSafeInteger(version))) {
     throw new DeltaError('INVALID_ARGUMENT', 'Transaction version must be a safe integer or bigint');
   }
   const long = BigInt(version);
   if (long < minLong || long > maxLong) {throw new DeltaError('INVALID_ARGUMENT', 'Transaction version is outside the signed 64-bit range');}
-  return { appId: transaction.appId, version: long, lastUpdated: Date.now() };
+  return { appId, version: long, lastUpdated: Date.now() };
 }
 
 export function changed(row: Row, type: ChangeType): Row {
