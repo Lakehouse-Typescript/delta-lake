@@ -20,6 +20,8 @@ export function isDeltaError(
 export function isDeltaError(
   error: unknown, ...codes: DeltaError['deltaCode'][]
 ): error is DeltaError {
-  return error instanceof DeltaError &&
-    (codes.length === 0 || codes.includes(error.deltaCode));
+  if (!(error instanceof DeltaError)) {return false;}
+  if (codes.length === 0) {return true;}
+  const code: unknown = error.deltaCode;
+  return codes.some(candidate => candidate === code);
 }
