@@ -4,7 +4,8 @@ import { sameWriteDefinition, stagedWrite, type StagedWrite } from './staged-wri
 import type { WriteExpressions } from './expressions.js';
 import type { SnapshotState } from './log.js';
 import { cleanup } from './writer-commit-utils.js';
-import { minLong, requireRow, rowNormalizer, type DeltaSchema, type Row } from './schema.js';
+import { minLong, rowNormalizer, type DeltaSchema, type Row } from './schema.js';
+import { captureRows } from './write-input.js';
 import type { DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { captureColumnarInput, rowsFromColumns, type ColumnarBatch } from './writer.js';
@@ -77,7 +78,7 @@ export abstract class DeltaTableAppend<
     throwIfAborted(options.signal);
     if (input == null) {throw new DeltaError('INVALID_ARGUMENT', 'Expected rows or a columnar batch');}
     return isRowInput(input)
-      ? this._append(Array.from(input, requireRow), options)
+      ? this._append(captureRows(input), options)
       : this._append([], options, input);
   }
 

@@ -37,12 +37,17 @@ export function requireDefined<T>(value: T): NonNullable<T> {
   return value;
 }
 
+export function observePromise(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || !('then' in value)) {return false;}
+  // Leave data accessors to the normalizer, which owns their validation and error context.
+  const own = Object.getOwnPropertyDescriptor(value, 'then');
+  if (typeof (own ? own.value : value.then) !== 'function') {return false;}
+  void Promise.resolve(value).catch(() => {});
+  return true;
+}
+
 export function requireSynchronous(value: unknown, context: string): void {
-  if (typeof value === 'object' && value !== null && 'then' in value && typeof value.then === 'function') {
-    // Observe rejections even though the calling operation fails synchronously.
-    void Promise.resolve(value).catch(() => {});
-    throw new DeltaError('INVALID_ARGUMENT', `Expected synchronous Delta ${context}`);
-  }
+  if (observePromise(value)) {throw new DeltaError('INVALID_ARGUMENT', `Expected synchronous Delta ${context}`);}
 }
 
 export function hasErrorCode(error: unknown, code: string): boolean {

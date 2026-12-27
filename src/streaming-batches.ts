@@ -1,4 +1,4 @@
-import { DeltaError, requireDefined } from './errors.js';
+import { DeltaError, requireDefined, requireSynchronous } from './errors.js';
 import { serializePartitionForWrite } from './partition.js';
 import { isRecord, normalizeValue, type Row } from './schema.js';
 import type { CommitSettings } from './writer-commit-settings.js';
@@ -54,6 +54,7 @@ function ownValue(value: unknown, budget: { bytes: number }, depth = 0): unknown
   budget.bytes += 8;
   if (typeof value === 'string') {budget.bytes += 16 + 2 * value.length;}
   if (typeof value !== 'object' || value === null) {return value;}
+  requireSynchronous(value, 'streaming value');
   if (depth > 128) {throw new DeltaError('INVALID_ARGUMENT', 'Excessive nesting in streaming input');}
   budget.bytes += 48;
   if (value instanceof Uint8Array) {budget.bytes += value.byteLength; return new Uint8Array(value);}

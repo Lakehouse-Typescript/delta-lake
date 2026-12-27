@@ -443,7 +443,7 @@ function normalizeScalarValue(value: unknown, type: string): unknown {
 }
 
 export function normalizeValue(value: unknown, type: DeltaType, nullable: boolean): unknown {
-  if (value instanceof Promise) {requireSynchronous(value, 'column value');}
+  if (typeof value === 'object' && value !== null) {requireSynchronous(value, 'column value');}
   if (type === 'variant' && value === VARIANT_NULL) {return VARIANT_NULL;}
   if (value === undefined || value === null) {
     if (!nullable) {throw new DeltaError('INVALID_ARGUMENT', 'A non-nullable Delta field is missing or null');}
