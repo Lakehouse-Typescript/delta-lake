@@ -35,6 +35,19 @@ export function preservedVariantBytes(value: unknown): EncodedParquetVariant | u
   return isPreservedVariantValue(value) ? value.encoded : undefined;
 }
 
+// Callback edits must stay separate from projected rows, rewrites and change-feed images.
+export function copyCallbackRow<T extends object>(row: Readonly<T>): T {
+  const copy = { ...row };
+  for (const key in copy) {
+    if (!Object.hasOwn(copy, key)) {continue;}
+    const value = copy[key];
+    if (typeof value === 'object' && value !== null) {
+      Object.defineProperty(copy, key, { value: cloneVariantValue(value) });
+    }
+  }
+  return copy;
+}
+
 function cloneVariantValue(value: unknown, seen = new Map<object, unknown>()): unknown {
   if (value instanceof Date) {return new Date(value.getTime());}
   if (value instanceof Uint8Array) {return new Uint8Array(value);}

@@ -348,12 +348,20 @@ export async function loadSnapshot(
     if (target - first + 1n > BigInt(index.commits.size)) {continue;}
     let replay = new Replay(undefined, isCatalogStorage(storage));
     if (checkpoint) {
+      let recovered: SnapshotState | undefined;
       try {
         replay.apply(await loadCheckpoint(storage, checkpoint, decodeActions, action));
-        if (!replay.protocol || !replay.metadata) {throw new DeltaError('INVALID_METADATA', 'Delta checkpoint is missing protocol or metadata');}
+        recovered = replay.snapshot(checkpoint.version);
       } catch (error) {
-        lastError = error;
-        continue;
+        if (!(error instanceof UnsupportedDeltaFeatureError) || !replay.protocol) {
+          lastError = error;
+          continue;
+        }
+        // A later commit can drop the feature. Check the requested snapshot after replay.
+        if (checkpoint.version === target) {throw error;}
+      }
+      if (recovered?.version === target) {
+        return withStorageIdentity(recovered, identity ?? await storage.directoryIdentity?.('_delta_log'));
       }
     }
     let versions: bigint[];

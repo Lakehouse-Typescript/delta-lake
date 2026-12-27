@@ -1,5 +1,6 @@
 import { DeltaError, requireDefined } from './errors.js';
-import { isRecord, normalizeValue, serializePartition, type Row } from './schema.js';
+import { serializePartitionForWrite } from './partition.js';
+import { isRecord, normalizeValue, type Row } from './schema.js';
 import type { CommitSettings } from './writer-commit-settings.js';
 import type { Plan } from './writer-commit-utils.js';
 import type { ColumnarBatch } from './writer-files.js';
@@ -142,7 +143,7 @@ export async function* coalesce(
       budget.bytes = 8;
       for (let i = 0; i < read.length; i++) {values[i] = ownValue(requireDefined(read[i])(row), budget);}
       const key = !partition.length ? shape : shape + JSON.stringify(partition.map(({ field, index }) =>
-        serializePartition(normalizeValue(values[index], field.type, field.nullable), field)));
+        serializePartitionForWrite(normalizeValue(values[index], field.type, field.nullable), field)));
       while (groups.size && (buffered + budget.bytes > maximum || (!groups.has(key) && groups.size >= capacity))) {
         yield flush(requireDefined(groups.keys().next().value));
       }

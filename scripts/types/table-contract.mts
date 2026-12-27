@@ -1,5 +1,5 @@
-import { createTable, DEFAULT, inferSchema, openTable, s } from '../../src/index.js';
-import type { AppendRetry, DeltaField, DeltaSchema, DeltaStorage } from '../../src/index.js';
+import { createTable, DEFAULT, inferSchema, openTable, s, VARIANT_NULL, variantScalarValue } from '../../src/index.js';
+import type { AppendRetry, DeltaField, DeltaSchema, DeltaStorage, VariantValue } from '../../src/index.js';
 import { openTable as openBrowserTable } from '../../src/browser.js';
 import { deltaSource, writableDeltaSource } from '../../src/sql.js';
 import { SqlSession } from 'iceberg-sql';
@@ -13,6 +13,21 @@ function first<Value>(rows: readonly Value[]): Value {
 }
 
 function expectType<Value>(_value: Value): void {}
+
+export async function checkVariantContract(storage: DeltaStorage): Promise<void> {
+  const schema = s.struct({ payload: s.variant(), extra: s.variant().nullable() });
+  const table = await createTable(storage, schema);
+  await table.append([
+    { payload: VARIANT_NULL, extra: null },
+    { payload: { tags: ['one', null], at: new Date(), blob: Uint8Array.of(1) } },
+    { payload: variantScalarValue({ type: 'decimal', unscaled: 125n, scale: 2 }) },
+  ]);
+  expectType<VariantValue>(first(await table.read()).payload);
+  // @ts-expect-error SQL null requires a nullable column.
+  await table.append([{ payload: null }]);
+  // @ts-expect-error A function is outside the Variant value model.
+  await table.append([{ payload: { value: () => 1 } }]);
+}
 
 export async function checkTableContract(storage: DeltaStorage, dynamicColumn: string, dynamicFields: readonly DeltaField[]): Promise<void> {
   const layout = s.struct({ id: s.integer(), label: s.string().nullable(), at: s.timestamp() });

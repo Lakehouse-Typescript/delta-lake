@@ -1,7 +1,8 @@
 import { DeltaError } from './errors.js';
 import { randomUUID } from 'node:crypto';
 import { maximumColumnId, physicalName } from './protocol.js';
-import { own, serializePartition, visitSchemaFields } from './schema.js';
+import { serializePartitionForWrite } from './partition.js';
+import { own, visitSchemaFields } from './schema.js';
 import type { AddFile, ColumnMappingMode } from './protocol.js';
 import type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 
@@ -49,6 +50,6 @@ export function partitionValuesFor(
   row: Row, partitions: readonly DeltaField[], mapping: ColumnMappingMode,
 ): AddFile['partitionValues'] {
   return Object.fromEntries(partitions.map((field) => [
-    physicalName(field, mapping), serializePartition(own(row, field.name), field),
+    physicalName(field, mapping), serializePartitionForWrite(own(row, field.name), field),
   ]));
 }

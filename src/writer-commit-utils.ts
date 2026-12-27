@@ -6,7 +6,8 @@ import { ClusteringStatisticsCollector } from './clustering.js';
 export { fileRowCount } from './parquet-file.js';
 import { physicalName, versionName } from './protocol.js';
 import type { Action, AddFile, ColumnMappingMode, Metadata, Protocol, TransactionId } from './protocol.js';
-import { serializePartition, signedLongValue } from './schema.js';
+import { serializePartitionForWrite } from './partition.js';
+import { signedLongValue } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import type { WriteExpressions } from './expressions.js';
 import type { ProgressCallback } from './progress.js';
@@ -132,8 +133,8 @@ export function byPartition(
   const names = partitions.map((field) => physicalName(field, mapping));
   const groups = new Map<string | null, { values: AddFile['partitionValues']; rows: Row[] }>();
   const partitionKey = names.length === 1
-    ? (row: Row) => serializePartition(row[requireDefined(partitions[0]).name], requireDefined(partitions[0]))
-    : (row: Row) => JSON.stringify(partitions.map((field) => serializePartition(row[field.name], field)));
+    ? (row: Row) => serializePartitionForWrite(row[requireDefined(partitions[0]).name], requireDefined(partitions[0]))
+    : (row: Row) => JSON.stringify(partitions.map((field) => serializePartitionForWrite(row[field.name], field)));
   for (const row of rows) {
     const key = partitionKey(row);
     let group = groups.get(key);

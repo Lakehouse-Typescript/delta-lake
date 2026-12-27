@@ -9,7 +9,7 @@ import type { RowPredicate } from './predicate.js';
 import { columnMapping } from './protocol.js';
 import type { AddFile } from './protocol.js';
 import type { DeltaStorage } from './storage.js';
-import type { DeltaField, DeltaSchema, Row } from './schema.js';
+import { setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import type { DeltaRow } from './schema-builder.js';
 import { assertSnapshotSchema } from './schema-compatibility.js';
 import { throwIfAborted } from './progress.js';
@@ -44,17 +44,18 @@ interface BrowserScanContext<RowType extends object = Row> {
 function project(row: Row, fields: readonly DeltaField[]): Row {
   const result: Row = {};
   for (const { name } of fields) {
-    if (Object.hasOwn(row, name)) {result[name] = row[name];}
+    if (Object.hasOwn(row, name)) {setRowValue(result, name, row[name]);}
   }
   return result;
 }
 
-function prepareScan<RowType extends object>(state: SnapshotState, options: BrowserReadOptions<RowType>): BrowserScanContext<RowType> {
+function prepareScan<RowType extends object>(state: SnapshotState, options: BrowserReadOptions<RowType>): BrowserScanContext<RowType> | undefined {
   const { schema, metadata, protocol } = state;
   const projected = requireColumns(schema, options.columns);
   const { callback, bound, filteredFields, filter } = prepareRowFilterScan(
     options.where, schema, projected, 'read filter', options.timeZone,
   );
+  if (options.limit === 0) {return;}
   const partitions = new Set(metadata.partitionColumns);
   const mapping = columnMapping(protocol, metadata);
   const files: ScanFile[] = [];
@@ -73,6 +74,10 @@ async function* readRows<RowType extends object>(
   let filesProcessed = 0;
   let rowsProcessed = 0;
   let remaining = options.limit ?? Infinity;
+  const progress = () => {
+    options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
+    throwIfAborted(options.signal);
+  };
   for (const item of context.files) {
     throwIfAborted(options.signal);
     for await (const batch of readDataBatches(
@@ -82,17 +87,20 @@ async function* readRows<RowType extends object>(
       throwIfAborted(options.signal);
       rowsProcessed += batch.length;
       for (const row of batch) {
-        if (context.callback && !context.callback(schemaBackedReadRow<RowType>(row))) {continue;}
+        const matches = !context.callback || context.callback(schemaBackedReadRow<RowType>(row));
+        throwIfAborted(options.signal);
+        if (!matches) {continue;}
         const output = context.callback && options.columns ? project(row, context.projected) : row;
         remaining--;
-        options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
+        progress();
         yield schemaBackedReadRow<RowType>(output);
+        throwIfAborted(options.signal);
         if (remaining === 0) {return;}
       }
-      options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
+      progress();
     }
     filesProcessed++;
-    options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
+    progress();
   }
 }
 
@@ -143,8 +151,8 @@ export class BrowserDeltaTable<RowType extends object = Row> {
     if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
       throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta row limit');
     }
-    if (options.limit === 0) {return;}
-    yield* readRows<RowType>(this.#storage, prepareScan(this.#state, options), options);
+    const context = prepareScan(this.#state, options);
+    if (context) {yield* readRows<RowType>(this.#storage, context, options);}
   }
 
   read<const Columns extends readonly ReadColumnName<RowType>[]>(
@@ -167,7 +175,8 @@ export type { HttpHeaders, HttpStorageLister, HttpStorageOptions } from './http-
 export { R2BindingStorage } from './r2-binding-storage.js';
 export type { R2BindingObject, R2BindingObjectMetadata, R2BucketBinding, R2BindingStorageOptions } from './r2-binding-storage.js';
 export { s, inferSchema } from './schema-builder.js';
-export type { DeltaRow, TypedDeltaSchema } from './schema-builder.js';
+export type { DeltaRow, TypedDeltaSchema, VariantValue } from './schema-builder.js';
+export { VARIANT_NULL } from './schema.js';
 export type { DeltaStorage, StorageEntry, StorageFile, ByteRange } from './storage.js';
 export type { DeltaField, DeltaSchema, DeltaType, Row } from './schema.js';
 export type { Predicate, RowFilter } from './predicate.js';

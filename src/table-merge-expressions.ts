@@ -8,7 +8,7 @@ import type { Predicate } from './predicate.js';
 import { checkRow, normalizeField, own, rowNormalizer, setRowValue, validateSchema, type DeltaField, type DeltaSchema, type DeltaType, type Row } from './schema.js';
 import type { planSourceSchema } from './schema-evolution.js';
 import type { ExpressionMergeOptions, MergeAssignments, MergeMatchedClause } from './table.js';
-import { canRebaseSchema } from './schema-compatibility.js';
+import { canAssignType } from './schema-compatibility.js';
 
 type Evolution = ReturnType<typeof planSourceSchema>;
 type Scope = { source?: Row; target?: Row };
@@ -66,8 +66,7 @@ function assignments(values: MergeAssignments, scope: DeltaSchema, target: Delta
     const type = field.type;
     if (typeof type !== 'string' || type === 'binary' || type === 'variant') {
       if (direct) {
-        const wrap = (type: DeltaType): DeltaSchema => ({ type: 'struct', fields: [{ name: 'value', type, nullable: true, metadata: {} }] });
-        if (!canRebaseSchema(wrap(type), wrap(direct.type))) {
+        if (!canAssignType(type, direct.type)) {
           throw new DeltaError('INVALID_ARGUMENT', `Incompatible Delta merge assignment for ${name}`);
         }
         return { name, read: direct.read };

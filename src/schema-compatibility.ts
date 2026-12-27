@@ -13,9 +13,13 @@ function writeBehavior(field: DeltaField): string {
   return 'ordinary';
 }
 
-function mismatch(
-  expected: DeltaType, actual: DeltaType, path: string, allowExtraFields: boolean,
-): string | undefined {
+type Comparison = 'snapshot' | 'rebase' | 'assignment';
+
+function compatibleNullability(expected: boolean, actual: boolean, mode: Comparison): boolean {
+  return expected === actual || mode === 'assignment' && expected;
+}
+
+function mismatch(expected: DeltaType, actual: DeltaType, path: string, mode: Comparison): string | undefined {
   if (typeof expected === 'string' && typeof actual === 'string') {
     if (expected === actual) {return;}
     const left = decimalType(expected);
@@ -28,45 +32,49 @@ function mismatch(
   }
   if (expected.type === 'array' && actual.type === 'array') {
     const element = `${path}.element`;
-    return expected.containsNull === actual.containsNull ? mismatch(expected.elementType, actual.elementType, element, allowExtraFields)
-      : `${element} has different nullability`;
+    if (!compatibleNullability(expected.containsNull, actual.containsNull, mode)) {return `${element} has different nullability`;}
+    return mismatch(expected.elementType, actual.elementType, element, mode);
   }
   if (expected.type === 'map' && actual.type === 'map') {
     const value = `${path}.value`;
-    if (expected.valueContainsNull !== actual.valueContainsNull) {return `${value} has different nullability`;}
-    return mismatch(expected.keyType, actual.keyType, `${path}.key`, allowExtraFields)
-      ?? mismatch(expected.valueType, actual.valueType, value, allowExtraFields);
+    if (!compatibleNullability(expected.valueContainsNull, actual.valueContainsNull, mode)) {return `${value} has different nullability`;}
+    return mismatch(expected.keyType, actual.keyType, `${path}.key`, mode)
+      ?? mismatch(expected.valueType, actual.valueType, value, mode);
   }
   if (expected.type === 'struct' && actual.type === 'struct') {
-    return fieldMismatch(expected, actual, path, allowExtraFields);
+    return fieldMismatch(expected, actual, path, mode);
   }
 }
 
-function fieldMismatch(expected: DeltaSchema, actual: DeltaSchema, path: string, allowExtraFields: boolean): string | undefined {
+function fieldMismatch(expected: DeltaSchema, actual: DeltaSchema, path: string, mode: Comparison): string | undefined {
   const fields = new Map(actual.fields.map((field) => [field.name, field]));
   for (const field of expected.fields) {
     const name = `${path}[${JSON.stringify(field.name)}]`;
     const found = fields.get(field.name);
     if (!found) {return `${name} is missing`;}
-    if (field.nullable !== found.nullable) {return `${name} has different nullability`;}
+    if (!compatibleNullability(field.nullable, found.nullable, mode)) {return `${name} has different nullability`;}
     if (writeBehavior(field) !== writeBehavior(found)) {return `${name} has different write behavior`;}
-    const difference = mismatch(field.type, found.type, name, allowExtraFields);
+    const difference = mismatch(field.type, found.type, name, mode);
     if (difference) {return difference;}
     fields.delete(field.name);
   }
-  if (!allowExtraFields && fields.size) {
+  if (mode !== 'rebase' && fields.size) {
     return `${path} contains unexpected columns: ${[...fields.keys()].map((name) => JSON.stringify(name)).join(', ')}`;
   }
 }
 
 export function assertSnapshotSchema(actual: DeltaSchema, expected: DeltaSchema): void {
   validateSchema(expected);
-  const difference = fieldMismatch(expected, actual, 'schema', false);
+  const difference = fieldMismatch(expected, actual, 'schema', 'snapshot');
   if (difference) {throw new DeltaError('INVALID_OPERATION', `Delta schema mismatch: ${difference}`);}
 }
 
 export function canRebaseSchema(expected: DeltaSchema, actual: DeltaSchema): boolean {
-  return expected === actual || fieldMismatch(expected, actual, 'schema', true) === undefined;
+  return expected === actual || fieldMismatch(expected, actual, 'schema', 'rebase') === undefined;
+}
+
+export function canAssignType(target: DeltaType, source: DeltaType): boolean {
+  return target === source || mismatch(target, source, 'value', 'assignment') === undefined;
 }
 
 // A rename or drop followed by an addition can leave the logical schema unchanged.

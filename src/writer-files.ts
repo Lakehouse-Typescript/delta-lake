@@ -8,7 +8,8 @@ import { prepareDataWriter } from './parquet.js';
 import type { ParquetWriteOptions } from './parquet-write-options.js';
 import { physicalName } from './protocol.js';
 import type { Action, AddFile, ColumnMappingMode } from './protocol.js';
-import { isRecord, maxLong, minLong, normalizeValue, serializePartition, VARIANT_NULL } from './schema.js';
+import { serializePartitionForWrite } from './partition.js';
+import { isRecord, maxLong, minLong, normalizeValue, VARIANT_NULL } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
 import { defaultMaxStringBytes, validateColumnStrings, writeStringValidator } from './write-strings.js';
 
@@ -207,8 +208,8 @@ export function prepareColumnarFiles(input: ColumnarBatch, schema: DeltaSchema, 
   const single = route.length === 1 ? route[0] : undefined;
   const groups = new Map<string | null, { values: AddFile['partitionValues']; rows: number[] }>();
   for (let row = 0; row < rowCount; row++) {
-    const tuple = single ? undefined : route.map(({ vector, field }) => serializePartition(vector[row], field));
-    const key = single ? serializePartition(single.vector[row], single.field) : JSON.stringify(tuple);
+    const tuple = single ? undefined : route.map(({ vector, field }) => serializePartitionForWrite(vector[row], field));
+    const key = single ? serializePartitionForWrite(single.vector[row], single.field) : JSON.stringify(tuple);
     let group = groups.get(key);
     if (!group) {
       group = { values: single ? { [single.name]: key } : Object.fromEntries(route.map(({ name }, index) => [name, requireDefined(tuple)[index] ?? null])), rows: [] };
@@ -291,9 +292,9 @@ export function prepareFlatFiles(
     validate(row);
     normalize(row, values);
     const partitionValues = partitionColumns.length > 1
-      ? partitionColumns.map(([index, , field]) => serializePartition(values[index], field)) : undefined;
+      ? partitionColumns.map(([index, , field]) => serializePartitionForWrite(values[index], field)) : undefined;
     let key: string | null;
-    if (singlePartition) {key = serializePartition(values[singlePartition[0]], singlePartition[2]);}
+    if (singlePartition) {key = serializePartitionForWrite(values[singlePartition[0]], singlePartition[2]);}
     else if (partitionValues) {key = JSON.stringify(partitionValues);}
     else {key = '';}
     let group = groups.get(key);

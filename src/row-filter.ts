@@ -5,6 +5,7 @@ import { bindPredicate } from './predicate.js';
 import type { Predicate, RowFilter, RowPredicate } from './predicate.js';
 import { own } from './schema.js';
 import type { DeltaField, DeltaSchema, Row } from './schema.js';
+import { copyCallbackRow } from './variant.js';
 
 type BoundPredicate = ReturnType<typeof bindPredicate>;
 
@@ -32,6 +33,14 @@ export interface RowFilterScanPlan<RowType extends object = Row> {
   readonly filter: RowScanFilter | undefined;
 }
 
+export function requireSynchronous(value: unknown, context: string): void {
+  if (typeof value === 'object' && value !== null && 'then' in value && typeof value.then === 'function') {
+    // Observe rejections even though the calling operation fails synchronously.
+    void Promise.resolve(value).catch(() => {});
+    throw new DeltaError('INVALID_ARGUMENT', `Expected synchronous Delta ${context}`);
+  }
+}
+
 export function bindRowFilter<RowType extends object = Row>(
   filter: RowFilter<RowType> | undefined,
   schema: DeltaSchema,
@@ -42,7 +51,13 @@ export function bindRowFilter<RowType extends object = Row>(
     return { bound: undefined, callback: undefined, matches: undefined, references: undefined };
   }
   if (typeof filter === 'function') {
-    return { bound: undefined, callback: filter, matches: filter, references: undefined };
+    const callback: RowPredicate<RowType> = (row) => {
+      const result: unknown = filter(copyCallbackRow(row));
+      if (typeof result === 'boolean') {return result;}
+      requireSynchronous(result, context);
+      throw new DeltaError('INVALID_ARGUMENT', `Expected Delta ${context} to return a boolean`);
+    };
+    return { bound: undefined, callback, matches: callback, references: undefined };
   }
 
   let predicate: Predicate | undefined;
@@ -65,7 +80,7 @@ export function bindRowFilter<RowType extends object = Row>(
   }
 
   let bound: BoundPredicate | undefined;
-  if (predicate) {
+  if (predicate !== undefined) {
     try {
       bound = bindPredicate(predicate, schema);
     } catch (error) {

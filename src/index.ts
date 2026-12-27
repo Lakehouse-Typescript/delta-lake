@@ -31,7 +31,7 @@ export type { DeltaArray, DeltaField, DeltaMap, DeltaSchema, DeltaType, Row } fr
 export { variantScalarValue } from './variant.js';
 export type { VariantScalar, VariantScalarInput } from './variant.js';
 export { inferSchema, s } from './schema-builder.js';
-export type { DeltaRow, DeltaWriteRow, TypedDeltaSchema } from './schema-builder.js';
+export type { DeltaRow, DeltaWriteRow, TypedDeltaSchema, VariantInput, VariantValue } from './schema-builder.js';
 export type { ColumnPath } from './schema-evolution.js';
 export type { ProgressCallback, ProgressOperation, ProgressUpdate } from './progress.js';
 export type { OperationMetrics } from './operation-metrics.js';

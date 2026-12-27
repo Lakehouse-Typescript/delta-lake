@@ -83,7 +83,7 @@ async function readCommitTimestampDetails(
         actions = await readCommit(storage, version);
         time = await commitTimestamp(storage, version, actions, index.modificationTimes.get(version), state);
       }
-      return { version, actions, info: actions?.find((action) => action.commitInfo)?.commitInfo, time };
+      return { version, info: actions?.find((action) => action.commitInfo)?.commitInfo, time };
   })) {
     for (const { version, info, time } of details) {
       if (state === undefined && discoveredStart === undefined && info?.inCommitTimestamp != null) {
@@ -93,7 +93,10 @@ async function readCommitTimestampDetails(
         }
         discoveredStart = { version, timestamp };
       }
-      previous = recordMonotonicTimestamp(timestamps, version, time, previous);
+      // A copied legacy log can have modification times later than recorded in-commit timestamps.
+      const clock = start ?? discoveredStart;
+      if (clock && version >= clock.version) {timestamps.set(version, time);}
+      else {previous = recordMonotonicTimestamp(timestamps, version, time, previous);}
     }
   }
   return { timestamps, ...(discoveredStart === undefined ? {} : { discoveredStart }) };
@@ -160,26 +163,19 @@ async function versionInCommitRange(
 ): Promise<bigint> {
   const firstInCommit = versions.findIndex((version) => version >= first);
   if (firstInCommit < 0) {throw new DeltaVersionError('Timestamp is outside the available Delta commit history');}
-  const legacy = versions.slice(0, firstInCommit);
-  const legacyTimes = await monotonicTimestamps(storage, index, legacy, state);
-  const previous = legacy.length ? requireDefined(legacyTimes.get(requireDefined(legacy.at(-1)))) : -Infinity;
-  const count = versions.length - firstInCommit;
-  let low = 0;
-  let high = count;
-  const effectiveAt = async (position: number): Promise<number> => {
-    const version = requireDefined(versions[firstInCommit + position]);
-    const time = await inCommitTimestampAt(storage, index, state, version);
-    const effective = Math.max(time, previous + position + 1);
-    if (!Number.isSafeInteger(effective)) {throw new DeltaVersionError(`Commit timestamp for Delta version ${version} is out of range`);}
-    return effective;
-  };
-  const latestEligibleTimestamp = await effectiveAt(count - 1);
+  const latest = requireDefined(versions.at(-1));
+  const latestEligibleTimestamp = await inCommitTimestampAt(storage, index, state, latest);
+  if (when >= latestEligibleTimestamp) {return selectedVersion(index, when, latest, latestEligibleTimestamp);}
+
+  let low = firstInCommit;
+  let high = versions.length - 1;
   while (low < high) {
     const middle = low + ((high - low) >>> 1);
-    if (await effectiveAt(middle) <= when) {low = middle + 1;}
+    const version = requireDefined(versions[middle]);
+    if (await inCommitTimestampAt(storage, index, state, version) <= when) {low = middle + 1;}
     else {high = middle;}
   }
-  const selected = low ? requireDefined(versions[firstInCommit + low - 1]) : undefined;
+  const selected = low > firstInCommit ? versions[low - 1] : undefined;
   return selectedVersion(index, when, selected, latestEligibleTimestamp);
 }
 

@@ -1,12 +1,21 @@
 import { DeltaError } from './errors.js';
 import type { DEFAULT } from './expressions.js';
 import { decimalType, isRecord } from './schema.js';
-import type { DeltaArray, DeltaField, DeltaMap, DeltaSchema, DeltaType, Row } from './schema.js';
+import type { DeltaArray, DeltaField, DeltaMap, DeltaSchema, DeltaType, Row, VARIANT_NULL } from './schema.js';
+import type { VariantScalar } from './variant.js';
 
 declare const schemaRow: unique symbol;
 declare const schemaWriteRow: unique symbol;
 declare const nodeWriteValue: unique symbol;
 const structType = 'struct';
+
+type VariantData<Extra> = boolean | number | bigint | string | Uint8Array | VariantScalar | Extra
+  | readonly (VariantData<Extra> | null)[] | { readonly [key: string]: VariantData<Extra> | null };
+
+/** A decoded Variant. The top-level JSON null is distinct from a nullable column's SQL null. */
+export type VariantValue = VariantData<never> | typeof VARIANT_NULL;
+/** Variant writes also accept dates, which are stored as timestamp scalars. */
+export type VariantInput = VariantData<Date> | typeof VARIANT_NULL;
 
 export interface TypedDeltaSchema<Value extends object, Input extends object = Value> extends DeltaSchema {
   readonly [schemaRow]: Value;
@@ -230,6 +239,10 @@ function decimal(precision: number, scale: number): SchemaNode<string, false> {
   return new SchemaNode(type, false);
 }
 
+function variant(): SchemaNode<VariantValue, false, VariantInput> {
+  return new SchemaNode('variant', false);
+}
+
 export const s = {
   string: () => new SchemaNode<string, false>('string', false),
   boolean: () => new SchemaNode<boolean, false>('boolean', false),
@@ -240,6 +253,7 @@ export const s = {
   float: () => new SchemaNode<number, false>('float', false),
   double: () => new SchemaNode<number, false>('double', false),
   binary: () => new SchemaNode<Uint8Array, false>('binary', false),
+  variant,
   date: () => new SchemaNode<string, false, PrimitiveInput<'date'>>('date', false),
   timestamp: () => new SchemaNode<bigint, false, PrimitiveInput<'timestamp'>>('timestamp', false),
   timestampNtz: () => new SchemaNode<bigint, false, PrimitiveInput<'timestamp_ntz'>>('timestamp_ntz', false),
@@ -252,6 +266,7 @@ export const s = {
     key: SchemaNode<Key, boolean, KeyInput>, value: SchemaNode<Entry, ValueNullable, EntryInput>,
   ) => {
     if (key.isNullable) {throw new DeltaError('INVALID_ARGUMENT', 'Delta map keys cannot be nullable');}
+    if (key.deltaType === 'variant') {throw new DeltaError('INVALID_ARGUMENT', 'Delta Variant values cannot be map keys');}
     const type: DeltaMap = {
       type: 'map', keyType: key.deltaType, valueType: value.deltaType, valueContainsNull: value.isNullable,
     };

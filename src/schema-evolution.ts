@@ -162,11 +162,11 @@ export function planSourceSchema(
       type,
       apply(value, previous, patchOnly) {
         if (value == null) {return value;}
-        const result: Row = {};
-        if (!patchOnly && previous != null) {
-          if (!isRecord(previous)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected an existing row during Delta schema evolution');}
-          Object.assign(result, previous);
+        const base = patchOnly ? undefined : previous;
+        if (base != null && !isRecord(base)) {
+          throw new DeltaError('INVALID_ARGUMENT', 'Expected an existing row during Delta schema evolution');
         }
+        const result: Row = { ...base };
         for (const column of columns) {
           const supplied = own(value, column.source);
           if (supplied === undefined) {continue;}

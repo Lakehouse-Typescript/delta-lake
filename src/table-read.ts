@@ -1,11 +1,11 @@
 import { ActiveFiles } from './active-files.js';
 import { DeltaError, DeltaVersionError, requireDefined } from './errors.js';
 import { requireColumns } from './column-projection.js';
-import { assertSnapshotIdentity, commitTimestamps, listLog, readCommit, readCommitBatches } from './log.js';
+import { assertSnapshotIdentity, commitTimestamps, inCommitTimestampStart, listLog, readCommit, readCommitBatches } from './log.js';
 import { type ColumnRange, readColumnRanges, readDataBatches } from './parquet.js';
 import { prepareRowFilterScan } from './row-filter.js';
 import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
-import { columnMapping, inCommitTimestampsEnabled, versionNumber, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
+import { columnMapping, versionNumber, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
 import { own, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, validateRowIdHighWaterMark, type RowTrackingDefaults } from './table-support.js';
 import type { HistoryOptions, ReadOptions, RowWithTracking } from './table.js';
@@ -217,8 +217,11 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
   protected *_selectScanRows(
     batch: Row[], item: ScanItem, context: ScanContext<RowType>, remaining: number,
   ): Generator<{ row: Row; remaining: number }, void, unknown> {
+    const callback = requireDefined(context.callback);
     for (const row of batch) {
-      if (!requireDefined(context.callback)(schemaBackedReadRow<RowType>(row))) {continue;}
+      const matches = callback(schemaBackedReadRow<RowType>(row));
+      throwIfAborted(context.signal);
+      if (!matches) {continue;}
       remaining--;
       yield { row: context.columns && item.fields !== context.projected ? projectScanRow(row, context.projected, context.tracking) : row, remaining };
       if (remaining === 0) {return;}
@@ -232,6 +235,11 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
     let remaining = context.limit ?? Infinity;
     let filesProcessed = 0;
     let rowsProcessed = 0;
+    const progress = () => {
+      context.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed,
+        ...(context.totalFiles === undefined ? {} : { filesTotal: context.totalFiles }), rowsProcessed });
+      throwIfAborted(context.signal);
+    };
     for (const item of files) {
       throwIfAborted(context.signal);
       for await (const batch of this._readScanItem(item, context, context.callback ? undefined : remaining)) {
@@ -239,25 +247,20 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
         rowsProcessed += batch.length;
         if (!context.callback) {
           remaining -= batch.length;
-          context.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed,
-            ...(context.totalFiles === undefined ? {} : { filesTotal: context.totalFiles }), rowsProcessed });
+          progress();
           yield batch;
         } else {
           for (const selected of this._selectScanRows(batch, item, context, remaining)) {
-            throwIfAborted(context.signal);
             remaining = selected.remaining;
-            context.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed,
-              ...(context.totalFiles === undefined ? {} : { filesTotal: context.totalFiles }), rowsProcessed });
+            progress();
             yield [selected.row];
           }
-          context.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed,
-            ...(context.totalFiles === undefined ? {} : { filesTotal: context.totalFiles }), rowsProcessed });
+          progress();
         }
         if (remaining === 0) {return;}
       }
       filesProcessed++;
-      context.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed,
-        ...(context.totalFiles === undefined ? {} : { filesTotal: context.totalFiles }), rowsProcessed });
+      progress();
     }
   }
 
@@ -294,7 +297,10 @@ scan(options?: ReadOptions<RowType>): AsyncGenerator<RowType, void, unknown>;
 
 async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknown> {
     for await (const batch of this._scanBatches(options)) {
-      for (const row of batch) {yield schemaBackedReadRow<RowType>(row);}
+      for (const row of batch) {
+        yield schemaBackedReadRow<RowType>(row);
+        throwIfAborted(options?.signal);
+      }
     }
   }
 
@@ -384,7 +390,10 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
         }
       }
     }
-    if (count) {yield { columns: columns.finish(), rowCount: count };}
+    if (count) {
+      yield { columns: columns.finish(), rowCount: count };
+      throwIfAborted(options.signal);
+    }
   }
 
   /** Scan bounded Apache Arrow RecordBatches with the same projection and filters as `scan()`. */
@@ -473,7 +482,9 @@ async history(options: HistoryOptions = {}): Promise<(CommitInfo & { version: bi
     const { limit = Infinity } = options;
     if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 0)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta history limit');}
     await assertSnapshotIdentity(this._storage, this._state);
-    const index = await listLog(this._storage, undefined, true);
+    if (limit === 0) {return [];}
+    const clock = inCommitTimestampStart(this._state);
+    const index = await listLog(this._storage, undefined, clock?.version !== 0n);
     const versions = [...index.commits.keys()].filter((version) => version <= this.version)
       .sort((a, b) => a > b ? -1 : 1).slice(0, limit);
     const { recentCommits } = this._state;
@@ -484,15 +495,16 @@ async history(options: HistoryOptions = {}): Promise<(CommitInfo & { version: bi
     const history = versions.map((version) => ({ ...structuredClone(recentCommits.get(version) ?? loaded.get(version)), version }));
     const commitInfo = new Map(recentCommits);
     for (const [version, info] of loaded) {commitInfo.set(version, info);}
-    const historyIndex = {
-      ...index,
-      commits: new Map([...index.commits].filter(([version]) => version <= this.version)),
-    };
-    const timestamps = await commitTimestamps(this._storage, historyIndex, this._state, commitInfo);
-    const hasInCommitTimestamps = inCommitTimestampsEnabled(this._state.protocol, this._state.metadata);
+    // Only legacy modification times depend on earlier entries in the log.
+    const oldest = versions.at(-1);
+    if (oldest === undefined) {return [];}
+    const commits = clock && oldest >= clock.version
+      ? new Map(versions.map(version => [version, requireDefined(index.commits.get(version))]))
+      : new Map([...index.commits].filter(([version]) => version <= this.version));
+    const timestamps = await commitTimestamps(this._storage, { ...index, commits }, this._state, commitInfo);
     for (let index = 0; index < history.length; index++) {
       const commit = requireDefined(history[index]);
-      if (commit.timestamp === undefined && !hasInCommitTimestamps) {continue;}
+      if (commit.timestamp === undefined && !clock) {continue;}
       const timestamp = timestamps.get(commit.version);
       if (timestamp !== undefined) {history[index] = { ...commit, timestamp };}
     }

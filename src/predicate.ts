@@ -184,7 +184,8 @@ function bindInPredicate(
   item: Extract<FieldPredicate, { readonly op: 'in' }>, type: string,
   comparable: (value: unknown) => unknown, literal: (value: unknown) => unknown, field: DeltaField,
 ): Evaluation {
-  const values = item.values.map(literal);
+  if (!Array.isArray(item.values)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected an array of Delta predicate values');}
+  const values = Array.from(item.values, literal);
   const containsNull = values.includes(null);
   const memberValue = (value: unknown) => type === 'string' && typeof value === 'string' ? utf8Value(value) : value;
   const members = type === 'binary' ? undefined : new Set(values.map(memberValue));
@@ -265,8 +266,12 @@ export function bindPredicate<RowType extends object = Row>(predicate: Predicate
   const valueFields = new Set<DeltaField>();
   const byName = new Map(schema.fields.map((field) => [field.name, field]));
   const bind = (item: Predicate): Evaluation => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta predicate');
+    }
     if (item.op === 'and' || item.op === 'or') {
-      const children = item.predicates.map(bind);
+      if (!Array.isArray(item.predicates)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected an array of Delta predicates');}
+      const children = Array.from(item.predicates, bind);
       const identity = item.op === 'and';
       const neutral = identity ? TRUE : FALSE;
       const decisive = identity ? FALSE : TRUE;

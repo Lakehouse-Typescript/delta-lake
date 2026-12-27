@@ -4,14 +4,13 @@ import type { SnapshotState } from './log.js';
 import { cleanup } from './writer-commit-utils.js';
 import { clusteringDomain, clusteringProvider, compareRowsByClusteringColumns, parseClusteringColumns } from './clustering.js';
 import { compactionBins, fastCompactionBatch } from './compaction.js';
-import { normalizeReplacement } from './flat-row-normalizer.js';
+import { bindUpdate } from './table-update.js';
 import { requireColumns } from './column-projection.js';
 import { readDataBatches, readDataRows } from './parquet.js';
 import { bindPartitionKey } from './partition.js';
 import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, columnMappingMaxId, type AddFile } from './protocol.js';
-import { DEFAULT } from './expressions.js';
-import { checkRow, normalizeField, rowNormalizer, validateSchema, type Row } from './schema.js';
+import { rowNormalizer, validateSchema, type Row } from './schema.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarBatch, type CompactionBatch, type RewriteEvent } from './writer.js';
@@ -79,6 +78,10 @@ export abstract class DeltaTableWrite<
   ): Promise<OverwriteResult<Options, Self>>;
   async overwrite(input: readonly Row[] | ColumnarBatch, options: OverwriteOptions<RowType> = {}): Promise<object> {
     throwIfAborted(options.signal);
+    if (options.dynamicPartitions !== undefined && typeof options.dynamicPartitions !== 'boolean') {
+      throw new DeltaError('INVALID_ARGUMENT', 'Expected a boolean for dynamicPartitions');
+    }
+    if (options.schema !== undefined) {validateSchema(options.schema);}
     const captured = isRowInput(input) ? input : captureColumnarInput(input);
     return this._mutate(options, typeof options.where !== 'function' && options.schema === undefined,
       (table) => table._overwriteInput(captured, options));
@@ -110,7 +113,6 @@ protected async _overwrite(rows: readonly Row[], options: OverwriteOptions<RowTy
     const expressions = this._checkRewrite(options.timeZone);
     if (schema) {
       if (this._changeData()) {throw new DeltaError('INVALID_OPERATION', 'Schema replacement on a change-enabled table is unsupported');}
-      validateSchema(schema);
       const { metadata, protocol } = this._state;
       let replacement = schema;
       const configuration = { ...metadata.configuration };
@@ -216,8 +218,8 @@ async delete(options: DeleteOptions<RowType>): Promise<Self> {
 
 private async _delete(options: DeleteOptions<RowType>): Promise<Self> {
     const where = options?.where;
-    const expressions = this._checkRewrite(options.timeZone);
     if (!where) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta delete predicate');}
+    const expressions = this._checkRewrite(options.timeZone);
   const plan = await this._collectRewrites(() => null, where, this._state.active.values(), expressions, options.timeZone, options.signal);
     return this._write('DELETE', [], {}, options, { ...plan, writeExpressions: expressions });
   }
@@ -232,25 +234,11 @@ async update(options: UpdateOptions<RowType>): Promise<Self> {
 private async _update(options: UpdateOptions<RowType>): Promise<Self> {
     const where = options?.where;
     const values = options?.values;
-    const expressions = this._checkRewrite(options.timeZone);
     if (!where) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta update predicate');}
     if (values === undefined) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta update values');}
-    if (typeof values !== 'function') {
-      const { fields } = this._state.schema;
-      const patch: Row = values;
-      checkRow(patch, new Set(fields.map(({ name }) => name)));
-      for (const field of fields) {
-        if (!Object.hasOwn(patch, field.name)) {continue;}
-        const value = patch[field.name];
-        if (expressions && (value === DEFAULT || value === undefined)) {continue;}
-        normalizeField(patch, field);
-      }
-    }
-    const normalize = normalizeReplacement(this._state.schema);
-    const plan = await this._collectRewrites((row) => {
-      const patch = typeof values === 'function' ? values(schemaBackedReadRow<RowType>(row)) : values;
-      return expressions ? expressions.update(row, patch) : normalize({ ...row, ...patch });
-    }, where, this._state.active.values(), expressions, options.timeZone, options.signal);
+    const expressions = this._checkRewrite(options.timeZone);
+    const update = bindUpdate<RowType>(this._state.schema, values, expressions);
+    const plan = await this._collectRewrites(update, where, this._state.active.values(), expressions, options.timeZone, options.signal);
     return this._write('UPDATE', [], {}, options, { ...plan, writeExpressions: expressions });
   }
 

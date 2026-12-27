@@ -35,6 +35,8 @@
   "engines": {
     "node": ">=22.15.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     "./errors": {
       "types": "./dist/error-catalog.d.ts",
@@ -67,7 +69,8 @@
     "./sql": {
       "types": "./dist/sql.d.ts",
       "default": "./dist/sql.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist/",

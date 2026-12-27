@@ -65,6 +65,11 @@ NaN checks, and `and`, `or`, and `not`. SQL filter strings such as
 For `CAST(timestamp AS DATE)` in SQL filters, set `timeZone` to the session's
 IANA time zone; it defaults to `UTC`.
 
+Return a boolean directly from each JavaScript filter. An `update()` callback
+returns an object with the fields to change. Both callbacks run synchronously
+and receive independent copies of the row, including nested values. Use the
+returned object to apply edits.
+
 Use `scan()` to process rows as an async iterator:
 
 ```ts
@@ -115,8 +120,9 @@ Streaming writes use the current table schema. To supply `sourceSchema`, use
 or schema replacement, use `overwrite()`. Passing these options to the
 corresponding batch methods raises `INVALID_ARGUMENT` before the stream starts.
 
-`overwriteBatches([])` removes every visible row. Missing input is an error.
-Streaming overwrites do not support transaction IDs or automatic retries.
+Pass an explicit iterable to `overwriteBatches`. An empty iterable replaces the
+table with zero rows. Streaming overwrites run once, with transaction IDs and
+automatic retries disabled.
 
 After a known conflict, eligible streams reuse fully staged files when the
 write definition still matches. Set `retries: 0` for immediate conflict reporting.
@@ -418,8 +424,8 @@ combination of `byte`, `short`, `integer` and `long`. A source ID outside the
 target type's range can still trigger `whenNotMatched`. For example,
 `source.id = target.id AND (target.seq IS NULL OR source.seq > target.seq)`
 checks the full condition only for matching IDs. This also works with
-`IN`, `BETWEEN`, casts and arithmetic. A cast on an unrelated pair may
-never run. An equality inside an `OR` branch alone cannot restrict the join.
+`IN`, `BETWEEN`, casts and arithmetic. The planner can skip casts for unrelated pairs.
+An equality used for pruning must hold across every branch of an `OR`.
 
 A source row that fails the sequence check can still trigger `whenNotMatched`.
 To ignore stale updates, put the sequence check in the `whenMatched` condition
@@ -544,12 +550,9 @@ shredding with `variantShredding: true` when creating a table, or with
 reconstructs values from both shredded and unshredded Parquet files.
 
 ```ts
-import { createTable, VARIANT_NULL, variantScalarValue } from 'delta-typescript';
+import { createTable, s, VARIANT_NULL, variantScalarValue } from 'delta-typescript';
 
-const schema = {
-  type: 'struct',
-  fields: [{ name: 'payload', type: 'variant', nullable: true, metadata: {} }],
-} as const;
+const schema = s.struct({ payload: s.variant().nullable() });
 
 const table = await createTable('./scratch-events', schema, {
   variantShredding: true,

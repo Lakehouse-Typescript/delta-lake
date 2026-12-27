@@ -125,14 +125,24 @@ export async function loadCheckpoint(
     if (metadata.length !== 1 || versionNumber(requireDefined(requireDefined(metadata[0]).checkpointMetadata).version) !== checkpoint.version) {
       throw new DeltaError('INVALID_METADATA', 'Invalid V2 Delta checkpoint metadata');
     }
+    if (checkpoint.kind === 'multipart' || !actions.some(({ protocol }) => protocol?.readerFeatures?.includes('v2Checkpoint'))) {
+      throw new DeltaError('INVALID_METADATA', 'V2 Delta checkpoint requires the v2Checkpoint reader feature and a single checkpoint file');
+    }
+    if (sidecars.length && actions.some(({ add, remove }) => add || remove)) {
+      throw new DeltaError('INVALID_METADATA', 'V2 Delta checkpoint mixes inline file actions and sidecars');
+    }
   }
 
+  const seen = new Set<string>();
   for (const { path } of sidecars) {
     const name = checkpointSidecarName(path);
+    if (seen.has(name)) {throw new DeltaError('INVALID_METADATA', 'Duplicate Delta checkpoint sidecar');}
+    seen.add(name);
     const rows = await readParquetRecords(storage, `_delta_log/_sidecars/${encodeURIComponent(name)}`);
     for (const row of rows) {
       const action = normalize(row);
-      if (action.add || action.remove) {actions.push(action);}
+      if (!action.add && !action.remove) {throw new DeltaError('INVALID_METADATA', 'Expected a file action in a Delta checkpoint sidecar');}
+      actions.push(action);
     }
   }
   return actions;

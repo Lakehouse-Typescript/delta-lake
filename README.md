@@ -9,7 +9,7 @@ Read and write Delta Lake tables in TypeScript and JavaScript on Node.js, Bun, a
 
 Node.js 22.15.0+ · [`delta-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Storage providers](#choose-a-storage-provider) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
 
 ## Quick start
 
@@ -23,9 +23,8 @@ npm install delta-typescript
 ```
 
 Save this example as `example.mjs` in your app, then run `node example.mjs`.
-Start with a fresh `scratch-sales` directory name. The first read prints
-an empty array, and the second prints the rows for `north` and `south`.
-Each handle reads the table version it represents.
+Choose a fresh directory for `scratch-sales`. Keep both handles so you can
+compare the snapshot before the append with the one after it.
 
 ```js
 import { createTable, s } from 'delta-typescript';
