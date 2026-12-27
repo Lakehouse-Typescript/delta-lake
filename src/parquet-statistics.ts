@@ -55,8 +55,10 @@ export function parquetGroupStatistics(
   const stats = column?.statistics;
   if (!column || column.type !== element.type || column.num_values !== group.num_rows || !stats) {return;}
   const nulls = hasValidNullCount(stats, group.num_rows) ? stats.null_count : undefined;
-  let minimum = !ordered || stats.is_min_value_exact === false ? undefined : statisticsBound(field.type, stats.min_value);
-  let maximum = !ordered || stats.is_max_value_exact === false ? undefined : statisticsBound(field.type, stats.max_value);
+  // Parquet min_value and max_value bound the group even when they are not
+  // exact values from the data (for example, shortened UTF-8 strings).
+  let minimum = ordered ? statisticsBound(field.type, stats.min_value) : undefined;
+  let maximum = ordered ? statisticsBound(field.type, stats.max_value) : undefined;
   if (minimum !== undefined && maximum !== undefined && invalidBounds(minimum, maximum)) {
     minimum = maximum = undefined;
   }

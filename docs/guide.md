@@ -426,6 +426,11 @@ To ignore stale updates, put the sequence check in the `whenMatched` condition
 instead. Delta can skip unrelated files unless the merge has a
 `whenNotMatchedBySource` clause.
 
+For insert-only merges, use `whenMatched: 'keep'` with `keys`, or supply only
+`whenNotMatched` with an `on` condition. Delta checks existing matches without
+staging target rows. Insert-only merges and merges with deletion vectors can
+skip Parquet row groups when their statistics rule out a match.
+
 Concurrent append writers refresh to the latest table snapshot and retry commit
 conflicts up to 32 times by default. A short capped backoff spreads retries
 across writers. Set the `retries` option on `append()` to choose a different
@@ -616,7 +621,7 @@ await identityTable.append([{ event: 'opened' }, { event: 'closed' }]);
   deleted row positions in a deletion vector while keeping the Parquet file.
   Reads support inline vectors from Spark and Rust Kernel as well as shared
   sidecar files. Scans and restores check row positions against the Parquet
-  footer. With deletion vectors enabled, `delete()` and `update()` use
+  footer. With deletion vectors enabled, `delete()`, `update()`, and `merge()` use
   Parquet statistics to skip row groups that fall outside the predicate.
   When reading these tables from Python with `deltalake`, select the DataFusion
   engine with `table.to_pandas(engine="datafusion")`. Use this engine for

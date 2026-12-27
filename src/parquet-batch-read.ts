@@ -132,6 +132,8 @@ interface RowSelection {
   readonly onPhysicalRow?: ((index: number) => void) | undefined;
   readonly onMaskedRow?: ((index: number) => void) | undefined;
   readonly unmappedFields?: ReadonlySet<DeltaField> | undefined;
+  /** Skip groups by statistics when the caller does its own row matching. */
+  readonly groupFilter?: RowScanFilter['mayMatch'];
   readonly filter?: {
     readonly fileOnly?: boolean;
     readonly projection: ReadonlySet<DeltaField>;
@@ -160,6 +162,7 @@ interface BatchReadContext {
   readonly groupSizes: number[];
   readonly nodes: ReadonlyMap<DeltaField, SchemaTree>;
   readonly orderedFields: ReadonlySet<SchemaElement>;
+  readonly groupFilter: RowScanFilter['mayMatch'];
   readonly filter?: RowSelection['filter'];
   readonly physicalFilter?: RowSelection['physicalFilter'];
   readonly onPhysicalRow?: RowSelection['onPhysicalRow'];
@@ -206,7 +209,7 @@ async function prepareBatchRead(
 ): Promise<BatchReadContext> {
   const { path, size, partitionValues, deletionVector } = fileAction;
   const file = await parquetFile(storage, path, size, selection.signal);
-  const footer = await dataFooter(file, storage, path, Boolean(selection.filter?.mayMatch));
+  const footer = await dataFooter(file, storage, path, Boolean(selection.groupFilter || selection.filter?.mayMatch));
   const mask = deletionVector ? await deletionMask(storage, deletionVector, selection.signal) : undefined;
   const count = parquetRowCount(footer.metadata);
   mask?.assertFits(footer.metadata.num_rows);
@@ -220,8 +223,9 @@ async function prepareBatchRead(
   // A single decoded group can disprove a match for the whole file. With multiple
   // groups we must keep earlier rows in case a later group needs a rewrite.
   const filter = selection.filter?.fileOnly && groupSizes.length !== 1 ? undefined : selection.filter;
+  const groupFilter = selection.groupFilter ?? filter?.mayMatch;
   const nodes = new Map<DeltaField, SchemaTree>();
-  if (filter?.mayMatch) {
+  if (groupFilter) {
     for (const { field, name } of projection) {
       const node = name === undefined ? undefined : footer.tree.children.find(({ element }) => element.name === name);
       if (node) {nodes.set(field, node);}
@@ -230,7 +234,7 @@ async function prepareBatchRead(
   return {
     file, metadata: footer.metadata, ...(mask ? { mask } : {}), projection, columns,
     ...(projected ? { readMetadata: projected.metadata } : {}),
-    groupSizes, nodes, orderedFields: footer.orderedFields ?? new Set(),
+    groupSizes, nodes, orderedFields: footer.orderedFields ?? new Set(), groupFilter,
     ...(filter ? { filter } : {}),
     ...(selection.physicalFilter ? { physicalFilter: selection.physicalFilter } : {}),
     ...(selection.onPhysicalRow ? { onPhysicalRow: selection.onPhysicalRow } : {}),
@@ -263,7 +267,7 @@ async function projectGroup(
   context: BatchReadContext, groupIndex: number, physicalRow: number, groupSize: number,
 ): Promise<GroupProjection | undefined> {
   const group = context.metadata.row_groups[groupIndex];
-  if (group && context.filter?.mayMatch && !context.filter.mayMatch((field) => {
+  if (group && context.groupFilter && !context.groupFilter((field) => {
     const node = context.nodes.get(field);
     return parquetGroupStatistics(field, node, group, node !== undefined && context.orderedFields.has(node.element));
   })) {
@@ -356,7 +360,7 @@ function* groupRanges(
 
 export async function* readColumnRanges(
   storage: DeltaStorage, file: AddFile, fields: readonly DeltaField[], partitions: readonly string[],
-  mode: ColumnMappingMode, selection: Pick<RowSelection, 'filter' | 'limit' | 'signal'>,
+  mode: ColumnMappingMode, selection: Pick<RowSelection, 'filter' | 'groupFilter' | 'limit' | 'signal'>,
 ): AsyncGenerator<ColumnRange, void, unknown> {
   try {
     const context = await prepareBatchRead(storage, file, fields, partitions, mode, undefined, selection);

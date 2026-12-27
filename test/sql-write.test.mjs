@@ -95,6 +95,31 @@ test('SQL MERGE indexes mixed integer keys and prunes only when unmatched target
   assert.deepEqual(await read(source), []);
 });
 
+test('insert-only SQL MERGE checks the full join on visible rows and preserves the target file', async t => {
+  const path = await tempDirectory(t, 'delta-sql-insert-only-');
+  const table = await createTable(path, schema, {
+    deletionVectors: true, rowTracking: true, changeDataFeed: true,
+    rows: [1, 2, 3].map(id => ({id, amount: 10})),
+  });
+  const target = await table.delete({where: 'id = 2'});
+  const source = writableDeltaSource(target);
+  const merge = {
+    type: 'merge', keys: [{column: 'id', evaluate: row => row[0], sourceType: 'integer'}],
+    onMatch: ([id, amount], [key, value]) => id === key && amount === value,
+    byTarget: ([id, amount]) => ({id, amount}),
+  };
+  const result = await source.mutate({...merge, rows: rows([1, 10], [2, 10], [3, 40])});
+  assert.equal(result.rowsAffected, 2n);
+  const latest = await openTable(path);
+  assert.ok(latest.files().some(file => file.path === target.files()[0].path));
+  assert.deepEqual((await read(source)).sort((a, b) => a[1] - b[1]), [[1, 10], [2, 10], [3, 10], [3, 40]]);
+  assert.deepEqual(await Array.fromAsync(latest.changes(latest.version), row => [row.id, row._change_type]),
+    [[2, 'insert'], [3, 'insert']]);
+  const replay = await source.mutate({...merge, rows: rows([1, 10], [2, 10], [3, 40])});
+  assert.equal(replay.rowsAffected, 0n);
+  assert.equal((await openTable(path)).version, latest.version);
+});
+
 test('SQL MERGE skips ordinary null keys and preserves null-safe equality', async t => {
   const nullable = {type: 'struct', fields: [{...schema.fields[0], type: 'long', nullable: true}, schema.fields[1]]};
   const path = await tempDirectory(t, 'delta-sql-null-keys-');

@@ -1,6 +1,7 @@
 import { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaError, requireDefined } from './errors.js';
 import { sameWriteDefinition, stagedWrite, unchangedInputs, type StagedWrite } from './staged-write.js';
 import type { SnapshotState } from './log.js';
+import type { RowMetrics } from './operation-metrics.js';
 import { cleanup } from './writer-commit-utils.js';
 import { clusteringDomain, clusteringProvider, compareRowsByClusteringColumns, parseClusteringColumns } from './clustering.js';
 import { compactionBins, fastCompactionBatch } from './compaction.js';
@@ -21,12 +22,16 @@ import { schemaBackedReadRow } from './read-row.js';
 import { DeltaTableAppend, isRowInput, type WriteInput, type WriteResult } from './table-append.js';
 import { throwIfAborted } from './progress.js';
 import { queueRewrite, waitForWriteRetry, writeRetryCount } from './write-retry.js';
-import { expressionMerge, boundMerge, type MergePlan, type SqlMergePlan } from './table-merge-expressions.js';
+import { expressionMerge, boundMerge, type MergePlan } from './table-merge-expressions.js';
 import { catalogMaintenance } from './catalog-storage.js';
 import {
   validateMergePolicy, validateMergeFields, validateEvolutionKeys, sourceNormalizer, collectMergeSourceRows,
-  mergeSourceFiles, pruneMergeFiles, findExistingKeys, mergeTransform, mergeInserts, normalizeMergeChanges, normalizeMergeRows, type MergeSetup,
+  mergeSourceFiles, pruneMergeFiles, findExistingKeys, findMergeMatches, mergeTransform, mergeInserts, normalizeMergeChanges, normalizeMergeRows, type MergeSetup,
 } from './table-merge.js';
+
+type MergeWork =
+  | { findMatches(): Promise<void> }
+  | { rewriteEvents: AsyncIterable<RewriteEvent, void, unknown>; rowMetrics: RowMetrics };
 
 const defaultOptimizeConflictRetries = 8;
 
@@ -270,7 +275,7 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
       source, options.keys, fields, evolution, normalize, expressions,
     );
     return {
-      schema, nextSchema, metadata, protocol, fields, matched, unmatched, evolution, extra, expressions,
+      nextSchema, metadata, protocol, fields, matched, unmatched, evolution, extra, expressions,
       sourceByKey, withoutKeys, normalizeOutput,
       ...mergeSourceFiles(sourceByKey, valuesByColumn, options.keys, schema, active, metadata, protocol),
     };
@@ -291,37 +296,12 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
     if (!options || !Array.isArray(options.keys)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected Delta merge keys or a SQL merge condition');}
     const setup = this._prepareMerge(source, options);
     const seen = new Set<unknown>();
-    const plan = setup.matched === 'keep' ? undefined : await this._collectRewrites(
-      mergeTransform(setup, seen), undefined, setup.files, setup.expressions, 'UTC', options.signal, setup.candidates,
-    );
-    const rowMetrics = plan?.rowMetrics ?? { updated: 0, deleted: 0 };
-    rowMetrics.source = source.length;
-    const changeData = this._changeData();
-    const storage = this._storage;
-    const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {
-      if (!plan) {
-        await findExistingKeys(storage, setup, seen, options.signal);
-      } else {
-        for await (const event of plan.rewriteEvents) {
-          if (event.type === 'rows' && setup.nextSchema !== setup.schema) {
-            yield { ...event, rows: normalizeMergeRows(event.rows, setup.nextSchema, setup.expressions) };
-          } else if (event.type === 'changes' && setup.nextSchema !== setup.schema) {
-            const changes = [...event.rows];
-            normalizeMergeChanges(changes, setup);
-            yield { ...event, rows: changes };
-          } else {yield event;}
-        }
-      }
-      const inserts = mergeInserts(setup, seen);
-      rowMetrics.inserted = inserts.length;
-      if (inserts.length) {yield { type: 'rows', rows: inserts };}
-      if (changeData && inserts.length) {
-        yield { type: 'changes', rows: inserts.map((row) => changed(row, 'insert')) };
-      }
-    })();
-    return this._write('MERGE', [], {}, options, {
-      ...setup.extra, rewriteEvents, rowMetrics, writeExpressions: setup.expressions,
-    });
+    const work = setup.matched === 'keep'
+      ? { findMatches: () => findExistingKeys(this._storage, setup, seen, options.signal) }
+      : await this._collectRewrites(
+        mergeTransform(setup, seen), undefined, setup.files, setup.expressions, 'UTC', options.signal, setup.candidates,
+      );
+    return this._finishMerge(work, () => mergeInserts(setup, seen), source.length, options, setup);
   }
 
   private async _mergeExpression(source: readonly Row[], options: ExpressionMergeOptions<RowType>): Promise<Self> {
@@ -339,46 +319,58 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
     const removesFiles = Boolean(options.whenMatched?.length || options.whenNotMatchedBySource?.length);
     const expressions = checkWriter(extra?.protocol ?? protocol, extra?.metadata ?? metadata, nextSchema, removesFiles, options.timeZone);
     const merge = expressionMerge(source, options, schema, nextSchema, evolution, expressions);
-    return this._commitMerge(merge, source.length, expressions, options, nextSchema, extra);
+    return this._executeMerge(merge, source.length, expressions, options, nextSchema, extra);
   }
 
   /** @internal Commit a SQL engine's bound expressions through the native rewrite path. */
-  async _mergeSql(sourceCount: number, plan: SqlMergePlan, options: WriteOptions): Promise<Self> {
+  async _mergeSql(sourceCount: number, plan: MergePlan, options: WriteOptions): Promise<Self> {
     const { protocol, metadata, schema } = this._state;
     const expressions = checkWriter(protocol, metadata, schema, plan.modifiesTarget, options.timeZone);
-    return this._commitMerge(boundMerge(schema, expressions, plan), sourceCount, expressions, options, schema);
+    return this._executeMerge(boundMerge(schema, expressions, plan), sourceCount, expressions, options, schema);
   }
 
-  private async _commitMerge(
+  private async _executeMerge(
     merge: MergePlan, sourceCount: number, expressions: ReturnType<typeof checkWriter>, options: WriteOptions,
     nextSchema: MergeSetup['nextSchema'], extra?: MergeSetup['extra'],
   ): Promise<Self> {
     const { schema, active, metadata, protocol } = this._state;
-    const scan = merge.filePredicate ? pruneMergeFiles(merge.filePredicate, schema, active, metadata, protocol) : undefined;
-    const files = scan?.files ?? (sourceCount || merge.hasBySource ? active.values() : []);
-    const plan = await this._collectRewrites(merge.transform, undefined, files, expressions, options.timeZone, options.signal, scan?.candidates);
-    plan.rowMetrics.source = sourceCount;
+    const scan = merge.filePredicate
+      ? pruneMergeFiles(merge.filePredicate, schema, active, metadata, protocol)
+      : { files: sourceCount || merge.hasBySource ? active.values() : [] };
+    const work = merge.modifiesTarget
+      ? await this._collectRewrites(merge.transform, undefined, scan.files, expressions, options.timeZone, options.signal, scan.candidates)
+      : { findMatches: () => findMergeMatches(this._storage, this._state, scan, merge.transform, options.signal) };
+    return this._finishMerge(work, merge.inserts, sourceCount, options, { nextSchema, expressions, extra });
+  }
+
+  private _finishMerge(
+    work: MergeWork, pendingInserts: () => Row[], sourceCount: number, options: WriteOptions,
+    { nextSchema, expressions, extra }: Pick<MergeSetup, 'nextSchema' | 'expressions' | 'extra'>,
+  ): Promise<Self> {
+    const normalize = nextSchema === this._state.schema ? undefined : expressions?.preserve ?? rowNormalizer(nextSchema);
+    const rowMetrics: RowMetrics = 'rowMetrics' in work ? work.rowMetrics : { updated: 0, deleted: 0 };
+    rowMetrics.source = sourceCount;
     const changeData = this._changeData();
     const rewriteEvents = (async function* (): AsyncGenerator<RewriteEvent, void, unknown> {
-      for await (const event of plan.rewriteEvents) {
-        if (event.type === 'rows' && nextSchema !== schema) {
-          yield { ...event, rows: normalizeMergeRows(event.rows, nextSchema, expressions) };
-        } else if (event.type === 'changes' && nextSchema !== schema) {
-          const changes = [...event.rows];
-          normalizeMergeChanges(changes, {
-            schema, nextSchema, expressions, normalizeOutput: rowNormalizer(nextSchema),
-          });
-          yield { ...event, rows: changes };
-        } else {yield event;}
+      if ('findMatches' in work) {
+        await work.findMatches();
+      } else {
+        for await (const event of work.rewriteEvents) {
+          if (normalize && event.type === 'rows') {
+            yield { ...event, rows: normalizeMergeRows(event.rows, normalize) };
+          } else if (normalize && event.type === 'changes') {
+            yield { ...event, rows: normalizeMergeChanges(event.rows, normalize) };
+          } else {yield event;}
+        }
       }
-      const inserts = merge.inserts();
-      plan.rowMetrics.inserted = inserts.length;
+      const inserts = pendingInserts();
+      rowMetrics.inserted = inserts.length;
       if (inserts.length) {yield { type: 'rows', rows: inserts };}
       if (changeData && inserts.length) {
         yield { type: 'changes', rows: inserts.map((row) => changed(row, 'insert')) };
       }
     })();
-    return this._write('MERGE', [], {}, options, { ...extra, rewriteEvents, rowMetrics: plan.rowMetrics, writeExpressions: expressions });
+    return this._write('MERGE', [], {}, options, { ...extra, rewriteEvents, rowMetrics, writeExpressions: expressions });
   }
 
   async optimize(options: OptimizeOptions = {}): Promise<Self> {

@@ -17,12 +17,9 @@ type BoundClause = { condition: (scope: Scope) => boolean; action: 'update' | 'd
 export interface MergePlan {
   readonly filePredicate: Predicate | undefined;
   readonly hasBySource: boolean;
+  readonly modifiesTarget: boolean;
   transform(row: Row): Row | null | undefined;
   inserts(): Row[];
-}
-
-export interface SqlMergePlan extends MergePlan {
-  readonly modifiesTarget: boolean;
 }
 
 function isArray(value: unknown): boolean {
@@ -164,6 +161,7 @@ export function expressionMerge(
   return {
     filePredicate,
     hasBySource: bySource.length > 0,
+    modifiesTarget: matched.length > 0 || bySource.length > 0,
     transform(row: Row): Row | null | undefined {
       let found = false;
       let selected: { clause: BoundClause; scope: Scope } | undefined;
@@ -194,12 +192,13 @@ export function expressionMerge(
 }
 
 export function boundMerge(
-  schema: DeltaSchema, expressions: WriteExpressions | undefined, plan: SqlMergePlan,
+  schema: DeltaSchema, expressions: WriteExpressions | undefined, plan: MergePlan,
 ): MergePlan {
   const normalize = rowNormalizer(schema);
   return {
     filePredicate: plan.filePredicate,
     hasBySource: plan.hasBySource,
+    modifiesTarget: plan.modifiesTarget,
     transform(row: Row) {
       const patch = plan.transform(row);
       if (patch == null) {return patch;}

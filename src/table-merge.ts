@@ -3,12 +3,12 @@ import { requireColumns } from './column-projection.js';
 import { DEFAULT } from './expressions.js';
 import type { WriteExpressions } from './expressions.js';
 import type { SnapshotState } from './log.js';
-import { readColumnRanges } from './parquet.js';
+import { readColumnRanges, readDataBatches } from './parquet.js';
 import { throwIfAborted } from './progress.js';
 import type { DeltaStorage } from './storage.js';
 import { bindPredicate, type Predicate } from './predicate.js';
 import { columnMapping, type Action, type AddFile, type Metadata, type Protocol } from './protocol.js';
-import { checkRow, normalizeField, own, rowNormalizer, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { checkRow, normalizeField, own, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { getRowTrackingValues, preserveRowTracking } from './writer-row-tracking.js';
 import type { planSourceSchema } from './schema-evolution.js';
 import type { KeyMergeOptions } from './table.js';
@@ -19,11 +19,10 @@ type MergeSchemaChange = { schema: DeltaSchema; protocol: Protocol; metadata: Me
 
 interface MergeScan {
   readonly files: Iterable<AddFile, void, unknown>;
-  readonly candidates?: ReturnType<typeof bindPredicate>['bindColumns'];
+  readonly candidates?: ReturnType<typeof bindPredicate>;
 }
 
 export interface MergeSetup extends MergeScan {
-  readonly schema: DeltaSchema;
   readonly nextSchema: DeltaSchema;
   readonly metadata: Metadata;
   readonly protocol: Protocol;
@@ -130,7 +129,27 @@ export function pruneMergeFiles(
       if (membership.forFile(file, partitions, mapping) !== false) {yield file;}
     }
   })();
-  return { files, candidates: membership.bindColumns };
+  return { files, candidates: membership };
+}
+
+// Insert-only ON clauses still need the full join condition, but never rewrite a target file.
+export async function findMergeMatches(
+  storage: DeltaStorage, { schema, metadata, protocol }: SnapshotState, { files, candidates }: MergeScan,
+  match: (row: Row) => void, signal?: AbortSignal,
+): Promise<void> {
+  const mapping = columnMapping(protocol, metadata);
+  const filter = candidates && {
+    projection: new Set(schema.fields), nullOnly: new Set<DeltaField>(),
+    bindColumns: candidates.bindColumns, mayMatch: candidates.mayMatch,
+  };
+  for (const file of files) {
+    throwIfAborted(signal);
+    const batches = readDataBatches(storage, file, schema.fields, metadata.partitionColumns, mapping, undefined, { signal, filter });
+    for await (const batch of batches) {
+      throwIfAborted(signal);
+      for (const row of batch) {match(row);}
+    }
+  }
 }
 
 // Insert-only merges need to know which source keys already exist. Never stage target rows.
@@ -141,7 +160,9 @@ export async function findExistingKeys(
   const mapping = columnMapping(setup.protocol, setup.metadata);
   for (const file of setup.files) {
     throwIfAborted(signal);
-    const ranges = readColumnRanges(storage, file, setup.fields, setup.metadata.partitionColumns, mapping, { signal });
+    const ranges = readColumnRanges(storage, file, setup.fields, setup.metadata.partitionColumns, mapping, {
+      signal, groupFilter: setup.candidates?.mayMatch,
+    });
     for await (const { columns, start, length, indices } of ranges) {
       throwIfAborted(signal);
       const first = requireDefined(columns[0]).get;
@@ -180,8 +201,7 @@ export function mergeInserts(setup: MergeSetup, seen: ReadonlySet<unknown>): Row
   return inserts;
 }
 
-export function normalizeMergeRows(rows: readonly Row[], schema: DeltaSchema, expressions: WriteExpressions | undefined): Row[] {
-  const normalize = expressions?.preserve ?? rowNormalizer(schema);
+export function normalizeMergeRows(rows: readonly Row[], normalize: (row: Row) => Row): Row[] {
   return rows.map((row) => {
     const result = normalize(row);
     const tracking = getRowTrackingValues(row);
@@ -190,11 +210,9 @@ export function normalizeMergeRows(rows: readonly Row[], schema: DeltaSchema, ex
   });
 }
 
-export function normalizeMergeChanges(changes: Row[], setup: Pick<MergeSetup, 'schema' | 'nextSchema' | 'normalizeOutput' | 'expressions'>): void {
-  if (setup.nextSchema === setup.schema) {return;}
-  for (let index = 0; index < changes.length; index++) {
-    const { _change_type, ...row } = requireDefined(changes[index]);
+export function normalizeMergeChanges(changes: readonly Row[], normalize: (row: Row) => Row): Row[] {
+  return changes.map(({ _change_type, ...row }) => {
     if (!isChangeType(_change_type)) {throw new DeltaError('INVALID_METADATA', 'Invalid Delta change type');}
-    changes[index] = changed((setup.expressions?.preserve ?? setup.normalizeOutput)(row), _change_type);
-  }
+    return changed(normalize(row), _change_type);
+  });
 }

@@ -58,7 +58,7 @@ interface RewriteContext<RowType extends object = Row> {
   readonly tracking: RowTrackingFields | undefined;
   readonly trackingFields: DeltaField[];
   readonly bound: BoundRowPredicate | undefined;
-  readonly candidates: BoundRowPredicate['bindColumns'] | undefined;
+  readonly candidates: BoundRowPredicate | undefined;
   readonly callback: RowPredicate<RowType> | undefined;
   readonly transform: (row: Row) => Row | null | undefined;
   readonly expressions: WriteExpressions | undefined;
@@ -153,10 +153,10 @@ async function* rewriteFile<RowType extends object>(context: RewriteContext<RowT
       onMaskedRow: (index: number) => vector.previous.push(index),
     } : {}),
     filter: context.candidates && {
-      projection: new Set(fields), nullOnly: new Set<DeltaField>(), bindColumns: context.candidates,
+      projection: new Set(fields), nullOnly: new Set<DeltaField>(), bindColumns: context.candidates.bindColumns,
       // Copy-on-write retains all rows in touched files. Vectors retain non-matches in place.
       fileOnly: !vector,
-      ...(vector && context.bound ? { mayMatch: context.bound.mayMatch } : {}),
+      ...(vector ? { mayMatch: context.candidates.mayMatch } : {}),
     },
   };
   const defaults = context.tracking ? rowTrackingDefaults(file) : undefined;
@@ -219,7 +219,7 @@ protected async _collectRewrites<FilterRow extends object = Row>(
     expressions?: WriteExpressions,
     timeZone = 'UTC',
     signal?: AbortSignal,
-    candidates?: BoundRowPredicate['bindColumns'],
+    candidates?: BoundRowPredicate,
   ): Promise<{ rewriteEvents: AsyncIterable<RewriteEvent, void, unknown>; rowMetrics: RowMetrics }> {
     const { schema, protocol, metadata } = this._state;
     const tracking = rowTrackingProperties(protocol, metadata).enabled ? rowTrackingFields(protocol, metadata, schema) : undefined;
@@ -234,7 +234,7 @@ protected async _collectRewrites<FilterRow extends object = Row>(
     const context: RewriteContext<FilterRow> = {
       storage: this._storage, schema, metadata, mapping: columnMapping(protocol, metadata), tracking,
       trackingFields: materializedTrackingFields(tracking), bound: filter.bound,
-      candidates: filter.callback ? undefined : candidates ?? filter.bound?.bindColumns,
+      candidates: filter.callback ? undefined : candidates ?? filter.bound,
       callback: filter.callback, transform: measuredTransform, expressions,
       cdf: this._changeData(), useVectors: deletionVectorsEnabled(protocol, metadata), signal,
     };
