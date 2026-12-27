@@ -181,10 +181,16 @@ function inferredType(values: readonly unknown[]): { type: DeltaType; nullable: 
     return { type: { type: 'struct', fields }, nullable };
   }
   if (present.every(isUnknownMap)) {
-    const entries: [unknown, unknown][] = [];
-    for (const value of present) {if (isUnknownMap(value)) {entries.push(...value.entries());}}
-    const key = inferredType(entries.map(([value]) => value));
-    const entry = inferredType(entries.map(([, value]) => value));
+    const keys: unknown[] = [];
+    const values: unknown[] = [];
+    for (const map of present) {
+      for (const [key, value] of map) {
+        keys.push(key);
+        values.push(value);
+      }
+    }
+    const key = inferredType(keys);
+    const entry = inferredType(values);
     if (key.nullable) {throw new DeltaError('INVALID_ARGUMENT', 'Cannot infer a nullable Delta map key');}
     const type: DeltaMap = { type: 'map', keyType: key.type, valueType: entry.type, valueContainsNull: entry.nullable };
     return { type, nullable };

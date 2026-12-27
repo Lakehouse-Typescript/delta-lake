@@ -16,14 +16,16 @@ Node.js 22.15.0+ · [`delta-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 The installed command is `delta`. Its aliases are `delta-ts` and `delta-typescript`.
 For scripts that used `delta-lake inspect`, use `delta inspect`.
 
-Use Node.js 22 or later, Bun 1.4.5, or Deno 2.9.6. Install the package:
+Use Node.js 22.15 or later, Bun 1.4.5, or Deno 2.9.6. Install the package.
 
 ```sh
 npm install delta-typescript
 ```
 
 Save this example as `example.mjs` in your app, then run `node example.mjs`.
-The schema builder lists the table's column names and types.
+Start with a fresh `scratch-sales` directory name. The first read prints
+an empty array, and the second prints the rows for `north` and `south`.
+Each handle reads the table version it represents.
 
 ```js
 import { createTable, s } from 'delta-typescript';
@@ -38,6 +40,7 @@ const updatedTable = await table.append([
   { id: 1, label: 'north' },
   { id: 2, label: 'south' },
 ], { retries: 2 });
+console.log(await table.read({ columns: ['id'] }));
 const rows = await updatedTable.read({ columns: ['id', 'label'] });
 console.log(rows);
 ```
