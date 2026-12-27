@@ -112,6 +112,13 @@ can evolve the table, so its return type is wider.
 - [Benchmark guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/benchmarks/README.md): rerun performance measurements.
 - [Archived benchmark results](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/benchmarks/results.json).
 
+## Narrow caught errors
+
+Import `isDeltaError` from `delta-typescript/errors` to narrow a caught value.
+`isDeltaError(error, 'COMMIT_CONFLICT')` checks the class and the exact
+`deltaCode`. Pass several values to handle a group, or just the error to
+match the whole class. Use `getDeltaErrorCode` for errors from another bundle.
+
 ## Development
 
 Run the build and Node.js suite from the repository root:
