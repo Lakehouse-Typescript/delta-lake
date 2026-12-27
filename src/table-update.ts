@@ -1,7 +1,6 @@
 import { DEFAULT, type WriteExpressions } from './expressions.js';
 import { normalizeReplacement } from './flat-row-normalizer.js';
 import { schemaBackedReadRow } from './read-row.js';
-import { requireSynchronous } from './row-filter.js';
 import { checkRow, normalizeField, requireRow, type DeltaSchema, type Row } from './schema.js';
 import type { UpdateOptions } from './table.js';
 import { copyCallbackRow } from './variant.js';
@@ -15,13 +14,11 @@ export function bindUpdate<RowType extends object>(
   if (typeof values === 'function') {
     return row => {
       const patch = values(copyCallbackRow(schemaBackedReadRow<RowType>(row)));
-      requireSynchronous(patch, 'update values');
       return apply(row, requireRow(patch));
     };
   }
 
   // Validate a constant patch even when the predicate selects no rows.
-  requireSynchronous(values, 'update values');
   const patch: Row = values;
   checkRow(patch, new Set(schema.fields.map(({ name }) => name)));
   for (const field of schema.fields) {

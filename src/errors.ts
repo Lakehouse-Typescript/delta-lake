@@ -37,6 +37,14 @@ export function requireDefined<T>(value: T): NonNullable<T> {
   return value;
 }
 
+export function requireSynchronous(value: unknown, context: string): void {
+  if (typeof value === 'object' && value !== null && 'then' in value && typeof value.then === 'function') {
+    // Observe rejections even though the calling operation fails synchronously.
+    void Promise.resolve(value).catch(() => {});
+    throw new DeltaError('INVALID_ARGUMENT', `Expected synchronous Delta ${context}`);
+  }
+}
+
 export function hasErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
 }

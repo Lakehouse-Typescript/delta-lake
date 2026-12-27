@@ -222,9 +222,13 @@ async function replayVersions(
       try {
         const filename = `_delta_log/${candidate.name}`;
         const actions = decodeActions(await readStorage(storage, filename), filename);
-        if (!actions.length) {continue;}
+        if (!actions.length || actions.some(action => action.commitInfo || action.cdc || action.sidecar || action.checkpointMetadata)) {
+          continue;
+        }
         const next = new Replay(replay);
         next.apply(actions);
+        // Validate the candidate before it can replace the original commits.
+        next.snapshot(candidate.last);
         replay = next;
         offset += Number(candidate.last - candidate.first + 1n);
         used = true;

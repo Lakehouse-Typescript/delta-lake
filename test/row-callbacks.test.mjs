@@ -9,6 +9,29 @@ const invalid = { deltaCode: 'INVALID_ARGUMENT' };
 const schema = s.struct({ id: s.integer(), region: s.string() });
 const rows = [{ id: 1, region: 'east' }, { id: 2, region: 'west' }];
 
+test('rejects unresolved rows and observes rejected promises before retry or storage work', async t => {
+  const path = await tempDirectory(t, 'delta-row-promises-');
+  const layout = s.struct({ id: s.integer().nullable() });
+  const table = await createTable(path, layout, { rows: [{ id: 1 }] });
+  const pending = Promise.resolve({ id: 2 });
+  const failed = () => Promise.reject(new Error('upstream failure'));
+  await assert.rejects(table.append([pending]), invalid);
+  await assert.rejects(table.overwrite([pending]), invalid);
+  await assert.rejects(table.overwrite(Array(256).fill(pending)), invalid);
+  await assert.rejects(table.merge([pending], { keys: ['id'] }), invalid);
+  await assert.rejects(table.merge([pending], {
+    on: 'source.id = target.id', whenNotMatchedBySource: [{ action: 'delete' }],
+  }), invalid);
+  await assert.rejects(table.update({ where: 'id = 1', values: failed(), retries: 1 }), invalid);
+  await assert.rejects(table.update({ where: 'id = 1', values: () => ({ id: failed() }) }), invalid);
+  await assert.rejects(table.read({ where: failed() }), invalid);
+  await assert.rejects(table.delete({ where: failed(), retries: 1 }), invalid);
+  await assert.rejects(table.overwrite([], { where: failed(), retries: 1 }), invalid);
+  const current = await openTable(path);
+  assert.equal(current.version, 0n);
+  assert.deepEqual(await current.read(), [{ id: 1 }]);
+});
+
 test('requires synchronous boolean filters on every read and rewrite path', async t => {
   const path = await tempDirectory(t, 'delta-filter-contract-');
   const table = await createTable(path, schema, { rows, changeDataFeed: true, deletionVectors: true });

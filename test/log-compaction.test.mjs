@@ -97,3 +97,24 @@ test('falls back to shorter compactions or commits when a compaction cannot be r
   assert.deepEqual(await (await openTable(storage)).read(), await table.read());
   for (const index of [1, 2, 3]) {assert.ok(storage.reads.includes(commit(index)));}
 });
+
+test('invalid compacted actions leave the original commit range available on open and refresh', async t => {
+  const path = await tempDirectory(t, 'delta-compacted-actions-');
+  const base = await createTable(path, s.struct({ id: s.integer() }), { rows: [{ id: 0 }] });
+  const next = await base.append([{ id: 1 }]);
+  const latest = await next.append([{ id: 2 }], { transaction: { appId: 'stream', version: 2 } });
+  const file = join(path, compacted(1, 2));
+  for (const invalid of [
+    { commitInfo: { operation: 'WRITE' } },
+    { checkpointMetadata: { version: 2 } },
+    { sidecar: { path: 'other.parquet' } },
+    { metaData: { ...base.metadata, schemaString: '{broken' } },
+  ]) {
+    await writeFile(file, JSON.stringify(invalid) + '\n');
+    for (const snapshot of [await openTable(path), await base.latest()]) {
+      assert.equal(snapshot.version, latest.version);
+      assert.equal(snapshot.transactionVersion('stream'), 2n);
+      assert.deepEqual(await snapshot.read(), [{ id: 0 }, { id: 1 }, { id: 2 }]);
+    }
+  }
+});

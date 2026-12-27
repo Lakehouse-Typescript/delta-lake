@@ -1,4 +1,4 @@
-import { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaError, requireDefined } from './errors.js';
+import { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaError, requireDefined, requireSynchronous } from './errors.js';
 import { sameWriteDefinition, stagedWrite, unchangedInputs, type StagedWrite } from './staged-write.js';
 import type { SnapshotState } from './log.js';
 import { cleanup } from './writer-commit-utils.js';
@@ -10,7 +10,7 @@ import { readDataBatches, readDataRows } from './parquet.js';
 import { bindPartitionKey } from './partition.js';
 import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, columnMappingMaxId, type AddFile } from './protocol.js';
-import { rowNormalizer, validateSchema, type Row } from './schema.js';
+import { requireRow, rowNormalizer, validateSchema, type Row } from './schema.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarBatch, type CompactionBatch, type RewriteEvent } from './writer.js';
@@ -78,11 +78,12 @@ export abstract class DeltaTableWrite<
   ): Promise<OverwriteResult<Options, Self>>;
   async overwrite(input: readonly Row[] | ColumnarBatch, options: OverwriteOptions<RowType> = {}): Promise<object> {
     throwIfAborted(options.signal);
+    requireSynchronous(options.where, 'overwrite filter');
     if (options.dynamicPartitions !== undefined && typeof options.dynamicPartitions !== 'boolean') {
       throw new DeltaError('INVALID_ARGUMENT', 'Expected a boolean for dynamicPartitions');
     }
     if (options.schema !== undefined) {validateSchema(options.schema);}
-    const captured = isRowInput(input) ? input : captureColumnarInput(input);
+    const captured = isRowInput(input) ? Array.from(input, requireRow) : captureColumnarInput(input);
     return this._mutate(options, typeof options.where !== 'function' && options.schema === undefined,
       (table) => table._overwriteInput(captured, options));
   }
@@ -211,6 +212,7 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
   }
 
 async delete(options: DeleteOptions<RowType>): Promise<Self> {
+  requireSynchronous(options?.where, 'delete filter');
   const canReplan = options?.retryCallbacks === true || typeof options?.where !== 'function';
   const run = () => this._mutate(options ?? {}, canReplan, (table) => table._delete(options));
   return options?.retries && canReplan ? queueRewrite(this._storage, options.signal, run) : run();
@@ -220,11 +222,13 @@ private async _delete(options: DeleteOptions<RowType>): Promise<Self> {
     const where = options?.where;
     if (!where) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta delete predicate');}
     const expressions = this._checkRewrite(options.timeZone);
-  const plan = await this._collectRewrites(() => null, where, this._state.active.values(), expressions, options.timeZone, options.signal);
+    const plan = await this._collectRewrites(() => null, where, this._state.active.values(), expressions, options.timeZone, options.signal);
     return this._write('DELETE', [], {}, options, { ...plan, writeExpressions: expressions });
   }
 
 async update(options: UpdateOptions<RowType>): Promise<Self> {
+  requireSynchronous(options?.where, 'update filter');
+  requireSynchronous(options?.values, 'update values');
   const canReplan = options?.retryCallbacks === true
     || (typeof options?.where !== 'function' && typeof options?.values !== 'function');
   const run = () => this._mutate(options ?? {}, canReplan, (table) => table._update(options));
@@ -268,7 +272,9 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
     source: readonly WriteInput<NoInfer<Options>, 'sourceSchema', WriteRow>[], options: Options,
   ): Promise<MergeResult<Options, Self>>;
   async merge(source: readonly Row[], options: MergeOptions<RowType>): Promise<object> {
-    return this._mutate(options ?? {}, true, (table) => table._merge(source, options));
+    if (!Array.isArray(source)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected an array of Delta merge source rows');}
+    const rows = Array.from(source, requireRow);
+    return this._mutate(options ?? {}, true, (table) => table._merge(rows, options));
   }
 
   private async _merge(source: readonly Row[], options: MergeOptions<RowType>): Promise<Self> {

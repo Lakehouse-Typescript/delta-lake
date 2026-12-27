@@ -1,4 +1,4 @@
-import { DeltaError, requireDefined } from './errors.js';
+import { DeltaError, requireDefined, requireSynchronous } from './errors.js';
 import { isPlainRecord as isRecord } from './plain-record.js';
 import { normalizeVariant } from './schema-variant.js';
 export { isRecord };
@@ -443,6 +443,7 @@ function normalizeScalarValue(value: unknown, type: string): unknown {
 }
 
 export function normalizeValue(value: unknown, type: DeltaType, nullable: boolean): unknown {
+  if (value instanceof Promise) {requireSynchronous(value, 'column value');}
   if (type === 'variant' && value === VARIANT_NULL) {return VARIANT_NULL;}
   if (value === undefined || value === null) {
     if (!nullable) {throw new DeltaError('INVALID_ARGUMENT', 'A non-nullable Delta field is missing or null');}
@@ -460,6 +461,7 @@ export function normalizeRow(value: unknown, schema: DeltaSchema): Row {
 }
 
 export function requireRow(value: unknown): Row {
+  requireSynchronous(value, 'row');
   if (!isRowRecord(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta row object');}
   return value;
 }

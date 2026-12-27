@@ -1,4 +1,4 @@
-import { DeltaError } from './errors.js';
+import { DeltaError, requireSynchronous } from './errors.js';
 import { compile } from './expression-parser.js';
 import type { Expression } from './expression-operators.js';
 import { bindPredicate } from './predicate.js';
@@ -31,14 +31,6 @@ export interface RowFilterScanPlan<RowType extends object = Row> {
   readonly bound: BoundPredicate | undefined;
   readonly filteredFields: readonly DeltaField[];
   readonly filter: RowScanFilter | undefined;
-}
-
-export function requireSynchronous(value: unknown, context: string): void {
-  if (typeof value === 'object' && value !== null && 'then' in value && typeof value.then === 'function') {
-    // Observe rejections even though the calling operation fails synchronously.
-    void Promise.resolve(value).catch(() => {});
-    throw new DeltaError('INVALID_ARGUMENT', `Expected synchronous Delta ${context}`);
-  }
 }
 
 export function bindRowFilter<RowType extends object = Row>(
@@ -76,6 +68,7 @@ export function bindRowFilter<RowType extends object = Row>(
       callback = sqlCallback(expression);
     }
   } else {
+    requireSynchronous(filter, context);
     predicate = filter;
   }
 
