@@ -47,3 +47,4 @@ import { DeltaTable } from './table.js';
 export const openTable = DeltaTable.open;
 export const createTable = DeltaTable.create;
 export type { BatchSource, BufferOptions, StreamingBatch } from './streaming-batches.js';
+export { isDeltaError } from './error-catalog.js';

@@ -114,10 +114,11 @@ can evolve the table, so its return type is wider.
 
 ## Narrow caught errors
 
-Import `isDeltaError` from `delta-typescript/errors` to narrow a caught value.
-`isDeltaError(error, 'COMMIT_CONFLICT')` checks the class and the exact
-`deltaCode`. Pass several values to handle a group, or just the error to
-match the whole class. Use `getDeltaErrorCode` for errors from another bundle.
+Import `isDeltaError` from `delta-typescript` or `delta-typescript/errors` to
+narrow a caught value. `isDeltaError(error, 'COMMIT_CONFLICT')` checks the
+class and the exact `deltaCode`. Pass several values to handle a group, or
+just the error to match the whole class. Use `getDeltaErrorCode` for errors
+from another bundle.
 
 ## Development
 
