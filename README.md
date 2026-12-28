@@ -2,16 +2,16 @@
 
 Read and write Delta Lake tables in Node.js, Bun and Deno with `delta-typescript`. Store rows in Parquet files and use the `_delta_log` transaction log to query earlier snapshots.
 
+Node.js 22.15+ · [`delta-typescript` on npm](https://www.npmjs.com/package/delta-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+
 [![npm version](https://img.shields.io/npm/v/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 [![weekly downloads](https://img.shields.io/npm/dw/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 [![license](https://img.shields.io/npm/l/delta-typescript)](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/LICENSE)
 [![TypeScript types](https://img.shields.io/npm/types/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 
-[Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs)
-
 ## Quick start
 
-Use Node.js 22.15+ in a fresh directory.
+Start in a fresh directory.
 
 ```sh
 npm install delta-typescript
@@ -53,6 +53,4 @@ For cloud storage, install the client for your chosen provider.
 Try the [local Spark and Iceberg example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/delta-spark-iceberg.md)
 to filter Delta rows and read the same Parquet files through an Iceberg mirror.
 
-[Usage guide](docs/guide.md) · [File scans and development](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Parity checks](parity/README.md)
-
-[Apache 2.0](LICENSE)
+[Usage guide](docs/guide.md) · [File scans and development](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Parity checks](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/parity/README.md)

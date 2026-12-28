@@ -74,7 +74,9 @@
   },
   "files": [
     "dist/",
-    "docs/"
+    "docs/",
+    "FEATURES.md",
+    "GUIDE.md"
   ],
   "bin": {
     "delta": "dist/cli.js",
