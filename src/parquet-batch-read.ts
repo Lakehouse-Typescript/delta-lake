@@ -98,7 +98,7 @@ export async function openFlatColumns(
           const count = Number(group.num_rows);
           if (!count) {continue;}
           const end = start + count;
-          const chunks = await readGroupColumnChunks(file, readMetadata, groupIndex, names, signal);
+          const chunks = await readGroupColumnChunks(file, readMetadata, groupIndex, names, signal, start);
           const columns = names.map((name) => columnValues(chunks.get(name), start, end));
           if (columns.some((values) => values.length !== count)) {yield undefined; return;}
           yield columns;
@@ -240,7 +240,7 @@ async function prepareBatchRead(
 }
 
 async function readGroupChunks(
-  context: BatchReadContext, groupIndex: number, groupSize: number,
+  context: BatchReadContext, groupIndex: number, groupSize: number, physicalRow: number,
 ): Promise<Map<string, ColumnData[]>> {
   if (!groupSize || !context.readMetadata || !context.columns.length) {
     return new Map();
@@ -251,6 +251,7 @@ async function readGroupChunks(
     groupIndex,
     context.columns,
     context.signal,
+    physicalRow,
   );
 }
 
@@ -275,7 +276,7 @@ async function projectGroup(
     }
     return;
   }
-  const chunks = await readGroupChunks(context, groupIndex, groupSize);
+  const chunks = await readGroupChunks(context, groupIndex, groupSize, physicalRow);
   const rowEnd = physicalRow + groupSize;
   const accessors = context.projection.map(({ field, name, bind }) => ({
     field, get: bind(name === undefined ? [] : columnValues(chunks.get(name), physicalRow, rowEnd)),

@@ -18,8 +18,8 @@ function statistics(file: AddFile): unknown {
   if (parsed.has(file)) {return parsed.get(file);}
   let stats: unknown = file.stats_parsed ?? undefined;
   if (typeof file.stats === 'string') {
-    const decoded = jsonStats(file.stats);
-    if (isRecord(decoded)) {stats = { ...file.stats_parsed, ...decoded };}
+    const decoded = jsonStats(file.stats, 'scan');
+    if (isRecord(decoded)) {stats = file.stats_parsed ? { ...file.stats_parsed, ...decoded } : decoded;}
   }
   parsed.set(file, stats);
   return stats;

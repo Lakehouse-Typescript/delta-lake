@@ -26,6 +26,13 @@ test('rejects malformed Parquet column buffers returned by the chunk reader', ()
     { deltaCode: 'CORRUPT_DATA' });
 });
 
+test('reuses decoded string arrays when one chunk covers the group', () => {
+  const strings = Object.freeze(['first', null, 'last']);
+  const chunks = [{ rowStart: 10, rowEnd: 13, columnData: strings }];
+  assert.equal(columnValues(chunks, 10, 13), strings);
+  assert.deepEqual(columnValues(chunks, 11, 13), [null, 'last']);
+});
+
 test('joins shared Int64 page chunks without copying', () => {
   const shared = BigInt64Array.from([11n, 22n]);
   const values = columnValues([

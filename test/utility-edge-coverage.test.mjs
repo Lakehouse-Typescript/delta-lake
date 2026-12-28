@@ -40,6 +40,17 @@ test('caches file statistics and rewrites deletion vector counts without losing 
   });
 });
 
+test('scan statistics preserve exact numeric bounds with and without a JSON reviver', () => {
+  const minimum = (type, literal) => columnStatistics({ stats: '{"minValues":{"value":' + literal + '}}' },
+    { name: 'value', type, nullable: true, metadata: {} }, 'none').minimum;
+  assert.equal(minimum('decimal(20,2)', '-999999999999999'), -99999999999999900n);
+  assert.equal(minimum('long', '9007199254740993'), 9007199254740993n);
+  assert.equal(minimum('long', '900719925474099.3E1'), 9007199254740993n);
+  assert.equal(minimum('decimal(20,3)', '0.125'), 125n);
+  assert.equal(minimum('decimal(20,3)', '125e-3'), 125n);
+  assert.equal(fileRecordCount({ stats: '{"numRecords":1.0000000000000001}' }), undefined);
+});
+
 test('rejects unconfigured external reads and validates utility edge cases', async () => {
   assert.throws(() => dataLocation('%ZZ'), /Invalid Delta data path/);
   const boxed = Object.create({ value: 7 });

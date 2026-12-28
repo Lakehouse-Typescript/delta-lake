@@ -124,6 +124,13 @@ test('reads column chunks from later row groups and validates group offsets', as
   const shifted = await readGroupColumnChunks(file, repeated, 1, ['id']);
   assert.equal(shifted.get('id')[0].rowStart, 1);
   assert.equal(shifted.get('id')[0].rowEnd, 2);
+  const skipped = {
+    get columns() {throw new Error('projected a skipped group');},
+    get num_rows() {throw new Error('recounted a skipped group');},
+  };
+  const projected = await readGroupColumnChunks(file, { ...metadata, row_groups: [skipped, group] }, 1, ['id'], undefined, 42);
+  assert.equal(projected.get('id')[0].rowStart, 42);
+  assert.equal(projected.get('id')[0].rowEnd, 43);
   await assert.rejects(readGroupColumnChunks(file, metadata, 1, ['id']), /Missing Parquet row group/);
 
   const overflowing = { ...metadata, row_groups: [{ ...group, num_rows: BigInt(Number.MAX_SAFE_INTEGER) + 1n }, group] };

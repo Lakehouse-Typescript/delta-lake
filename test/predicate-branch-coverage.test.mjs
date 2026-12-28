@@ -62,6 +62,31 @@ test('evaluates null logic, empty boolean groups, and all null, NaN, and prefix 
     .evaluate((column) => column.name === 'label' ? 1 : undefined), /Expected a string value/);
 });
 
+test('prefix pruning respects UTF-8 order, incomplete bounds and SQL nulls', () => {
+  const input = schema(field('value', 'string'));
+  const plan = (prefix, minimum, maximum, nulls = 0) => {
+    const action = file(stats(minimum, maximum, nulls));
+    const decision = predicate => bindPredicate(predicate, input).forFile(action, new Set(), 'none');
+    const where = { op: 'starts-with', column: 'value', value: prefix };
+    const negative = decision({ ...where, op: 'not-starts-with' });
+    assert.equal(decision({ op: 'not', predicate: where }), negative);
+    return [decision(where), negative];
+  };
+  assert.deepEqual(plan('pre', 'pre', 'prefix'), [true, false]);
+  assert.deepEqual(plan('pre', 'pre', 'prefix', 1), [undefined, false]);
+  assert.deepEqual(plan('pre', 'a', 'z'), [undefined, undefined]);
+  assert.deepEqual(plan('pre', undefined, 'pr'), [false, true]);
+  assert.deepEqual(plan('pre', 'prf', undefined), [false, true]);
+  assert.deepEqual(plan('pre', 'z', 'a'), [undefined, undefined]);
+  assert.deepEqual(plan('pre', undefined, undefined, 4), [false, false]);
+  assert.deepEqual(plan('', undefined, undefined), [true, false]);
+  assert.deepEqual(plan('😀', '\uE000', '😀x'), [undefined, undefined]);
+  assert.deepEqual(plan('😀', '😀', '😀\u{10FFFF}'), [true, false]);
+  assert.deepEqual(plan('\uD83D', '😀', '😀x'), [undefined, undefined]);
+  assert.deepEqual(plan('\uFFFD', '\uD800a', '\uFFFDz'), [undefined, undefined]);
+  assert.deepEqual(plan('x'.repeat(33), 'x'.repeat(32), 'x'.repeat(31) + 'y'), [undefined, undefined]);
+});
+
 test('prunes integer and comparison predicates from file statistics and partition values', () => {
   const input = schema(field('value', 'integer'), field('part', 'integer'));
   const values = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];

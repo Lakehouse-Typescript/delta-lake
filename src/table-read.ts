@@ -153,7 +153,13 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
     for (const file of this._state.active.values()) {
       const match = context.bound ? context.bound.forFile(file, context.partitions, context.mode) : true;
       if (match === false) {continue;}
-      yield { file, fields: context.filteredFields, filter: context.filter };
+      // A SQL callback may still need columns outside the projection even
+      // when the part of its expression used for pruning is always true.
+      if (match === true && context.filter) {
+        yield { file, fields: context.projected, filter: undefined };
+      } else {
+        yield { file, fields: context.filteredFields, filter: context.filter };
+      }
     }
   }
 

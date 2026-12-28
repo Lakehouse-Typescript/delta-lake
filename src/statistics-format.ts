@@ -6,8 +6,11 @@ export class StatsNumber {
   constructor(readonly value: number, readonly source: string) {}
 }
 
-export function jsonStats(text: string): unknown {
+export function jsonStats(text: string, purpose: 'scan' | 'checkpoint'): unknown {
   try {
+    // Scan bounds accept ordinary safe integers. Keep the original numeric
+    // text for decimals, exponents, potentially unsafe integers and checkpoints.
+    if (purpose === 'scan' && !/\d{16}|\d[.eE]/.test(text)) {return JSON.parse(text);}
     return parseJsonNumberSource(text, (value, source) => new StatsNumber(value, source));
   } catch {
     return undefined;

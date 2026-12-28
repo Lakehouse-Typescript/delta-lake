@@ -190,7 +190,7 @@ function checkpointFileFields(state: SnapshotState) {
       else if (stats_parsed) {value.stats = json(jsonStatValue(stats_parsed, getStatsType()));}
     }
     if (structured) {
-      const decoded = typeof stats === 'string' ? jsonStats(stats) : undefined;
+      const decoded = typeof stats === 'string' ? jsonStats(stats, 'checkpoint') : undefined;
       value.stats_parsed = statValue(isRecord(decoded) ? decoded : stats_parsed, getStatsType());
       if (partitionFields.length) {
         value.partitionValues_parsed = Object.fromEntries(partitionFields.map((partition) => {

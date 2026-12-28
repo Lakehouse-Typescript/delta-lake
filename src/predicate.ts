@@ -110,6 +110,26 @@ function possibilities(canMatch: boolean, canFail: boolean): PossibleMatches {
   return (canMatch ? TRUE : 0) | (canFail ? FALSE : 0);
 }
 
+function prefixRange(prefix: string, positive: boolean): MatchRange {
+  const hit = positive ? TRUE : FALSE;
+  const miss = positive ? FALSE : TRUE;
+  if (!prefix.length) {return () => hit;}
+  // startsWith compares UTF-16 code units. A lone high surrogate can match
+  // part of a code point, so it cannot be ordered against UTF-8 bounds.
+  const unpaired = /[\uD800-\uDFFF]/u;
+  if (unpaired.test(prefix)) {return () => TRUE | FALSE;}
+  return ({ minimum, maximum }) => {
+    const low = typeof minimum === 'string' && !unpaired.test(minimum) ? minimum : undefined;
+    const high = typeof maximum === 'string' && !unpaired.test(maximum) ? maximum : undefined;
+    // All strings with the prefix form one contiguous interval in UTF-8 order.
+    if (high !== undefined && compareUtf8(high, prefix) < 0) {return miss;}
+    if (low?.startsWith(prefix)) {
+      if (high?.startsWith(prefix)) {return hit;}
+    } else if (low !== undefined && compareUtf8(low, prefix) > 0) {return miss;}
+    return TRUE | FALSE;
+  };
+}
+
 function membershipRange(values: readonly unknown[], containsNull: boolean): MatchRange {
   const sorted = [...new Set(values.filter((value) => value !== null))].sort(compare);
   const miss = containsNull ? UNKNOWN : FALSE;
@@ -235,12 +255,13 @@ function bindFieldPredicate(
     }
     case 'starts-with': case 'not-starts-with': {
       if (type !== 'string' || typeof item.value !== 'string') {throw new DeltaError('INVALID_ARGUMENT', 'Expected a string prefix and column');}
-      const { op, value: prefix } = item;
+      const prefix = item.value;
+      const positive = item.op === 'starts-with';
       return fieldTest(field, (value) => {
         if (value === null) {return null;}
         if (typeof value !== 'string') {throw new DeltaError('INVALID_METADATA', 'Expected a string value for a Delta prefix predicate');}
-        return value.startsWith(prefix) === (op === 'starts-with');
-      });
+        return value.startsWith(prefix) === positive;
+      }, prefixRange(prefix, positive));
     }
     case 'in': return bindInPredicate(item, type, comparable, literal, field);
     case 'eq': case 'neq': case 'lt': case 'lte': case 'gt': case 'gte': {

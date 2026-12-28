@@ -131,18 +131,20 @@ export async function readGroupColumnChunks(
   groupIndex: number,
   columns: readonly string[],
   signal?: AbortSignal,
+  physicalRow?: number,
 ): Promise<Map<string, ColumnData[]>> {
-  const selectedMetadata = metadataForColumns(metadata, columns);
-  const group = selectedMetadata.row_groups[groupIndex];
+  const group = metadata.row_groups[groupIndex];
   if (!group) {
     throw new RangeError('Missing Parquet row group');
   }
   assertParquetRowGroup(group, columns);
-  const groupMetadata: FileMetaData = {
-    ...selectedMetadata,
+  // Project only this group. Projecting the entire footer on each iteration
+  // makes a scan quadratic in the number of row groups.
+  const groupMetadata = metadataForColumns({
+    ...metadata,
     row_groups: [group],
     num_rows: group.num_rows,
-  };
+  }, columns);
   const decoded = await parquetReadChunks.readParquetChunks({
     file,
     metadata: groupMetadata,
@@ -154,9 +156,11 @@ export async function readGroupColumnChunks(
     },
     ...(signal && { signal }),
   });
-  let rowStart = 0;
-  for (let index = 0; index < groupIndex; index++) {
-    rowStart += Number(metadata.row_groups[index]?.num_rows ?? 0n);
+  let rowStart = physicalRow ?? 0;
+  if (physicalRow === undefined) {
+    for (let index = 0; index < groupIndex; index++) {
+      rowStart += Number(metadata.row_groups[index]?.num_rows ?? 0n);
+    }
   }
   if (!Number.isSafeInteger(rowStart)) {
     throw new RangeError('Parquet row group offset exceeds the supported range');

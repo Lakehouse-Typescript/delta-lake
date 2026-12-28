@@ -16,6 +16,19 @@ const rows = Array.from({ length: 700 }, (_, id) => ({
 }));
 const bytes = writeDataRows(rows, fields, 'none', undefined, { codec: 'UNCOMPRESSED', rowGroupSizeBytes: 64_000 }).bytes;
 
+class CountingStorage extends FileStorage {
+  transferred = 0;
+  paths = new Set();
+  async read(path, range, signal) {
+    const data = await super.read(path, range, signal);
+    if (path.startsWith('part-')) {
+      this.transferred += data.length;
+      this.paths.add(path);
+    }
+    return data;
+  }
+}
+
 async function read(data, where) {
   let transferred = 0;
   const storage = {
@@ -52,15 +65,47 @@ test('skips row groups using Parquet bounds while preserving SQL null semantics'
     `selected ${selected.transferred} bytes, full scan ${all.transferred} bytes`);
 });
 
-test('vector deletes and updates skip unrelated groups and retain earlier deletes in those groups', async t => {
-  class CountingStorage extends FileStorage {
-    transferred = 0;
-    async read(path, range, signal) {
-      const data = await super.read(path, range, signal);
-      if (path.startsWith('part-')) {this.transferred += data.length;}
-      return data;
-    }
+test('prefix filters skip unrelated Parquet row groups', async () => {
+  const sorted = rows.map((row, index) => ({ ...row, label: String(index).padStart(3, '0') }));
+  const data = writeDataRows(sorted, fields, 'none', undefined, { codec: 'UNCOMPRESSED', rowGroupSizeBytes: 64_000 }).bytes;
+  const selected = await read(data, { op: 'starts-with', column: 'label', value: '31' });
+  assert.deepEqual(selected.result, sorted.slice(310, 320));
+  assert.ok(selected.transferred < data.length / 2);
+});
+
+test('prefix scans skip mapped files but retain mixed files and filter nulls', async t => {
+  const storage = new CountingStorage(await tempDirectory(t, 'delta-prefix-files-'));
+  const input = ['aa', 'ab', 'ba', null, 'bc', 'ca', 'cb', 'cc'].map((label, id) => ({ label, id }));
+  const table = await createTable(storage, { type: 'struct', fields: fields.slice(0, 2) }, {
+    rows: input, columnMapping: 'id', maxRowsPerFile: 2,
+  });
+  const files = table.files();
+  assert.equal(files.length, 4);
+  for (const [op, ids, indexes] of [
+    ['starts-with', [2, 4], [1, 2]],
+    ['not-starts-with', [0, 1, 5, 6, 7], [0, 2, 3]],
+  ]) {
+    storage.paths.clear();
+    const result = await table.read({ where: { op, column: 'label', value: 'b' }, columns: ['id'] });
+    assert.deepEqual(result, ids.map(id => ({ id })));
+    assert.deepEqual(storage.paths, new Set(indexes.map(index => files[index].path)));
   }
+});
+
+test('scans omit filter-only columns for proven matches and still evaluate partial SQL filters', async t => {
+  const storage = new CountingStorage(await tempDirectory(t, 'delta-filter-projection-'));
+  const table = await createTable(storage, schema, { rows });
+  const [file] = table.files();
+  const options = { columns: ['id'], where: "payload >= '0'" };
+  const ids = rows.map(row => row.id);
+  assert.deepEqual((await table.readColumnar(options)).columns.id, ids);
+  assert.deepEqual(await table.read(options), ids.map(id => ({ id })));
+  assert.ok(storage.transferred < Number(file.size) / 2);
+  assert.deepEqual(await table.read({ where: "payload >= '0' AND id % 2 = 1", columns: ['label'] }),
+    rows.filter(row => row.id % 2 === 1).map(({ label }) => ({ label })));
+});
+
+test('vector deletes and updates skip unrelated groups and retain earlier deletes in those groups', async t => {
   const storage = new CountingStorage(await tempDirectory(t, 'delta-vector-pruning-'));
   let table = await createTable(storage, schema, { deletionVectors: true, changeDataFeed: true });
   table = await table.setProperties({
