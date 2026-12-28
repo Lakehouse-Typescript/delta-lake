@@ -420,12 +420,7 @@ class CommitPlanWriter {
     if (this.plan.columnar !== undefined && this.plan.changes?.length) {
       throw new DeltaError('INVALID_OPERATION', 'Columnar append currently supports tables without change data feed');
     }
-    const hasPreservedRowTracking = this.settings.rowTrackingColumns.length > 0
-      && this.plan.rows.some((row) => getRowTrackingValues(row) !== undefined);
-    const flat = !this.settings.expressions && !hasPreservedRowTracking && !this.settings.clusteringColumns.length
-      && this.plan.rows.length >= 256
-      && this.plan.schema.fields.every(({ type }) => type === 'integer' || type === 'long' || type === 'string');
-    const files = this.preparedFiles(flat);
+    const files = this.preparedFiles();
     if (this.plan.beforeStage) {await this.plan.beforeStage();}
     await this.stageSidecars();
     if (this.plan.columnarBatches) {
@@ -447,7 +442,17 @@ class CommitPlanWriter {
     }
   }
 
-  private preparedFiles(flat: boolean): Iterable<PreparedFile, void, unknown> | AsyncIterable<PreparedFile, void, unknown> {
+  // Rewrites can use the same column buffers and Parquet bounds as inserts.
+  // Rows with materialized tracking values need their hidden fields preserved.
+  private flatFiles(rows: readonly Row[]): PreparedFile[] | undefined {
+    if (rows.length < 256 || this.settings.expressions || this.settings.clusteringColumns.length
+      || !this.plan.schema.fields.every(({ type }) => type === 'integer' || type === 'long' || type === 'string')
+      || (this.settings.rowTrackingColumns.length && rows.some((row) => getRowTrackingValues(row) !== undefined))) {return;}
+    const { dataFields, partitions, mapping, maxRows, parquet } = this.settings;
+    return prepareFlatFiles(rows, this.plan.schema, dataFields, partitions, mapping, maxRows, parquet);
+  }
+
+  private preparedFiles(): Iterable<PreparedFile, void, unknown> | AsyncIterable<PreparedFile, void, unknown> {
     if (this.plan.compaction) {return this.compactFiles(this.plan.compaction);}
     if (this.settings.expressions) {
       const rows = this.plan.columnar ? rowsFromColumns(this.plan.columnar, this.plan.schema) : this.plan.rows;
@@ -464,13 +469,8 @@ class CommitPlanWriter {
         this.settings.clusteringColumns, this.settings.statisticsColumnList,
       );
     }
-    if (flat) {
-      return prepareFlatFiles(
-        this.plan.rows, this.plan.schema, this.settings.dataFields, this.settings.partitions,
-        this.settings.mapping, this.settings.maxRows, this.settings.parquet,
-      );
-    }
-    return rowFiles(this.settings, this.normalizeRows(this.plan.rows, rowNormalizer(this.plan.schema)), false);
+    return this.flatFiles(this.plan.rows)
+      ?? rowFiles(this.settings, this.normalizeRows(this.plan.rows, rowNormalizer(this.plan.schema)), false);
   }
 
   private async stageSidecars(): Promise<void> {
@@ -510,7 +510,10 @@ class CommitPlanWriter {
         this.outputRows = checkpoint.rows;
         this.outputBytes = checkpoint.bytes;
       },
-      write: (rows, change) => this.stage(rowFiles(this.settings, rows, change), change, false),
+      write: (rows, change) => {
+        const flat = change ? undefined : this.flatFiles(rows);
+        return this.stage(flat ?? rowFiles(this.settings, rows, change), change, false);
+      },
       finish: async (event) => {
         if (this.settings.dataChange) {assertAllowsRemoval(this.plan.metadata);}
         this.actions.push(...removeActions(

@@ -418,8 +418,14 @@ export function prepareDataWriter(
   const bind = (columns: readonly WriteColumn[]) => names.map((name, index) => ({ name, data: requireDefined(columns[index]) }));
   const encode = (columnData: ReturnType<typeof bind>): EncodedParquet => {
     const rawData: { name: string; data: unknown[] | Int32Array | BigInt64Array }[] = columnData.map(({ name, data }, index) => {
-      if (requireDefined(physical[index]).type === 'long' && !(data instanceof BigInt64Array)) {
-        return { name, data: Array.from(data, (value) => typeof value === 'number' ? BigInt(value) : value) };
+      if (requireDefined(physical[index]).type === 'long' && !(data instanceof BigInt64Array)
+        && data.some((value) => typeof value === 'number')) {
+        const converted = new Array<unknown>(data.length);
+        for (let row = 0; row < data.length; row++) {
+          const value = data[row];
+          converted[row] = typeof value === 'number' ? BigInt(value) : value;
+        }
+        return { name, data: converted };
       }
       return { name, data };
     });

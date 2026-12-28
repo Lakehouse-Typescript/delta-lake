@@ -4,6 +4,32 @@ import { test } from 'node:test';
 import { createTable, FileStorage, s } from '../dist/index.js';
 import { tempDirectory } from './temp-directory.mjs';
 
+test('flat rewrites preserve exact long bounds, nulls and change records across file boundaries', async (t) => {
+  const schema = s.struct({ id: s.long(), ordinal: s.integer(), note: s.string().nullable() });
+  const rows = Array.from({ length: 601 }, (_, ordinal) => ({
+    id: ordinal === 0 ? 0 : 9007199254740993n + BigInt(ordinal), ordinal, note: null,
+  }));
+  const first = await createTable(await tempDirectory(t, 'delta-flat-rewrite-'), schema, {
+    rows, changeDataFeed: true, maxRowsPerFile: 301,
+  });
+  const updated = await first.update({ where: 'ordinal >= 300', values: { note: '東京' } });
+  const next = await updated.delete({ where: 'ordinal < 2' });
+  const expected = rows.slice(2).map(row => row.ordinal >= 300 ? { ...row, note: '東京' } : row);
+  assert.deepEqual((await next.read()).sort((a, b) => a.ordinal - b.ordinal), expected);
+  assert.equal((await Array.fromAsync(updated.changes(1, 1))).length, 602);
+  assert.equal((await Array.fromAsync(next.changes(2, 2))).length, 2);
+  for (const { stats } of next.files()) {
+    const { numRecords, minValues, maxValues, nullCount } = JSON.parse(stats,
+      (key, value, context) => key === 'id' ? BigInt(context.source) : value);
+    const batch = expected.filter(row => row.ordinal >= minValues.ordinal && row.ordinal <= maxValues.ordinal);
+    assert.equal(numRecords, batch.length);
+    assert.equal(minValues.id, batch[0].id);
+    assert.equal(maxValues.id, batch.at(-1).id);
+    assert.equal(nullCount.note, batch.filter(row => row.note === null).length);
+    assert.equal(maxValues.note, '東京');
+  }
+});
+
 test('skips files excluded by overwrite predicates', async (t) => {
   class ObservedStorage extends FileStorage {
     reads = new Set();

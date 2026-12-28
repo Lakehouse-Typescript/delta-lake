@@ -21,6 +21,17 @@ class CountingStorage extends FileStorage {
 
 const directory = (t) => tempDirectory(t, 'delta # table ');
 
+function flatPageEncodings(metadata, pageType) {
+  const { columns } = metadata.row_groups[0];
+  return columns.map(({ meta_data }) => {
+    // V1 and V2 pages can both carry delta-encoded integers.
+    const pages = meta_data.encoding_stats.filter(({ page_type }) => page_type !== 'DICTIONARY_PAGE');
+    assert.ok(pages.length > 0);
+    assert.ok(pages.every(({ page_type, count }) => page_type === pageType && count > 0));
+    return pages.map(({ encoding }) => encoding);
+  });
+}
+
 test('buffered storage keeps exclusive publication and reports its mode', async (t) => {
   const path = await directory(t);
   assert.equal(new FileStorage(path).syncWrites, true);
@@ -262,9 +273,10 @@ test('packs flat pages and preserves full signed long values', async (t) => {
     field('label', 'string'), field('note', 'string'), field('region', 'string')), { rows });
   const file = await readFile(join(path, table.files()[0].path));
   const metadata = parquetMetadata(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
-  const encodings = metadata.row_groups[0].columns.map(({ meta_data }) => meta_data.encodings);
-  assert.ok(!encodings[0].includes('DELTA_BINARY_PACKED'));
-  assert.ok(!encodings[1].includes('DELTA_BINARY_PACKED'));
+  const encodings = flatPageEncodings(metadata, 'DATA_PAGE');
+  for (const column of encodings.slice(0, 2)) {
+    assert.ok(column.every((encoding) => encoding === 'PLAIN' || encoding === 'DELTA_BINARY_PACKED'));
+  }
   assert.ok(encodings[2].includes('PLAIN'));
   assert.ok(!encodings[3].includes('DELTA_LENGTH_BYTE_ARRAY'));
   assert.ok(encodings[4].includes('RLE_DICTIONARY'));
@@ -293,7 +305,7 @@ test('uses delta encodings for flat data page v2 columns', async (t) => {
   table = await table.append(rows);
   const file = await readFile(join(path, table.files()[0].path));
   const metadata = parquetMetadata(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
-  const encodings = metadata.row_groups[0].columns.map(({ meta_data }) => meta_data.encodings);
+  const encodings = flatPageEncodings(metadata, 'DATA_PAGE_V2');
   assert.ok(encodings[0].includes('DELTA_BINARY_PACKED'));
   assert.ok(encodings[1].includes('DELTA_BYTE_ARRAY') || encodings[1].includes('DELTA_LENGTH_BYTE_ARRAY'));
   assert.deepEqual(await table.read(), rows.map((row) => ({ ...row, id: BigInt(row.id) })));
