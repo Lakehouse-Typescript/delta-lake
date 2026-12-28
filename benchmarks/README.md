@@ -143,6 +143,18 @@ filter planning over 20,000 uncached file statistics without Parquet I/O.
 The final case projects one column from an in-memory Parquet file with
 65,536 rows and a 1 KiB row group target.
 
+## Callback filters
+
+Run `node benchmarks/callback-scan.mjs` after building. Set `BASELINE` to
+another build's `dist/index.js` to compare both on the same local files.
+Each case alternates build order, warms up twice and reports `RUNS` timed
+samples (default 5). The default `ROWS=200000` fixture has ten files.
+
+The filter keeps seven of every eight IDs. The benchmark checks every ID
+after timing row reads, the browser entry point under Node, columnar reads
+and a stream with 3,001 rows per batch. The SQL case evaluates a remainder
+expression. Unfiltered rows and a bound columnar predicate serve as controls.
+
 ## MERGE
 
 After building, run `node --expose-gc benchmarks/merge.mjs`. Set `BASELINE` to

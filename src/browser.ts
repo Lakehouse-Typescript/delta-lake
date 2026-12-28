@@ -9,7 +9,7 @@ import type { RowPredicate } from './predicate.js';
 import { columnMapping } from './protocol.js';
 import type { AddFile } from './protocol.js';
 import type { DeltaStorage } from './storage.js';
-import { setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { containsType, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import type { DeltaRow } from './schema-builder.js';
 import { assertSnapshotSchema } from './schema-compatibility.js';
 import { throwIfAborted } from './progress.js';
@@ -37,6 +37,7 @@ interface BrowserScanContext<RowType extends object = Row> {
   readonly files: readonly ScanFile[];
   readonly projected: readonly DeltaField[];
   readonly callback: BrowserRowPredicate<RowType> | undefined;
+  readonly hasVariant: boolean;
   readonly mapping: ReturnType<typeof columnMapping>;
   readonly metadata: SnapshotState['metadata'];
 }
@@ -50,6 +51,10 @@ function project(row: Row, fields: readonly DeltaField[]): Row {
 }
 
 function prepareScan<RowType extends object>(state: SnapshotState, options: BrowserReadOptions<RowType>): BrowserScanContext<RowType> | undefined {
+  throwIfAborted(options.signal);
+  if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
+    throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta row limit');
+  }
   const { schema, metadata, protocol } = state;
   const projected = requireColumns(schema, options.columns);
   const { callback, bound, filteredFields, filter } = prepareRowFilterScan(
@@ -64,12 +69,12 @@ function prepareScan<RowType extends object>(state: SnapshotState, options: Brow
     if (match === false) {continue;}
     files.push({ file, fields: callback || match === undefined ? filteredFields : projected, filter: match === undefined ? filter : undefined });
   }
-  return { files, projected, callback, mapping, metadata };
+  return { files, projected, callback, mapping, metadata, hasVariant: containsType(schema, 'variant') };
 }
 
-async function* readRows<RowType extends object>(
+async function* readBatches<RowType extends object>(
   storage: DeltaStorage, context: BrowserScanContext<RowType>, options: BrowserReadOptions<RowType>,
-): AsyncGenerator<RowType, void, unknown> {
+): AsyncGenerator<Generator<RowType, void, unknown>, void, unknown> {
   const total = context.files.length;
   let filesProcessed = 0;
   let rowsProcessed = 0;
@@ -78,6 +83,22 @@ async function* readRows<RowType extends object>(
     options.onProgress?.({ operation: 'read', phase: 'reading', filesProcessed, filesTotal: total, rowsProcessed });
     throwIfAborted(options.signal);
   };
+  // Evaluate lazily within each decoded batch. scan() can pause at any row,
+  // while read() can consume the whole batch without awaiting each match.
+  function* select(batch: Row[]): Generator<RowType, void, unknown> {
+    throwIfAborted(options.signal);
+    for (const row of batch) {
+      const matches = !context.callback || context.callback(schemaBackedReadRow<RowType>(row, context.hasVariant));
+      throwIfAborted(options.signal);
+      if (!matches) {continue;}
+      const output = context.callback && options.columns ? project(row, context.projected) : row;
+      remaining--;
+      progress();
+      yield schemaBackedReadRow<RowType>(output, context.hasVariant);
+      throwIfAborted(options.signal);
+      if (remaining === 0) {return;}
+    }
+  }
   for (const item of context.files) {
     throwIfAborted(options.signal);
     for await (const batch of readDataBatches(
@@ -86,17 +107,8 @@ async function* readRows<RowType extends object>(
     )) {
       throwIfAborted(options.signal);
       rowsProcessed += batch.length;
-      for (const row of batch) {
-        const matches = !context.callback || context.callback(schemaBackedReadRow<RowType>(row));
-        throwIfAborted(options.signal);
-        if (!matches) {continue;}
-        const output = context.callback && options.columns ? project(row, context.projected) : row;
-        remaining--;
-        progress();
-        yield schemaBackedReadRow<RowType>(output);
-        throwIfAborted(options.signal);
-        if (remaining === 0) {return;}
-      }
+      yield select(batch);
+      if (remaining === 0) {return;}
       progress();
     }
     filesProcessed++;
@@ -147,12 +159,11 @@ export class BrowserDeltaTable<RowType extends object = Row> {
   scan(options?: BrowserReadOptions<RowType>): AsyncGenerator<RowType, void, unknown>;
 
   async *scan(options: BrowserReadOptions<RowType> = {}): AsyncGenerator<object, void, unknown> {
-    throwIfAborted(options.signal);
-    if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
-      throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta row limit');
-    }
     const context = prepareScan(this.#state, options);
-    if (context) {yield* readRows<RowType>(this.#storage, context, options);}
+    if (!context) {return;}
+    for await (const batch of readBatches(this.#storage, context, options)) {
+      for (const row of batch) {yield row;}
+    }
   }
 
   read<const Columns extends readonly ReadColumnName<RowType>[]>(
@@ -163,7 +174,15 @@ export class BrowserDeltaTable<RowType extends object = Row> {
 
   async read(options: BrowserReadOptions<RowType> = {}): Promise<object[]> {
     const rows: RowType[] = [];
-    for await (const row of this.scan(options)) {rows.push(row);}
+    if (options.signal || options.onProgress) {
+      for await (const row of this.scan(options)) {rows.push(row);}
+      return rows;
+    }
+    const context = prepareScan(this.#state, options);
+    if (!context) {return rows;}
+    for await (const batch of readBatches(this.#storage, context, options)) {
+      for (const row of batch) {rows.push(row);}
+    }
     return rows;
   }
 }

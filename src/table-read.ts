@@ -6,7 +6,7 @@ import { type ColumnRange, readColumnRanges, readDataBatches } from './parquet.j
 import { prepareRowFilterScan } from './row-filter.js';
 import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
 import { columnMapping, versionNumber, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
-import { own, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
+import { containsType, own, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, validateRowIdHighWaterMark, type RowTrackingDefaults } from './table-support.js';
 import type { HistoryOptions, ReadOptions, RowWithTracking } from './table.js';
 import type { RowPredicate } from './predicate.js';
@@ -41,6 +41,7 @@ interface ScanContext<RowType extends object = Row> {
   readonly projected: readonly DeltaField[];
   readonly filteredFields: readonly DeltaField[];
   readonly callback: RowPredicate<RowType> | undefined;
+  readonly callbackHasVariant: boolean;
   readonly bound: BoundReadPredicate | undefined;
   readonly partitions: Set<string>;
   readonly filter: ScanFilter | undefined;
@@ -56,10 +57,6 @@ interface ScanItem {
   readonly file: AddFile;
   readonly fields: readonly DeltaField[];
   readonly filter: ScanFilter | undefined;
-}
-
-function schemaBackedReadRows<RowType extends object>(rows: readonly Row[]): RowType[] {
-  return rows.map((row) => schemaBackedReadRow<RowType>(row));
 }
 
 function schemaBackedColumnarResult<RowType extends object, Columns extends keyof RowType = keyof RowType>(
@@ -136,6 +133,7 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
     return {
       schema, protocol, metadata, snapshotVersion: this._state.version, tracking, trackingFields, projected,
       filteredFields, callback, bound, partitions: new Set(metadata.partitionColumns), filter,
+      callbackHasVariant: !!callback && filteredFields.some(field => containsType(field.type, 'variant')),
       mode: columnMapping(protocol, metadata), columns, limit, signal, onProgress, totalFiles: undefined,
     };
   }
@@ -221,24 +219,36 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
 
   /** @internal */
   protected *_selectScanRows(
-    batch: Row[], item: ScanItem, context: ScanContext<RowType>, remaining: number,
-  ): Generator<{ row: Row; remaining: number }, void, unknown> {
+    batch: Row[], item: ScanItem, context: ScanContext<RowType>, returned: number, batchSize: number,
+  ): Generator<Row[], void, unknown> {
     const callback = requireDefined(context.callback);
+    const project = context.columns && item.fields !== context.projected;
+    // A streamed batch can span several Parquet batches and files. Stop at
+    // the next consumer boundary so callbacks never run ahead of demand.
+    let capacity = batchSize - (returned % batchSize);
+    let selected: Row[] = [];
     for (const row of batch) {
-      const matches = callback(schemaBackedReadRow<RowType>(row));
+      const matches = callback(schemaBackedReadRow<RowType>(row, context.callbackHasVariant));
       throwIfAborted(context.signal);
       if (!matches) {continue;}
-      remaining--;
-      yield { row: context.columns && item.fields !== context.projected ? projectScanRow(row, context.projected, context.tracking) : row, remaining };
-      if (remaining === 0) {return;}
+      selected.push(project ? projectScanRow(row, context.projected, context.tracking) : row);
+      if (++returned === context.limit) {break;}
+      if (selected.length === capacity) {
+        yield selected;
+        selected = [];
+        capacity = batchSize;
+      }
     }
+    if (selected.length) {yield selected;}
   }
 
   /** @internal */
   protected async *_scanSequentially(
-    files: Iterable<ScanItem, void, unknown>, context: ScanContext<RowType>,
+    files: Iterable<ScanItem, void, unknown>, context: ScanContext<RowType>, callbackBatchSize = 1,
   ): AsyncGenerator<Row[], void, unknown> {
-    let remaining = context.limit ?? Infinity;
+    // Keep per-match progress and cancellation points for observed scans.
+    const batchSize = context.onProgress || context.signal ? 1 : callbackBatchSize;
+    let returned = 0;
     let filesProcessed = 0;
     let rowsProcessed = 0;
     const progress = () => {
@@ -248,22 +258,23 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
     };
     for (const item of files) {
       throwIfAborted(context.signal);
+      const remaining = (context.limit ?? Infinity) - returned;
       for await (const batch of this._readScanItem(item, context, context.callback ? undefined : remaining)) {
         throwIfAborted(context.signal);
         rowsProcessed += batch.length;
         if (!context.callback) {
-          remaining -= batch.length;
+          returned += batch.length;
           progress();
           yield batch;
         } else {
-          for (const selected of this._selectScanRows(batch, item, context, remaining)) {
-            remaining = selected.remaining;
+          for (const selected of this._selectScanRows(batch, item, context, returned, batchSize)) {
+            returned += selected.length;
             progress();
-            yield [selected.row];
+            yield selected;
           }
           progress();
         }
-        if (remaining === 0) {return;}
+        if (returned === context.limit) {return;}
       }
       filesProcessed++;
       progress();
@@ -273,7 +284,7 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
   /** @internal */
   protected async *_scanBatches(
     options: ReadOptions<RowType> = {}, collect = false,
-  ): AsyncGenerator<Iterable<Row, void, unknown>, void, unknown> {
+  ): AsyncGenerator<Row[], void, unknown> {
     const context = await this._prepareScan(options);
     if (!context) {return;}
     const files = this._planScanFiles(context);
@@ -286,7 +297,7 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
       yield* this._readCollectedScanBatches(files, context);
       return;
     }
-    yield* this._scanSequentially(files, context);
+    yield* this._scanSequentially(files, context, collect ? Infinity : 1);
   }
 
 scan<const Columns extends readonly Extract<keyof RowType, string>[]>(
@@ -302,9 +313,10 @@ scan(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): Asy
 scan(options?: ReadOptions<RowType>): AsyncGenerator<RowType, void, unknown>;
 
 async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknown> {
+    const hasVariant = containsType(this._state.schema, 'variant');
     for await (const batch of this._scanBatches(options)) {
       for (const row of batch) {
-        yield schemaBackedReadRow<RowType>(row);
+        yield schemaBackedReadRow<RowType>(row, hasVariant);
         throwIfAborted(options?.signal);
       }
     }
@@ -328,14 +340,14 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
   }
 
   private async *_columnRanges(
-    options: ReadOptions<RowType>, names: readonly string[],
+    options: ReadOptions<RowType>, names: readonly string[], batchSize = Infinity,
   ): AsyncGenerator<ColumnRange, void, unknown> {
     const context = await this._prepareScan(options);
     if (!context) {return;}
     const files = this._planScanFiles(context);
     const planned = context.onProgress ? [...files] : undefined;
     if (context.callback || context.tracking) {
-      for await (const rows of this._scanSequentially(planned ?? files, { ...context, totalFiles: planned?.length })) {
+      for await (const rows of this._scanSequentially(planned ?? files, { ...context, totalFiles: planned?.length }, batchSize)) {
         const columns = names.map((name) => ({ name, get: (index: number) => own(rows[index], name) }));
         yield { columns, start: 0, length: rows.length };
       }
@@ -379,7 +391,7 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
     const empty = () => new ColumnarResultBuilder(names, this._state.schema.fields, batchSize);
     let columns = empty();
     let count = 0;
-    for await (const range of this._columnRanges(options, names)) {
+    for await (const range of this._columnRanges(options, names, batchSize)) {
       let start = range.start;
       const end = start + range.length;
       while (start < end) {
@@ -443,20 +455,12 @@ read(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): Pro
 read(options?: ReadOptions<RowType>): Promise<RowType[]>;
 
 async read(options?: ReadOptions<RowType>): Promise<object[]> {
-    const batches: Row[][] = [];
-    let count = 0;
+    const hasVariant = containsType(this._state.schema, 'variant');
+    const rows: RowType[] = [];
     for await (const batch of this._scanBatches(options, true)) {
-      const concrete: Row[] = Array.from(batch);
-      batches.push(concrete);
-      count += concrete.length;
+      for (const row of batch) {rows.push(schemaBackedReadRow<RowType>(row, hasVariant));}
     }
-    if (batches.length <= 1) {return schemaBackedReadRows<RowType>(batches[0] ?? []);}
-    const rows = new Array<Row>(count);
-    let offset = 0;
-    for (const batch of batches) {
-      for (let index = 0; index < batch.length; index++) {rows[offset++] = requireDefined(batch[index]);}
-    }
-    return schemaBackedReadRows<RowType>(rows);
+    return rows;
   }
 
   readColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
