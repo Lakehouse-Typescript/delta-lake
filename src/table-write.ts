@@ -11,7 +11,7 @@ import { bindPartitionKey } from './partition.js';
 import { bindRowFilter } from './row-filter.js';
 import { checkWriter, columnMapping, columnMappingMaxId, type AddFile } from './protocol.js';
 import { rowNormalizer, validateSchema, type Row } from './schema.js';
-import { captureRows, checkWriteValues } from './write-input.js';
+import { captureRows, captureWriteOptions, checkWriteValues } from './write-input.js';
 import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { assignMapping, captureColumnarInput, preserveRowTracking, rowsFromColumns, type ColumnarBatch, type CompactionBatch, type RewriteEvent } from './writer.js';
@@ -79,6 +79,7 @@ export abstract class DeltaTableWrite<
   ): Promise<OverwriteResult<Options, Self>>;
   async overwrite(input: readonly Row[] | ColumnarBatch, options: OverwriteOptions<RowType> = {}): Promise<object> {
     throwIfAborted(options.signal);
+    options = captureWriteOptions(options);
     requireSynchronous(options.where, 'overwrite filter');
     if (options.dynamicPartitions !== undefined && typeof options.dynamicPartitions !== 'boolean') {
       throw new DeltaError('INVALID_ARGUMENT', 'Expected a boolean for dynamicPartitions');
@@ -213,6 +214,7 @@ protected async _overwriteSelected(rows: readonly Row[], options: OverwriteOptio
   }
 
 async delete(options: DeleteOptions<RowType>): Promise<Self> {
+  options = captureWriteOptions(options);
   requireSynchronous(options?.where, 'delete filter');
   const canReplan = options?.retryCallbacks === true || typeof options?.where !== 'function';
   const run = () => this._mutate(options ?? {}, canReplan, (table) => table._delete(options));
@@ -228,6 +230,7 @@ private async _delete(options: DeleteOptions<RowType>): Promise<Self> {
   }
 
 async update(options: UpdateOptions<RowType>): Promise<Self> {
+  options = captureWriteOptions(options);
   requireSynchronous(options?.where, 'update filter');
   checkWriteValues([options?.values]);
   const canReplan = options?.retryCallbacks === true
@@ -274,6 +277,7 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
   ): Promise<MergeResult<Options, Self>>;
   async merge(source: readonly Row[], options: MergeOptions<RowType>): Promise<object> {
     if (!Array.isArray(source)) {throw new DeltaError('INVALID_ARGUMENT', 'Expected an array of Delta merge source rows');}
+    options = captureWriteOptions(options);
     const rows = captureRows(source);
     return this._mutate(options ?? {}, true, (table) => table._merge(rows, options));
   }

@@ -11,7 +11,7 @@ import { materializePartitionColumnsFeatureProperty } from './properties.js';
 import { schemaJson, protocolWithFeatures, readSchema } from './protocol.js';
 import type { Metadata, Protocol } from './protocol.js';
 import { containsType, isRecord, validateSchema } from './schema.js';
-import { captureRows } from './write-input.js';
+import { captureRows, captureWriteOptions, captureWriteValue } from './write-input.js';
 import type { DeltaSchema, Row } from './schema.js';
 import type { DeltaStorage } from './storage.js';
 import { throwIfAborted } from './progress.js';
@@ -166,6 +166,7 @@ export async function createTable<RowType extends object = Row>(
 ): Promise<{ storage: DeltaStorage; state: SnapshotState }> {
   throwIfAborted(options.signal);
   validateSchema(initialSchema);
+  options = captureWriteOptions(options);
   const { rows: input, columnar: vectors, batches } = options;
   if ([input, vectors, batches].filter(value => value !== undefined).length > 1) {
     throw new DeltaError('INVALID_ARGUMENT', 'Specify either rows or column vectors, or use batches alone');
@@ -175,6 +176,7 @@ export async function createTable<RowType extends object = Row>(
   const transaction = transactionId(options.transaction);
   const rows = input === undefined ? [] : captureRows(input);
   const columnar = vectors === undefined ? undefined : captureColumnarInput(vectors);
+  initialSchema = captureWriteValue(initialSchema);
   const storage = storageFor(location, options);
   if ((await listLog(storage)).latest !== undefined) {throw new DeltaError('INVALID_OPERATION', 'Delta table already exists');}
   const configured = configureCreate(storage, initialSchema, options);

@@ -70,6 +70,13 @@ returns an object with the fields to change. Both callbacks run synchronously
 and receive independent copies of the row, including nested values. Use the
 returned object to apply edits.
 
+You can reuse plain row objects, arrays, maps, dates and byte buffers as soon
+as you call `createTable()`, `append()`, `overwrite()` or `merge()`. Each write
+captures its data and settings, including nested values, before it waits for
+storage. Queued updates, deletes and conflict retries keep the original filter
+and assignments. An update callback can reuse a buffer for each returned patch.
+Row getters run during normalization, and an `AbortSignal` stays live.
+
 Use `scan()` to process rows as an async iterator:
 
 ```ts

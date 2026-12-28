@@ -5,7 +5,7 @@ import type { WriteExpressions } from './expressions.js';
 import type { SnapshotState } from './log.js';
 import { cleanup } from './writer-commit-utils.js';
 import { minLong, rowNormalizer, type DeltaSchema, type Row } from './schema.js';
-import { captureRows } from './write-input.js';
+import { captureRows, captureWriteOptions } from './write-input.js';
 import type { DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
 import { captureColumnarInput, rowsFromColumns, type ColumnarBatch } from './writer.js';
@@ -94,6 +94,7 @@ export abstract class DeltaTableAppend<
   /** Replace every visible row in one commit, including an empty replacement. */
   async overwriteBatches(batches: BatchSource<WriteRow>, options: StreamingOverwriteOptions = {}): Promise<Self> {
     throwIfAborted(options.signal);
+    options = captureWriteOptions(options);
     validateBatchSource(batches);
     if (options.where !== undefined || options.dynamicPartitions !== undefined && options.dynamicPartitions !== false
       || options.schema !== undefined || options.partitionBy !== undefined || options.sourceSchema !== undefined) {
@@ -152,6 +153,7 @@ export abstract class DeltaTableAppend<
 /** @internal */
 protected async _append(rows: readonly Row[], options: AppendOptions & BufferOptions, columnar?: ColumnarBatch, batches?: BatchSource): Promise<Self> {
     throwIfAborted(options.signal);
+    options = captureWriteOptions(options);
     const sourceSchema = appendSourceSchema(options, batches);
     const stream = trackStream(batches);
     // Capture the marker once, before an asynchronous refresh or a one-shot producer can advance it.

@@ -4,7 +4,7 @@ import { schemaBackedReadRow } from './read-row.js';
 import { checkRow, normalizeField, requireRow, type DeltaSchema, type Row } from './schema.js';
 import type { UpdateOptions } from './table.js';
 import { copyCallbackRow } from './variant.js';
-import { checkWriteValues } from './write-input.js';
+import { captureWriteValue, checkWriteValues } from './write-input.js';
 
 export function bindUpdate<RowType extends object>(
   schema: DeltaSchema, values: UpdateOptions<RowType>['values'], expressions?: WriteExpressions,
@@ -16,7 +16,7 @@ export function bindUpdate<RowType extends object>(
     return row => {
       const patch = values(copyCallbackRow(schemaBackedReadRow<RowType>(row)));
       checkWriteValues([patch]);
-      return apply(row, requireRow(patch));
+      return apply(row, captureWriteValue(requireRow(patch)));
     };
   }
 
