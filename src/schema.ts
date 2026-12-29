@@ -1,4 +1,5 @@
 import { DeltaError, requireDefined, requireSynchronous } from './errors.js';
+import { checkObjectKeys, mapFromPairs } from './map-entries.js';
 import { isPlainRecord as isRecord } from './plain-record.js';
 import { normalizeVariant } from './schema-variant.js';
 export { isRecord };
@@ -392,23 +393,21 @@ export function integerKeyConverter(type: DeltaType): ((value: number | bigint) 
   return value => value >= min && value <= max ? Number(value) : undefined;
 }
 
-function normalizeMapValue(value: unknown, type: Extract<DeltaType, { type: 'map' }>): Map<unknown, unknown> {
-  let entries: Iterable<unknown, void, unknown> | undefined;
-  if (value instanceof Map) {
-    const mapped: [unknown, unknown][] = [];
-    value.forEach((entry: unknown, key: unknown) => {mapped.push([key, entry]);});
-    entries = mapped;
-  } else if (type.keyType === 'string' && isRowRecord(value)) {entries = Object.entries(value);}
-  else if (Array.isArray(value)) {entries = Array.from<unknown>(value);}
-  if (!entries) {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta map or an array of key-value pairs');}
-  return new Map(Array.from(entries, (entry: unknown) => {
+function normalizeMapValue(value: unknown, type: DeltaMap): Map<unknown, unknown> {
+  let entries: Iterable<unknown, void, unknown>;
+  if (value instanceof Map || Array.isArray(value)) {entries = value;}
+  else if (type.keyType === 'string' && isRowRecord(value)) {entries = Object.entries(value);}
+  else {throw new DeltaError('INVALID_ARGUMENT', 'Expected a Delta map or an array of key-value pairs');}
+  const result = mapFromPairs(Array.from(entries, (entry): [unknown, unknown] => {
     if (!Array.isArray(entry) || entry.length !== 2) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Delta map entry');}
-    const pair = Array.from<unknown>(entry);
+    const pair: readonly unknown[] = entry;
     return [
       normalizeValue(pair[0], type.keyType, false),
       normalizeValue(pair[1], type.valueType, type.valueContainsNull),
     ];
   }));
+  if (type.keyType === 'binary' || typeof type.keyType !== 'string') {checkObjectKeys(result);}
+  return result;
 }
 
 function normalizeComplexValue(value: unknown, type: Exclude<DeltaType, string>): unknown {

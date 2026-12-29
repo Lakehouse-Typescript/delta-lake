@@ -1,5 +1,6 @@
 import type { DataType, Vector } from 'arrow-typescript';
 import { DeltaError } from './errors.js';
+import { mapFromPairs } from './map-entries.js';
 import {
   dateFromEpochDays, decimalString, decimalType, isRecord, setRowValue, VARIANT_NULL,
 } from './schema.js';
@@ -17,14 +18,12 @@ function isArray(value: unknown): value is readonly unknown[] {
 
 function decodeMap(value: unknown, keyType: DeltaType, valueType: DeltaType): Map<unknown, unknown> {
   if (!isArray(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Arrow map');}
-  const result = new Map<unknown, unknown>();
-  for (const entry of value) {
+  return mapFromPairs(value.map(entry => {
     if (!isArray(entry) || entry.length !== 2) {
       throw new DeltaError('INVALID_ARGUMENT', 'Expected an Arrow map entry with a key and value');
     }
-    result.set(decodeValue(entry[0], keyType), decodeValue(entry[1], valueType));
-  }
-  return result;
+    return [decodeValue(entry[0], keyType), decodeValue(entry[1], valueType)];
+  }));
 }
 
 function decodeValue(value: unknown, type: DeltaType): unknown {

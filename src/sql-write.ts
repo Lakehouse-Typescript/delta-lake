@@ -1,6 +1,7 @@
 import { variantDecode } from 'parquet-typescript/internal';
 import { DeltaError, requireDefined } from './errors.js';
 import { dateFromEpochDays, decimalString, integerKeyConverter, isNumberOrBigint, isRecord, own, VARIANT_NULL, type DeltaSchema, type Row } from './schema.js';
+import { mapFromPairs } from './map-entries.js';
 import { membership } from './merge-join.js';
 import { deltaSource, type DeltaSqlSourceOptions, type SqlScanPredicate } from './sql.js';
 import { sqlColumn, type SqlValue } from './sql-values.js';
@@ -60,7 +61,7 @@ function native(value: unknown): unknown {
     if (kind === 'struct' && isRecord(fields)) {return patch(fields);}
     if (kind === 'list' && Array.isArray(elements)) {return Array.from<unknown>(elements).map(native);}
     if (kind === 'map' && Array.isArray(entries)) {
-      return new Map(Array.from<unknown>(entries).map(pair => {
+      return mapFromPairs(Array.from<unknown>(entries).map(pair => {
         if (!Array.isArray(pair) || pair.length !== 2) {invalid('Invalid SQL map entry');}
         const [key, item] = Array.from<unknown>(pair);
         return [native(key), native(item)];

@@ -55,6 +55,12 @@ JavaScript numbers in sample rows can infer Delta integer, long, or double
 columns. TypeScript models those read values as `number | bigint`. Use
 `s.integer()`, `s.long()`, or `s.double()` to choose a fixed type.
 
+For `s.map()`, pass a JavaScript `Map` or an array of key-value pairs.
+Each key must be unique after conversion to the declared type. For example,
+`1` and `1n` both become `1n` for `s.long()`. Binary keys compare by their
+bytes and structured keys compare by their contents. A duplicate raises
+`INVALID_ARGUMENT` and leaves the previous table version intact.
+
 `read()` returns an array of rows. Use `columns` to choose returned fields,
 `where` to filter rows, and `limit` to cap the result. Reads, deletes, updates,
 and predicate overwrites accept the same filter forms: a JavaScript callback,
