@@ -260,6 +260,10 @@ function readComplex(type: Exclude<DeltaType, string>, node: SchemaTree | undefi
 
 export function bindReadValue(type: DeltaType, node: SchemaTree | undefined, mode: ColumnMappingMode): (value: unknown) => unknown {
   if (type === 'void') {return () => null;}
+  // Parquet dictionaries can reuse one byte view across rows and nested items.
+  if (type === 'binary') {
+    return (value) => value instanceof Uint8Array ? new Uint8Array(value) : normalizeValue(value, type, true);
+  }
   if (node && typeof type !== 'string' && type.type === 'array' && !physicalArrayShapeMatches(node)) {
     throw new DeltaError('INVALID_ARGUMENT', 'Invalid Parquet array value');
   }

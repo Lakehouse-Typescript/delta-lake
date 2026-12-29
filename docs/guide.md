@@ -114,6 +114,10 @@ for await (const batch of updatedTable.scanColumnar({ columns: ['id'], batchSize
 }
 ```
 
+Row and columnar reads return independent `Uint8Array` values for binary
+fields, including partition keys and nested items. You can edit one value
+and write the rows back with the other values intact.
+
 `appendBatches()` consumes a synchronous or asynchronous stream of columnar
 batches in one commit. It reads each input once, combines small batches by
 partition, and flushes partial files at the end. Vectors can be indexed arrays
@@ -189,8 +193,12 @@ that covers your longest replay window.
 For fields with matching names and types, pass batches from Iceberg's
 `scanArrow()` directly to Delta's `appendArrowBatches()`. Delta's Arrow schema
 and buffers preserve exact scalar, nested, decimal, timestamp, and Variant
-values. The streaming writer reads each Arrow vector on demand, so it can
-flush a file or stop on cancellation partway through a large record batch.
+values, including Variant integer widths and the UUID, float, and time types.
+JavaScript row and columnar reads expose UUIDs as strings, floats as numbers,
+and times as microsecond `bigint` values.
+
+The streaming writer reads each Arrow vector on demand, so it can flush a
+file or stop on cancellation partway through a large record batch.
 
 ```ts
 import { scanArrow } from 'iceberg-typescript/arrow';

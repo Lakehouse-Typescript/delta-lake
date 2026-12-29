@@ -1,8 +1,9 @@
 import { DeltaError, requireDefined } from './errors.js';
 import type { ColumnRange } from './parquet.js';
-import type { DeltaField } from './schema.js';
+import { containsType, type DeltaField } from './schema.js';
 import { unwrapPreservedVariantValue } from './variant.js';
 
+export type ColumnarFormat = 'javascript' | 'arrow';
 type NumericVector = Int32Array | BigInt64Array;
 type Vector = unknown[] | NumericVector;
 const defaultChunkSize = 4096;
@@ -12,13 +13,17 @@ class ColumnBuilder {
   private readonly chunks: NumericVector[] = [];
   private current: NumericVector | undefined;
   private length = 0;
+  private readonly unwrapVariants: boolean;
 
-  constructor(private readonly field: DeltaField | undefined, private readonly chunkSize: number) {}
+  constructor(private readonly field: DeltaField | undefined, private readonly chunkSize: number, format: ColumnarFormat) {
+    // Arrow needs the encoded Variant because several scalar types share one JavaScript representation.
+    this.unwrapVariants = format === 'javascript' && field !== undefined && containsType(field.type, 'variant');
+  }
 
   append(value: unknown): void {
     const type = this.field?.nullable === false ? this.field.type : undefined;
     if (type !== 'integer' && type !== 'long') {
-      this.values.push(unwrapPreservedVariantValue(value, true));
+      this.values.push(this.unwrapVariants ? unwrapPreservedVariantValue(value, true) : value);
       return;
     }
     if (!this.current || this.length % this.chunkSize === 0) {
@@ -51,9 +56,13 @@ class ColumnBuilder {
 export class ColumnarResultBuilder {
   private readonly columns: Map<string, ColumnBuilder>;
 
-  constructor(names: readonly string[], fields: readonly DeltaField[], chunkSize = defaultChunkSize) {
+  constructor(
+    names: readonly string[], fields: readonly DeltaField[], chunkSize = defaultChunkSize,
+    format: ColumnarFormat = 'javascript',
+  ) {
     const byName = new Map(fields.map((field) => [field.name, field]));
-    this.columns = new Map(names.map((name) => [name, new ColumnBuilder(byName.get(name), Math.min(chunkSize, defaultChunkSize))]));
+    const size = Math.min(chunkSize, defaultChunkSize);
+    this.columns = new Map(names.map((name) => [name, new ColumnBuilder(byName.get(name), size, format)]));
   }
 
   appendRange(range: ColumnRange, start = range.start, length = range.length): void {

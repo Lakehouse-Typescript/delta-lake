@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decimal, recordBatchFromArrays, vectorFromArray } from 'arrow-typescript';
-import { createTable } from 'delta-typescript';
+import { decimal, field as arrowField, recordBatchFromArrays, struct, vectorFromArray } from 'arrow-typescript';
+import { createTable, s, VARIANT_NULL, variantScalarValue } from 'delta-typescript';
+import { variantDecode, variantEncode } from 'parquet-typescript/internal';
 import { arrowBatchToColumnar } from '../dist/arrow-exchange-read.js';
 import { tempDirectory } from './temp-directory.mjs';
 
@@ -155,4 +156,65 @@ test('stops reading an Arrow vector as soon as staging is cancelled', async t =>
   }), {name: 'AbortError'});
   assert.equal(reads, 2);
   assert.equal((await table.latest()).version, 0n);
+});
+
+test('Arrow scans preserve Variant scalar types while JavaScript reads expose their values', async (t) => {
+  const root = await tempDirectory(t, 'delta-arrow-variant-');
+  const uuid = variantScalarValue({ type: 'uuid', value: '123e4567-e89b-12d3-a456-426614174000' });
+  const float = variantScalarValue({ type: 'float', value: 1.25 });
+  const time = variantScalarValue({ type: 'time', value: 123456789n });
+  const payloads = [uuid, float, time, { list: [uuid, float, time] }, VARIANT_NULL, null];
+  const values = [uuid.value, float.value, time.value, { list: [uuid.value, float.value, time.value] }, VARIANT_NULL, null];
+  const types = s.struct({
+    id: s.integer(), payload: s.variant().nullable(), nested: s.array(s.variant()), profile: s.variant(),
+  });
+  const profile = { uuid, float, time };
+  const source = await createTable(`${root}/source`, types, {
+    rows: payloads.map((payload, id) => ({ id, payload, nested: [uuid, float, time], profile })),
+    rowTracking: true, variantShredding: true,
+  });
+  assert.deepEqual((await source.read()).map((row) => row.payload), values);
+  assert.deepEqual((await source.readColumnar()).columns.payload, values);
+  const columnar = await Array.fromAsync(source.scanColumnar({ batchSize: 2 }));
+  assert.deepEqual(columnar.flatMap((batch) => batch.columns.payload), values);
+  assert.deepEqual(columnar[0].columns.nested[0], [uuid.value, float.value, time.value]);
+
+  function check(batches) {
+    const decoded = [];
+    for (const batch of batches) {
+      for (let i = 0; i < batch.numRows; i++) {
+        const payload = batch.getChild('payload').get(i);
+        assert.deepEqual(variantDecode.decodeVariant(batch.getChild('profile').get(i)), profile);
+        decoded.push(payload === null ? null : variantDecode.decodeVariant(payload) ?? VARIANT_NULL);
+        assert.deepEqual(batch.getChild('nested').get(i).map((v) => variantDecode.decodeVariant(v)), [uuid, float, time]);
+      }
+    }
+    assert.deepEqual(decoded, payloads);
+  }
+  const batches = await Array.fromAsync(source.scanArrow({ batchSize: 2 }));
+  check(batches);
+  check(await Array.fromAsync(source.scanArrow({
+    columns: ['payload', 'nested', 'profile'], includeRowTracking: true, where: (row) => row.id >= 0,
+  })));
+  const destination = await createTable(`${root}/destination`, types);
+  const copied = await destination.appendArrowBatches(batches);
+  check(await Array.fromAsync(copied.scanArrow()));
+});
+
+test('Arrow imports retain the original Variant integer widths', async (t) => {
+  const root = await tempDirectory(t, 'delta-arrow-variant-widths-');
+  const type = struct([arrowField('metadata', 'binary', false), arrowField('value', 'binary', false)]);
+  const { metadata } = variantEncode.encodeVariant(null);
+  // The same value encoded as INT8, INT16 and INT32.
+  const values = [Uint8Array.of(12, 42), Uint8Array.of(16, 42, 0), Uint8Array.of(20, 42, 0, 0, 0)];
+  const payload = vectorFromArray(values.map((value) => ({ metadata, value })), type);
+  const batch = recordBatchFromArrays({ payload });
+  const types = s.struct({ payload: s.variant() });
+  const one = await createTable(`${root}/one`, types);
+  const stream = await createTable(`${root}/stream`, types);
+  for (const table of [await one.appendArrow(batch), await stream.appendArrowBatches([batch])]) {
+    assert.deepEqual(await table.read(), values.map(() => ({ payload: 42n })));
+    const [output] = await Array.fromAsync(table.scanArrow());
+    assert.deepEqual(values.map((_, i) => output.getChild('payload').get(i).value), values);
+  }
 });

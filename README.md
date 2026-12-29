@@ -1,6 +1,6 @@
-# Delta Lake for TypeScript and JavaScript — Tables and snapshots
+# Delta Lake for TypeScript and JavaScript
 
-Read and write Delta Lake tables in Node.js, Bun and Deno with `delta-typescript`. Store rows in Parquet files and use the `_delta_log` transaction log to query earlier snapshots.
+Read and write Delta Lake tables from Node.js, Bun or Deno with `delta-typescript`. Each write creates a new version. The transaction log in `_delta_log` records which Parquet files make up each snapshot.
 
 Node.js 22.15+ · [`delta-typescript` on npm](https://www.npmjs.com/package/delta-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
@@ -11,13 +11,13 @@ Node.js 22.15+ · [`delta-typescript` on npm](https://www.npmjs.com/package/delt
 
 ## Quick start
 
-Start in a fresh directory.
+Start in a fresh directory so the table has its own path, `./scratch-sales`.
 
 ```sh
 npm install delta-typescript
 ```
 
-Save this as `example.mjs` and run `node example.mjs`. Keep both table handles to compare the snapshots before and after the append.
+Save this as `example.mjs` and run `node example.mjs`. Keep both table handles so you can compare the table before and after `append`.
 
 ```js
 import { createTable, s } from 'delta-typescript';
@@ -37,11 +37,16 @@ const rows = await updatedTable.read({ columns: ['id', 'label'] });
 console.log(rows);
 ```
 
-The first read returns `[]`. The second shows the north and south rows. Each table handle points to a specific version, so earlier readers keep their original snapshot.
+Both reads happen after the append. Why do they return different rows?
+
+- `table.read()` still returns `[]`. The original handle points to the empty table.
+- `updatedTable.read()` returns `north` and `south`. The handle returned by `append` points to the new snapshot.
+
+Each reader can keep working with its own version as more rows arrive.
 
 ## Choose a storage provider
 
-For cloud storage, install the client for your chosen provider.
+Install the client that matches the storage path you import.
 
 | Import path | Install alongside `delta-typescript` |
 | --- | --- |

@@ -16,7 +16,7 @@ import { throwIfAborted } from './progress.js';
 import type { ColumnarBatch } from './writer.js';
 import { decodeOperationMetrics, type OperationMetrics } from './operation-metrics.js';
 import { columnarToArrowBatch, type ArrowBatch } from './arrow-exchange.js';
-import { ColumnarResultBuilder } from './columnar-result.js';
+import { ColumnarResultBuilder, type ColumnarFormat } from './columnar-result.js';
 
 type BoundReadPredicate = NonNullable<RowFilterBinding['bound']>;
 type ReadTracking = ReturnType<typeof rowTrackingFields> | undefined;
@@ -381,14 +381,16 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
     return names;
   }
 
-  private async *_scanColumnar({ batchSize = 4096, ...options }: ColumnarScanOptions<RowType>): AsyncGenerator<{
+  private async *_scanColumnar(
+    { batchSize = 4096, ...options }: ColumnarScanOptions<RowType>, format: ColumnarFormat = 'javascript',
+  ): AsyncGenerator<{
     columns: Record<string, ArrayLike<unknown>>; rowCount: number;
   }, void, unknown> {
     if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
       throw new DeltaError('INVALID_ARGUMENT', 'Columnar batch size must be a positive safe integer');
     }
     const names = this._columnNames(options);
-    const empty = () => new ColumnarResultBuilder(names, this._state.schema.fields, batchSize);
+    const empty = () => new ColumnarResultBuilder(names, this._state.schema.fields, batchSize, format);
     let columns = empty();
     let count = 0;
     for await (const range of this._columnRanges(options, names, batchSize)) {
@@ -436,7 +438,7 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
         metadata: {},
       });
     }
-    for await (const columnar of this._scanColumnar(options)) {
+    for await (const columnar of this._scanColumnar(options, 'arrow')) {
       const columns = Object.fromEntries(fields.map(({ name }) => [name, Array.from(requireDefined(columnar.columns[name]))]));
       yield columnarToArrowBatch(fields, columnar.rowCount, columns);
     }

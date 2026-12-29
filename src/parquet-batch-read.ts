@@ -185,6 +185,7 @@ function bindProjection(
         throw new DeltaError('CORRUPT_DATA', `Missing Delta partition value for ${field.name}`);
       }
       const value = parsePartition(partitionValue, field);
+      if (value instanceof Uint8Array) {return { field, bind: () => () => new Uint8Array(value) };}
       return { field, bind: () => () => value };
     }
     const node = resolveField(field, tree.children, field === unmapped || unmappedFields?.has(field) ? 'none' : mode);

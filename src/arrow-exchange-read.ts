@@ -1,6 +1,7 @@
 import type { DataType, Vector } from 'arrow-typescript';
 import { DeltaError } from './errors.js';
 import { mapFromPairs } from './map-entries.js';
+import { preserveParquetVariant } from './variant.js';
 import {
   dateFromEpochDays, decimalString, decimalType, isRecord, setRowValue, VARIANT_NULL,
 } from './schema.js';
@@ -56,8 +57,9 @@ function decodeValue(value: unknown, type: DeltaType): unknown {
     if (!(metadata instanceof Uint8Array) || !(bytes instanceof Uint8Array)) {
       throw new DeltaError('INVALID_ARGUMENT', 'Arrow Variant requires binary metadata and value fields');
     }
-    const decoded = variantDecode.decodeVariant({ metadata, value: bytes });
-    return decoded === null ? VARIANT_NULL : decoded;
+    const encoded = { metadata, value: bytes };
+    const decoded = variantDecode.decodeVariant(encoded);
+    return preserveParquetVariant(decoded === null ? VARIANT_NULL : decoded, encoded);
   }
   return value;
 }

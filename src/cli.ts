@@ -34,6 +34,9 @@ Options:
   --vacuum-preview  List files eligible for cleanup without deleting them
   -h, --help        Show this help
   --version         Print the version
+
+Example:
+  ${cliName} inspect ./warehouse/events --vacuum-preview
 `);
     return;
   }
