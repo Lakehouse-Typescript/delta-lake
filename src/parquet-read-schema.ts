@@ -258,10 +258,30 @@ function readComplex(type: Exclude<DeltaType, string>, node: SchemaTree | undefi
   return readMap(type, node, mode);
 }
 
+// A shared Iceberg file carries UUID annotations. The Parquet reader exposes
+// canonical strings, while a Delta binary column exposes the 16 physical bytes.
+function readUuidBytes(value: unknown): Uint8Array | null {
+  if (value == null) {return null;}
+  if (value instanceof Uint8Array && value.byteLength === 16) {return new Uint8Array(value);}
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) {
+    throw new DeltaError('CORRUPT_DATA', 'Invalid Parquet UUID value');
+  }
+  const hex = value.replaceAll('-', '');
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < bytes.length; i++) {bytes[i] = Number.parseInt(hex.slice(2 * i, 2 * i + 2), 16);}
+  return bytes;
+}
+
 export function bindReadValue(type: DeltaType, node: SchemaTree | undefined, mode: ColumnMappingMode): (value: unknown) => unknown {
   if (type === 'void') {return () => null;}
   // Parquet dictionaries can reuse one byte view across rows and nested items.
   if (type === 'binary') {
+    if (node?.element.logical_type?.type === 'UUID') {
+      if (node.element.type !== 'FIXED_LEN_BYTE_ARRAY' || node.element.type_length !== 16) {
+        throw new DeltaError('CORRUPT_DATA', 'Parquet UUID requires 16 fixed bytes');
+      }
+      return readUuidBytes;
+    }
     return (value) => value instanceof Uint8Array ? new Uint8Array(value) : normalizeValue(value, type, true);
   }
   if (node && typeof type !== 'string' && type.type === 'array' && !physicalArrayShapeMatches(node)) {

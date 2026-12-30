@@ -189,3 +189,28 @@ test('decodes Variant payloads and normalizes special scalar values', () => {
   assert.deepEqual(unwrapPreservedVariantValue(bindReadValue('variant', validNode, 'none')(encoded({ ok: true }))), { ok: true });
   assert.throws(() => bindReadValue('variant', leaf('variant', 'BYTE_ARRAY'), 'none'), { deltaCode: 'UNSUPPORTED_FEATURE' });
 });
+
+test('UUID-annotated Iceberg fields read as independent 16-byte Delta binary values', () => {
+  const uuid = leaf('id', 'FIXED_LEN_BYTE_ARRAY', 'OPTIONAL', { type_length: 16, logical_type: { type: 'UUID' } });
+  const text = '00112233-4455-6677-8899-aabbccddeeff';
+  const expected = Uint8Array.from({ length: 16 }, (_, index) => index * 17);
+  for (const mode of ['none', 'name', 'id']) {
+    const read = bindReadValue('binary', uuid, mode);
+    assert.equal(read(null), null);
+    assert.deepEqual(read(text), expected);
+    assert.deepEqual(read(text.toUpperCase()), expected);
+    const repeated = read(expected);
+    repeated.fill(0);
+    assert.deepEqual(read(text), expected);
+    const list = bindReadValue({ type: 'array', elementType: 'binary', containsNull: true }, listNode(uuid), mode);
+    assert.deepEqual(list([text, null, text]), [expected, null, expected]);
+    for (const bad of [text.slice(1), 'x' + text.slice(1), new Uint8Array(15)]) {
+      assert.throws(() => read(bad), { deltaCode: 'CORRUPT_DATA' });
+    }
+  }
+  const malformed = leaf('id', 'FIXED_LEN_BYTE_ARRAY', 'OPTIONAL', { type_length: 12, logical_type: { type: 'UUID' } });
+  assert.throws(() => bindReadValue('binary', malformed, 'none'), { deltaCode: 'CORRUPT_DATA' });
+  const raw = bindReadValue('binary', leaf('id', 'BYTE_ARRAY'), 'none');
+  assert.throws(() => raw(text), { deltaCode: 'INVALID_ARGUMENT' });
+  assert.deepEqual(raw(new Uint8Array([255])), new Uint8Array([255]));
+});
