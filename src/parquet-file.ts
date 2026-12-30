@@ -71,6 +71,11 @@ export async function parquetFile(
   }
   if (size !== undefined && Number.isSafeInteger(Number(size)) && Number(size) >= 0) {
     const byteLength = Number(size);
+    const limit = storage.maxWholeFileReadBytes ?? 512 * 1024;
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw new DeltaError('INVALID_ARGUMENT', 'Expected a nonnegative whole-file read limit in bytes');
+    }
+    const readWhole = byteLength <= Math.min(limit, 512 * 1024);
     let complete: ArrayBuffer | undefined;
     let completeRead: Promise<ArrayBuffer> | undefined;
     let tail: { start: number; bytes: ArrayBuffer } | undefined;
@@ -78,7 +83,7 @@ export async function parquetFile(
       byteLength,
       async slice(start, end = byteLength) {
         if (complete) {return complete.slice(start, end);}
-        if (byteLength <= 512 * 1024) {
+        if (readWhole) {
           completeRead ??= readData(storage, path, undefined, signal).then((contents) => {
             if (contents.length !== byteLength) {
               throw new DeltaError('IO_FAILURE', 'Incomplete Parquet read');

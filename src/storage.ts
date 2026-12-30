@@ -17,6 +17,8 @@ export interface StorageFile {
 
 /** Keys are decoded, slash-separated paths relative to the table root. */
 export interface DeltaStorage {
+  /** Lower the 512 KiB whole-file cache threshold for projected Parquet reads, in bytes. */
+  readonly maxWholeFileReadBytes?: number;
   list(directory: string): Promise<readonly StorageEntry[]>;
   /** Lists files with their modification times when the storage can provide them efficiently. */
   listWithModificationTimes?(directory: string): Promise<readonly StorageEntry[]>;

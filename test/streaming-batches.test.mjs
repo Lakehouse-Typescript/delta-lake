@@ -363,3 +363,34 @@ test('keeps rebased files when the winning commit response is lost', async t => 
   assert.equal(latest.version, 2n);
   assert.deepEqual(sorted(await latest.read()).map(r => r.id), [1, 2]);
 });
+
+test('clustered runs keep partition values and omission masks across budget flushes', async t => {
+  const root = await tempDirectory(t, 'delta-stream-runs-');
+  const labels = ['A\0B', 'A\0B', 'A\0B', null, null, 'é', 'e\u0301', 'é', '7', '7', '7'];
+  const segments = [
+    { rowCount: 4, columns: { id: [0, 1, 2, 3], label: labels.slice(0, 4) } },
+    { rowCount: 1, columns: { id: [4] } },
+    { rowCount: 6, columns: { id: [5, 6, 7, 8, 9, 10], label: labels.slice(5) } },
+  ];
+  const table = await createTable(root, schema, { partitionBy: ['label'] });
+  for (const capacity of [1, 2, 16]) {
+    const next = await (await table.latest()).overwriteBatches(segments, {
+      maxActivePartitions: capacity, maxRowsPerFile: 2, maxBufferedBytes: 171,
+    });
+    assert.deepEqual(sorted(await next.read()), labels.map((label, id) => ({ id, label })));
+  }
+});
+
+test('interleaved partitions keep exact names across cache limits and schema reordering', async t => {
+  const root = await tempDirectory(t, 'delta-many-labels-');
+  const table = await createTable(root, schema, { partitionBy: ['label'] });
+  const names = ['toString', '__proto__', 'x'.repeat(129), null, 'e\u0301', 'é',
+    ...Array.from({ length: 66 }, (_, i) => 'warehouse ' + i)];
+  const label = [...names, ...names.toReversed(), ...names];
+  const id = label.map((_, i) => i);
+  const columns = { label: ['__proto__', 'toString', null], id: [label.length, label.length + 1, label.length + 2] };
+  await table.appendBatches([{ columns: { id, label }, rowCount: id.length }, { columns, rowCount: 3 }],
+    { maxActivePartitions: 23, maxRowsPerFile: 2 });
+  const reopened = await openTable(root);
+  assert.deepEqual(sorted(await reopened.read()), [...label, ...columns.label].map((label, id) => ({ id, label })));
+});

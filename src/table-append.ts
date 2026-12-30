@@ -94,8 +94,22 @@ export abstract class DeltaTableAppend<
   /** Replace every visible row in one commit, including an empty replacement. */
   async overwriteBatches(batches: BatchSource<WriteRow>, options: StreamingOverwriteOptions = {}): Promise<Self> {
     throwIfAborted(options.signal);
-    options = captureWriteOptions(options);
     validateBatchSource(batches);
+    return this._replaceStream(batches, options);
+  }
+
+  /** Replace the snapshot with one stream of Arrow record batches in a single commit. */
+  async overwriteArrowBatches(
+    batches: AsyncIterable<ArrowBatch, void, unknown> | Iterable<ArrowBatch, void, unknown>,
+    options: StreamingOverwriteOptions = {},
+  ): Promise<Self> {
+    throwIfAborted(options.signal);
+    validateBatchSource(batches);
+    return this._replaceStream(arrowBatchesToColumnar(batches, this._state.schema), options);
+  }
+
+  private _replaceStream(batches: BatchSource, options: StreamingOverwriteOptions): Promise<Self> {
+    options = captureWriteOptions(options);
     if (options.where !== undefined || options.dynamicPartitions !== undefined && options.dynamicPartitions !== false
       || options.schema !== undefined || options.partitionBy !== undefined || options.sourceSchema !== undefined) {
       throw new DeltaError('INVALID_ARGUMENT', 'overwriteBatches only supports full replacement with the table schema');

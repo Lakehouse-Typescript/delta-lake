@@ -52,6 +52,9 @@ export async function checkTableContract(storage: DeltaStorage, dynamicColumn: s
   const selective = { where: 'id = 2', maxRowsPerFile: 100 };
   // @ts-expect-error Streaming overwrites cannot apply a predicate.
   await table.overwriteBatches([], selective);
+  // @ts-expect-error An Arrow replacement covers the full snapshot.
+  await table.overwriteArrowBatches([], selective);
+  await table.overwriteArrowBatches(table.scanArrow(), { maxActivePartitions: 8 });
   await table.overwriteBatches([], { maxRowsPerFile: 100, maxBufferedBytes: 4096 });
   for await (const batch of table.scanArrow()) {
     const copied = await table.appendArrow(batch);

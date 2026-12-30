@@ -214,6 +214,19 @@ const copied = await destination.appendArrowBatches(
 console.log(copied.version);
 ```
 
+Use `overwriteArrowBatches()` to publish a complete replacement from a file
+reader, a stream of record batches, or another table's `scanArrow()`. The
+writer reads the source once and commits all partitions together. With change
+data feed enabled, readers receive the previous rows as deletes and the new
+rows as inserts. Pass an empty iterable to publish an empty snapshot.
+
+```ts
+const refreshed = await destination.overwriteArrowBatches(
+  sourceTable.scanArrow({ batchSize: 4096 }),
+  { maxBufferedBytes: 8 * 1024 * 1024 },
+);
+```
+
 Use `appendArrow()` for one batch. Set `sourceSchema` in its options when the
 batch uses a schema that is evolving into the destination schema.
 
@@ -282,6 +295,12 @@ IDs, identity counters, and field order can differ. An explicit row type such as
 the schema separately.
 
 ## Cloud and browser storage
+
+For a custom `DeltaStorage`, set `maxWholeFileReadBytes` to favor range reads
+when a scan needs only a few columns. A value of `128 * 1024` keeps the
+single-request path for files up to 128 KiB. The default ceiling is 512 KiB.
+A smaller ceiling trades additional range requests for fewer transferred
+bytes when the file size is known and the storage supports ranges.
 
 Cloud storage adapters have focused entry points for S3, Cloudflare R2, Google
 Cloud Storage, and Azure Blob Storage. Install the SDK for each cloud adapter

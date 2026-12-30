@@ -114,6 +114,40 @@ export async function* deleteBatches(plan: Plan, settings: CommitSettings): Asyn
   if (rows.length) {yield rows;}
 }
 
+function partitionKey(settings: CommitSettings, names: string[], shape: string) {
+  // Expressions may generate partition values or allocate identities in source order.
+  if (settings.expressions || !settings.partitions.length) {return () => shape;}
+  const partition = settings.partitions.map(field => ({ field, index: names.indexOf(field.name) }));
+  // Each batch has one shape. Limit reuse of partition names to short strings in this batch.
+  const single = partition.length === 1 ? partition[0] : undefined;
+  let previousValue: unknown, previousKey: string | undefined;
+  let namesToKeys: Map<string, string> | undefined;
+  return (values: readonly unknown[]) => {
+    const raw = single ? values[single.index] : undefined;
+    if (previousKey !== undefined && Object.is(previousValue, raw)) {return previousKey;}
+    const shortName = typeof raw === 'string' && raw.length <= 128;
+    if (shortName) {
+      const cached = namesToKeys?.get(raw);
+      if (cached !== undefined) {
+        previousValue = raw;
+        previousKey = cached;
+        return cached;
+      }
+    }
+    const key = shape + JSON.stringify(partition.map(({ field, index }) =>
+      serializePartitionForWrite(normalizeValue(values[index], field.type, field.nullable), field)));
+    if (shortName) {
+      namesToKeys ??= new Map();
+      if (namesToKeys.size < 64) {namesToKeys.set(raw, key);}
+    }
+    if (single && (raw === null || typeof raw !== 'object')) {
+      previousKey = key;
+      previousValue = raw;
+    }
+    return key;
+  };
+}
+
 export async function* coalesce(
   batches: BatchSource, plan: Plan, settings: CommitSettings,
 ): AsyncGenerator<ColumnarBatch, void, unknown> {
@@ -135,16 +169,15 @@ export async function* coalesce(
   for await (const input of batches) {
     throwIfAborted(plan.signal);
     const { rowCount, names, shape, read } = readers(input, fields);
-    // Expressions may generate partition values or allocate identities in source order.
-    const partition = settings.expressions ? [] : settings.partitions.map(field => ({ field, index: names.indexOf(field.name) }));
+    const keyFor = partitionKey(settings, names, shape);
     const values = new Array<unknown>(names.length);
+    let mostRecent: string | undefined;
     const budget = { bytes: 0 };
     for (let row = 0; row < rowCount; row++) {
       if ((row & 1023) === 0) {throwIfAborted(plan.signal);}
       budget.bytes = 8;
       for (let i = 0; i < read.length; i++) {values[i] = ownValue(requireDefined(read[i])(row), budget);}
-      const key = !partition.length ? shape : shape + JSON.stringify(partition.map(({ field, index }) =>
-        serializePartitionForWrite(normalizeValue(values[index], field.type, field.nullable), field)));
+      const key = keyFor(values);
       while (groups.size && (buffered + budget.bytes > maximum || (!groups.has(key) && groups.size >= capacity))) {
         yield flush(requireDefined(groups.keys().next().value));
       }
@@ -153,8 +186,12 @@ export async function* coalesce(
       if (!group) {
         const vectors = names.map((): unknown[] => []);
         group = { vectors, columns: Object.fromEntries(names.map((name, i) => [name, requireDefined(vectors[i])])), rowCount: 0, bytes: 0 };
-      } else if (groups.size > 1) {groups.delete(key);}
-      groups.set(key, group);
+        groups.set(key, group);
+      } else if (mostRecent !== key && groups.size > 1) {
+        groups.delete(key);
+        groups.set(key, group);
+      }
+      mostRecent = key;
       for (let i = 0; i < values.length; i++) {requireDefined(group.vectors[i]).push(values[i]);}
       buffered += budget.bytes;
       group.bytes += budget.bytes;

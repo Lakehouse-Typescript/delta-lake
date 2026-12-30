@@ -238,3 +238,23 @@ test('normalizes legacy millisecond and nanosecond timestamp encodings', async (
   assert.equal(row.legacyMillis, 5_000n);
   assert.equal(row.legacyMicros, 7n);
 });
+
+test('a storage reader can lower the whole-file threshold for projected scans', async () => {
+  for (const limit of [0, parquet.length - 1, parquet.length, parquet.length + 1]) {
+    const storage = { ...memoryStorage(parquet), maxWholeFileReadBytes: limit };
+    const file = await parquetFile(storage, 'inventory.parquet');
+    assert.deepEqual(new Uint8Array(await file.slice(0, 4)), parquet.subarray(0, 4));
+    assert.deepEqual(new Uint8Array(await file.slice(parquet.length - 4)), parquet.subarray(-4));
+    assert.deepEqual(storage.reads, limit >= parquet.length
+      ? [undefined]
+      : [{ start: 0, end: 4 }, { start: parquet.length - 4, end: parquet.length }]);
+  }
+  const large = { ...memoryStorage(new Uint8Array(512 * 1024 + 1)), maxWholeFileReadBytes: Number.MAX_SAFE_INTEGER };
+  await (await parquetFile(large, 'orders.parquet')).slice(0, 4);
+  assert.deepEqual(large.reads, [{ start: 0, end: 4 }]);
+  for (const limit of [-1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    const storage = { ...memoryStorage(parquet), maxWholeFileReadBytes: limit };
+    await assert.rejects(parquetFile(storage, 'orders.parquet'), { deltaCode: 'INVALID_ARGUMENT' });
+    assert.deepEqual(storage.reads, []);
+  }
+});
