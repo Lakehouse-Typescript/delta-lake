@@ -9,6 +9,7 @@ import { minLong, rowNormalizer, type DeltaSchema, type Row } from './schema.js'
 import { captureRows, captureWriteOptions } from './write-input.js';
 import type { DeltaWriteRow } from './schema-builder.js';
 import { planSourceSchema } from './schema-evolution.js';
+import { captureIntegralRows } from './writer-files.js';
 import { captureColumnarInput, rowsFromColumns, type ColumnarBatch } from './writer.js';
 import { changed, transactionId } from './table-support.js';
 import type { DeltaTable, AppendOptions, StreamingAppendOptions, StreamingOverwriteOptions, WriteOptions } from './table.js';
@@ -84,9 +85,9 @@ export abstract class DeltaTableAppend<
   async append(input: readonly object[] | ColumnarBatch, options: AppendOptions = {}): Promise<object> {
     throwIfAborted(options.signal);
     if (input == null) {throw new DeltaError('INVALID_ARGUMENT', 'Expected rows or a columnar batch');}
-    return isRowInput(input)
-      ? this._append(captureRows(input), options)
-      : this._append([], options, input);
+    if (!isRowInput(input)) {return this._append([], options, input);}
+    const columnar = 'sourceSchema' in options ? undefined : captureIntegralRows(input, this._state.schema);
+    return columnar ? this._append([], options, columnar) : this._append(captureRows(input), options);
   }
 
   /**
@@ -98,7 +99,8 @@ export abstract class DeltaTableAppend<
     input: readonly WriteRow[], transactions: readonly NonNullable<AppendOptions['transaction']>[],
   ): Promise<Self> {
     validateTransactionBatch(input, transactions);
-    const rows = captureRows(input);
+    const columnar = captureIntegralRows(input, this._state.schema);
+    const rows = columnar ? [] : captureRows(input);
     const ids = new Set<string>();
     const actions: Action[] = [];
     let covered = 0;
@@ -115,7 +117,7 @@ export abstract class DeltaTableAppend<
     if (covered) {
       throw new DeltaError('COMMIT_CONFLICT', 'Some transactions are already committed. Rebuild the batch from the latest offsets');
     }
-    return this._write('WRITE', rows, { mode: 'Append' }, {}, { actions });
+    return this._write('WRITE', rows, { mode: 'Append' }, {}, { actions, columnar });
   }
 
   /** Atomically appends a one-shot stream of batches. Eligible conflicts reuse fully staged files. */

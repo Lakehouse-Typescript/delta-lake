@@ -196,3 +196,34 @@ test('a concurrent single-stream commit forces a fresh selection of rows', async
   assert.equal(saved.version, 2n);
   assert.deepEqual((await saved.read()).map(row => row.id).sort(), [1, 2]);
 });
+
+test('large integer batches keep exact statistics, change records and both transaction positions', async t => {
+  const path = await directory(t);
+  const layout = { ...schema, fields: [...schema.fields, { ...schema.fields[0], name: 'offset', type: 'long' }] };
+  const base = await createTable(path, layout, { changeDataFeed: true });
+  const rows = Array.from({ length: 512 }, (_, id) => ({ offset: 9007199254740993n + BigInt(id), id }));
+  rows[0].offset = -(1n << 63n);
+  rows[511].offset = (1n << 63n) - 1n;
+  const markers = [{ appId: 'a', version: 9 }, { appId: 'b', version: 18 }];
+  const expected = structuredClone(rows);
+  const pending = base.appendWithTransactions(rows, markers);
+  rows[0].offset = 0n;
+  rows.pop();
+  const saved = await pending;
+  assert.deepEqual(await saved.read(), expected);
+  assert.deepEqual(await Array.fromAsync(saved.changes(1), ({ id, offset }) => ({ id, offset })), expected);
+  const [file] = saved.files();
+  assert.match(file.stats, /"offset":-9223372036854775808/);
+  assert.match(file.stats, /"offset":9223372036854775807/);
+  assert.equal(saved.transactionVersion('a'), 9n);
+  assert.equal(saved.transactionVersion('b'), 18n);
+  const split = await saved.append(rows, { maxRowsPerFile: 257 });
+  assert.equal(split.files().length, 3);
+  assert.deepEqual(await split.read(), [...expected, ...rows]);
+  const next = markers.map(({ appId, version }) => ({ appId, version: version + 1 }));
+  rows[420].offset = 1n << 63n;
+  await assert.rejects(split.appendWithTransactions(rows, next), /Column offset/);
+  const fresh = await openTable(path);
+  assert.equal(fresh.version, 2n);
+  assert.equal(fresh.transactionVersion('b'), 18n);
+});

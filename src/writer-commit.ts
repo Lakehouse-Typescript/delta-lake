@@ -17,7 +17,7 @@ import { rowsFromColumns, prepareColumnarFiles, prepareFlatFiles, supportsColumn
 import type { CompactionBatch, PreparedFile, RewriteEvent } from './writer-files.js';
 import { assertCurrentVersion, cleanup, isMissingFile, preparedFileArray, removeActions, sameBytes, withoutRowTracking } from './writer-commit-utils.js';
 import type { Plan } from './writer-commit-utils.js';
-import { prepareCommitSettings, type CommitSettings } from './writer-commit-settings.js';
+import { columnarStatistics, prepareCommitSettings, type CommitSettings } from './writer-commit-settings.js';
 import { fileStatistics } from './writer-statistics.js';
 import { initializeCommitActions } from './writer-commit-initialization.js';
 import { publishPlannedCommit } from './writer-commit-publication.js';
@@ -197,7 +197,7 @@ class CommitPlanWriter {
           yield* prepareColumnarFiles(
             batch.columnar, this.plan.schema, this.settings.dataFields, this.settings.partitions,
             this.settings.mapping, this.settings.maxRows, this.settings.parquet,
-            this.settings.clusteringColumns, this.settings.statisticsColumnList,
+            this.settings.clusteringColumns, columnarStatistics(this.settings),
           );
         }
       } else {yield* rowFiles(this.settings, this.normalizeRows(batch.rows, normalize), false);}
@@ -220,7 +220,7 @@ class CommitPlanWriter {
         const files = prepareColumnarFiles(
           batch, this.plan.schema, this.settings.dataFields, this.settings.partitions,
           this.settings.mapping, this.settings.maxRows, this.settings.parquet,
-          this.settings.clusteringColumns, this.settings.statisticsColumnList,
+          this.settings.clusteringColumns, columnarStatistics(this.settings),
         );
         await this.stage(files, false, false);
       }
@@ -466,7 +466,7 @@ class CommitPlanWriter {
       return prepareColumnarFiles(
         this.plan.columnar, this.plan.schema, this.settings.dataFields, this.settings.partitions,
         this.settings.mapping, this.settings.maxRows, this.settings.parquet,
-        this.settings.clusteringColumns, this.settings.statisticsColumnList,
+        this.settings.clusteringColumns, columnarStatistics(this.settings),
       );
     }
     return this.flatFiles(this.plan.rows)

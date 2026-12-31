@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, openTable } from '../dist/index.js';
 import { stageFile, stageFiles, syncPublishedDirectories } from '../dist/fs-storage.js';
-import { captureColumns, prepareColumnarFiles, prepareFlatFiles, rowsFromColumns } from '../dist/writer-files.js';
+import { captureColumns, captureIntegralRows, prepareColumnarFiles, prepareFlatFiles, rowsFromColumns } from '../dist/writer-files.js';
 import { VARIANT_NULL } from '../dist/schema.js';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
@@ -153,4 +153,32 @@ test('stages grouped local files and handles writer upload failures', async (t) 
   await assert.rejects(logTable.append({ rowCount: 1, columns: { id: new Int32Array([1]) } }),
     /injected commit stage failure/);
   assert.equal((await openTable(logRoot)).files().length, 0);
+});
+
+test('dense integral inputs are copied to owned vectors without truncation or coercion', () => {
+  const layout = schema(field('id', 'long'), field('lane', 'integer'));
+  const rows = Array.from({ length: 300 }, (_, i) => ({ lane: i, id: 9007199254740993n + BigInt(i) }));
+  rows[0] = { id: -(1n << 63n), lane: -2147483648 };
+  rows[1] = { id: (1n << 63n) - 1n, lane: 2147483647 };
+  const input = captureIntegralRows(rows, layout);
+  const [ids, lanes] = captureColumns(input, layout);
+  assert.ok(ids instanceof BigInt64Array);
+  assert.ok(lanes instanceof Int32Array);
+  assert.equal(ids, input.columns.id);
+  assert.equal(lanes, input.columns.lane);
+  assert.deepEqual(rowsFromColumns(input, layout), rows);
+  rows[0].lane = 7;
+  rows[1].id = 0n;
+  assert.equal(lanes[0], -2147483648);
+  assert.equal(ids[1], (1n << 63n) - 1n);
+  for (const row of [
+    { id: 1n << 63n, lane: 1 }, { id: -(1n << 63n) - 1n, lane: 1 },
+    { id: 1n, lane: 2147483648 }, { id: 1n, lane: -2147483649 }, { id: 1n, lane: 1.5 },
+    { id: 1n, lane: null }, { id: 1n }, { id: 1n, lane: 2, extra: 0 },
+    { id: 1n, lane: 2, [Symbol()]: true }, { get id() { throw Error('early getter'); }, lane: 3 },
+    { id: 1n, other: 1 }, null,
+  ]) {
+    rows[299] = row;
+    assert.equal(captureIntegralRows(rows, layout), undefined);
+  }
 });

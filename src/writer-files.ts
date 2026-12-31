@@ -39,6 +39,38 @@ export interface PreparedFile {
 
 const capturedColumnarInputs = new WeakSet<ColumnarBatch>();
 
+// Transpose dense integer rows before the first storage await. Inspect data
+// descriptors only, so falling back never consumes a getter or custom iterator.
+export function captureIntegralRows(rows: readonly object[], { fields }: DeltaSchema): ColumnarBatch | undefined {
+  if (types.isProxy(rows) || rows.length < 256 || Object.getPrototypeOf(rows) !== Array.prototype
+    || Object.hasOwn(rows, Symbol.iterator) || !fields.length
+    || fields.some(({ type }) => type !== 'integer' && type !== 'long')) {return;}
+  const vectors = fields.map(({ type }) => type === 'integer' ? new Int32Array(rows.length) : new BigInt64Array(rows.length));
+  for (let index = 0; index < rows.length; index++) {
+    const row: unknown = Object.getOwnPropertyDescriptor(rows, index)?.value;
+    if (typeof row !== 'object' || !row || types.isProxy(row) || Object.getPrototypeOf(row) !== Object.prototype
+      || Object.getOwnPropertyNames(row).length !== fields.length || Object.getOwnPropertySymbols(row).length) {return;}
+    for (let column = 0; column < fields.length; column++) {
+      const field = requireDefined(fields[column]);
+      const value: unknown = Object.getOwnPropertyDescriptor(row, field.name)?.value;
+      const vector = requireDefined(vectors[column]);
+      // Typed arrays silently wrap out-of-range inputs. Defer those to the
+      // regular writer for the original column-specific validation errors.
+      if (vector instanceof Int32Array) {
+        if (typeof value !== 'number' || (value | 0) !== value) {return;}
+        vector[index] = value;
+      } else {
+        if (typeof value !== 'bigint' || value < minLong || value > maxLong) {return;}
+        vector[index] = value;
+      }
+    }
+  }
+  const columns = Object.fromEntries(fields.map(({ name }, index) => [name, vectors[index]]));
+  const batch: ColumnarBatch = { rowCount: rows.length, columns };
+  capturedColumnarInputs.add(batch);
+  return batch;
+}
+
 export function captureColumnarInput(input: ColumnarBatch): ColumnarBatch {
   if (capturedColumnarInputs.has(input)) {return input;}
   const { rowCount, columns } = columnarInputShape(input);

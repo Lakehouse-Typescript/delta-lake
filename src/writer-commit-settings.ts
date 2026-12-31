@@ -35,6 +35,13 @@ interface RowTrackingSettings {
   readonly enabled: boolean;
 }
 
+// The Parquet writer already returns exact integer bounds and null counts.
+export function columnarStatistics({ clusteringColumns, statisticsColumnList }: CommitSettings) {
+  if (!clusteringColumns.length && statisticsColumnList.every(({ field, path }) =>
+    path.length === 1 && (field.type === 'integer' || field.type === 'long'))) {return [];}
+  return statisticsColumnList;
+}
+
 interface StatisticsSettings {
   readonly statisticsColumnList: ClusteringColumn[];
   readonly indexedNames: string[];
