@@ -134,3 +134,65 @@ test('requires a non-empty transaction app ID prefix', async (t) => {
     deltaCode: 'INVALID_ARGUMENT',
   });
 });
+
+test('one append publishes all application markers with its rows and replays as a unit', async t => {
+  const path = await directory(t);
+  const initial = await createTable(path, schema);
+  const high = 9007199254740993n;
+  const markers = [{ appId: 'p0', version: high }, { appId: 'p1', version: 5 }];
+  const rows = [{ id: 1 }, { id: 2 }];
+  const writing = initial.appendWithTransactions(rows, markers);
+  markers[0].version++;
+  markers.pop();
+  rows[0].id = 999;
+  const saved = await writing;
+  assert.equal(saved.version, 1n);
+  assert.equal(saved.files().length, 1);
+  assert.equal(saved.transactionVersion('p0'), high);
+  assert.equal(saved.transactionVersion('p1'), 5n);
+  assert.deepEqual(await saved.read(), [{ id: 1 }, { id: 2 }]);
+  assert.equal(initial.transactionVersion('p0'), undefined);
+
+  const advances = [{ appId: 'p0', version: high + 1n }, { appId: 'p1', version: 6 }];
+  const empty = await saved.appendWithTransactions([], advances);
+  assert.equal(empty.version, 2n);
+  assert.equal(empty.files().length, 1);
+  await empty.checkpoint();
+  const reopened = await openTable(path);
+  const replay = await reopened.appendWithTransactions([{ id: 99 }], advances);
+  assert.equal(replay.version, 2n);
+  assert.equal(replay.transactionVersion('p0'), high + 1n);
+  assert.equal(replay.transactionVersion('p1'), 6n);
+  assert.deepEqual(await replay.read(), [{ id: 1 }, { id: 2 }]);
+});
+
+test('rejects invalid grouped appends without publishing any rows or markers', async t => {
+  const path = await directory(t);
+  const table = await createTable(path, schema);
+  const marker = { appId: 'a', version: 1 };
+  const invalid = { deltaCode: 'INVALID_ARGUMENT' };
+  for (const markers of [[], null, {}, [marker, undefined], [marker, null],
+    [marker, { ...marker, version: 2 }], [marker, { appId: 'b', version: 1n << 63n }]]) {
+    await assert.rejects(table.appendWithTransactions([{ id: 3 }], markers), invalid);
+  }
+  await assert.rejects(table.appendWithTransactions(null, [marker]), invalid);
+  await assert.rejects(table.appendWithTransactions([null], [marker]), invalid);
+  assert.equal((await openTable(path)).version, 0n);
+});
+
+test('a concurrent single-stream commit forces a fresh selection of rows', async t => {
+  const path = await directory(t);
+  const base = await createTable(path, schema);
+  const markers = [{ appId: 'a', version: 2n }, { appId: 'b', version: 7n }];
+  const winner = await base.append([{ id: 1 }], { transaction: markers[0] });
+  const rows = [{ id: 1 }, { id: 2 }];
+  const conflict = { deltaCode: 'COMMIT_CONFLICT' };
+  await assert.rejects(base.appendWithTransactions(rows, markers), conflict);
+  await assert.rejects(winner.appendWithTransactions(rows, markers), conflict);
+  const current = await openTable(path);
+  assert.equal(current.version, 1n);
+  assert.equal(current.transactionVersion('b'), undefined);
+  const saved = await current.appendWithTransactions([rows[1]], [markers[1]]);
+  assert.equal(saved.version, 2n);
+  assert.deepEqual((await saved.read()).map(row => row.id).sort(), [1, 2]);
+});

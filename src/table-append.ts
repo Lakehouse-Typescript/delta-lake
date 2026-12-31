@@ -3,6 +3,7 @@ import { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaError } 
 import { sameWriteDefinition, stagedWrite, type StagedWrite } from './staged-write.js';
 import type { WriteExpressions } from './expressions.js';
 import type { SnapshotState } from './log.js';
+import type { Action } from './protocol.js';
 import { cleanup } from './writer-commit-utils.js';
 import { minLong, rowNormalizer, type DeltaSchema, type Row } from './schema.js';
 import { captureRows, captureWriteOptions } from './write-input.js';
@@ -23,6 +24,12 @@ function transactionCovered(
   table: { transactionVersion(appId: string): bigint | undefined }, transaction: ReturnType<typeof transactionId>,
 ): boolean {
   return transaction !== undefined && (table.transactionVersion(transaction.appId) ?? minLong - 1n) >= BigInt(transaction.version);
+}
+
+function validateTransactionBatch(rows: unknown, transactions: unknown): void {
+  if (!Array.isArray(rows) || !Array.isArray(transactions) || !transactions.length) {
+    throw new DeltaError('INVALID_ARGUMENT', 'Expected rows and a non-empty array of Delta transactions');
+  }
 }
 
 function appendSourceSchema({ sourceSchema }: AppendOptions, batches?: BatchSource): DeltaSchema | undefined {
@@ -80,6 +87,35 @@ export abstract class DeltaTableAppend<
     return isRowInput(input)
       ? this._append(captureRows(input), options)
       : this._append([], options, input);
+  }
+
+  /**
+   * Publish rows and one progress marker per stream in a single version.
+   * On a conflict, refresh and rebuild the rows against the new markers.
+   * Retrying the original rows here could duplicate a subset of the batch.
+   */
+  async appendWithTransactions(
+    input: readonly WriteRow[], transactions: readonly NonNullable<AppendOptions['transaction']>[],
+  ): Promise<Self> {
+    validateTransactionBatch(input, transactions);
+    const rows = captureRows(input);
+    const ids = new Set<string>();
+    const actions: Action[] = [];
+    let covered = 0;
+    for (const marker of transactions) {
+      const txn = transactionId(marker);
+      if (!txn || ids.has(txn.appId)) {
+        throw new DeltaError('INVALID_ARGUMENT', 'Expected one transaction per distinct application ID');
+      }
+      ids.add(txn.appId);
+      if (transactionCovered(this, txn)) {covered++;}
+      actions.push({ txn });
+    }
+    if (covered === actions.length) {return this._sameSnapshot();}
+    if (covered) {
+      throw new DeltaError('COMMIT_CONFLICT', 'Some transactions are already committed. Rebuild the batch from the latest offsets');
+    }
+    return this._write('WRITE', rows, { mode: 'Append' }, {}, { actions });
   }
 
   /** Atomically appends a one-shot stream of batches. Eligible conflicts reuse fully staged files. */

@@ -188,6 +188,25 @@ ID and version. `appendBatches()` checks the marker before consuming the
 stream. If you set `delta.setTransactionRetentionDuration`, choose a duration
 that covers your longest replay window.
 
+### Commit several stream positions together
+
+Use `appendWithTransactions` to append rows from multiple streams in one
+table version. Supply a distinct application ID for each stream. The rows
+and every marker become visible together. An empty row array advances
+only the markers.
+
+```ts
+const savedBatch = await updatedTable.appendWithTransactions(
+  [{ id: 3, label: 'east' }, { id: 4, label: 'west' }],
+  [{ appId: 'orders:0', version: 12n }, { appId: 'orders:1', version: 8n }],
+);
+```
+
+If the snapshot already covers every marker, the call returns that snapshot
+without writing. A partially covered batch or a concurrent commit raises
+`COMMIT_CONFLICT`. Refresh the table and rebuild the rows and markers for
+the remaining offsets. This method makes one commit attempt.
+
 ### Exchange Arrow batches
 
 For fields with matching names and types, pass batches from Iceberg's
