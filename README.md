@@ -2,7 +2,7 @@
 
 Read and write Delta Lake tables from Node.js, Bun or Deno with `delta-typescript`. Each write creates a new version. The transaction log in `_delta_log` records which Parquet files make up each snapshot.
 
-Node.js 22.15+ · [`delta-typescript` on npm](https://www.npmjs.com/package/delta-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`delta-typescript` on npm](https://www.npmjs.com/package/delta-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 [![npm version](https://img.shields.io/npm/v/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
 [![weekly downloads](https://img.shields.io/npm/dw/delta-typescript)](https://www.npmjs.com/package/delta-typescript)
@@ -65,3 +65,15 @@ Use `npx delta --help` for options and `npx delta --version` to check the instal
 After running `example.mjs`, use `npx delta inspect ./scratch-sales --vacuum-preview` to review cleanup candidates. The [publication replay](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/publication-replay.md) shows how readers reopen a specific version after a column rename.
 
 [Usage guide](docs/guide.md) · [File scans and development](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Parity checks](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/parity/README.md)
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `delta` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/delta" --version
+```

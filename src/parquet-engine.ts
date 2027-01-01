@@ -6,7 +6,7 @@ import {
   parquetSchema as parquetSchemaApi,
 } from 'parquet-typescript/internal';
 import type { parquetTypes } from 'parquet-typescript/internal';
-import { assertParquetRowGroup, maxParquetFooterBytes, maxParquetPageBytes, maxParquetPageValues } from './parquet-limits.js';
+import { assertParquetRowGroup, maxParquetFooterBytes, parquetPageLimits } from './parquet-limits.js';
 
 export type AsyncBuffer = parquetTypes.AsyncBuffer;
 export type ColumnChunk = parquetTypes.ColumnChunk;
@@ -149,11 +149,7 @@ export async function readGroupColumnChunks(
     file,
     metadata: groupMetadata,
     columns: [...columns],
-    readLimits: {
-      parquetStoredPageBytes: maxParquetPageBytes,
-      parquetDecodedPageBytes: maxParquetPageBytes,
-      parquetPageValues: maxParquetPageValues,
-    },
+    readLimits: parquetPageLimits,
     ...(signal && { signal }),
   });
   let rowStart = physicalRow ?? 0;

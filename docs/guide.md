@@ -91,6 +91,32 @@ for await (const row of updatedTable.scan({ columns: ['id', 'label'] })) {
 }
 ```
 
+In Node and the browser, a literal `columns` list gives each result its
+selected fields. A filter still receives the full row. For names chosen at
+runtime, TypeScript marks each possible field or column vector as optional.
+Fixed names in a mixed list stay required.
+
+When migrating shared settings typed as `ReadOptions`, use `as const satisfies`
+to keep a fixed selection precise. For a runtime selection, check the field
+or vector before using it.
+
+```ts
+import type { DeltaRow, ReadOptions } from 'delta-typescript';
+
+const ids = { columns: ['id'] } as const satisfies ReadOptions<DeltaRow<typeof schema>>;
+for await (const row of updatedTable.scan(ids)) {
+  console.log(row.id);
+}
+
+function selectedColumns(name: 'id' | 'label') {
+  return updatedTable.readColumnar({ columns: [name] });
+}
+const selected = await selectedColumns('label');
+if (selected.columns.label) {
+  console.log(selected.columns.label.length);
+}
+```
+
 Use `readColumnar()` when downstream code consumes vectors by field:
 
 ```ts
@@ -343,7 +369,10 @@ Import `R2Storage` from `delta-typescript/r2`, `GcsStorage` from
 `delta-typescript/gcs`, and `AzureBlobStorage` from `delta-typescript/azure`. R2
 accepts an S3-compatible endpoint and credentials, or a Cloudflare Workers R2
 binding through the root `R2BindingStorage` export. `GcsStorage` uses
-Application Default Credentials. `AzureBlobStorage` accepts a container URL
+Application Default Credentials. You can also pass a `client` that implements
+`GcsClient` from `delta-typescript/gcs`. The adapter exposes this interface
+through `storage.client`. Keep your SDK client variable for additional Google
+Cloud Storage operations. `AzureBlobStorage` accepts a container URL
 and Azure credential, or a connection string and container name. Set
 `allowExternalFiles: true` on a storage adapter when a trusted table references
 HTTP(S) data files; the default configuration reads files from the table's
@@ -672,8 +701,13 @@ await identityTable.append([{ event: 'opened' }, { event: 'closed' }]);
   The method reads change-data files when present. When a commit replaces a
   deletion vector on the same Parquet file, the reader compares both vectors
   in one scan. It emits newly deleted rows as `delete` and restored rows as
-  `insert` in physical row order within that file.
+  `insert` in physical row order within that file. Each payload uses the schema
+  of its commit. Use `_commit_version` and a field check to narrow values
+  across a rename. The change type, version, and timestamp retain their
+  `ChangeType`, `bigint`, and `Date` types across commits.
 - Read row IDs and commit versions with `read({ includeRowTracking: true })`.
+  A literal `true` adds `_metadata` to each row or batch of vectors. With a
+  runtime boolean, TypeScript makes `_metadata` optional.
 - For partial row changes, `delete()`, `update()`, and `merge()` can record
   deleted row positions in a deletion vector while keeping the Parquet file.
   Reads support inline vectors from Spark and Rust Kernel as well as shared
@@ -727,6 +761,16 @@ For broad reader compatibility, keep each row group within 1,048,576 rows,
 also support Parquet pages up to 128 MiB and footers up to 16 MiB.
 Writes cap files at 1,048,576 rows and page row limits at 1,048,576 rows.
 Wide tables and nested values can use smaller files to stay within reader limits.
+
+Inspect `deltaParquetReadLimits` from `delta-typescript` to size a batch for
+the reader. Its frozen fields include `rowGroupRows`, `columnValues` and
+`rowGroupValues`. Use `isDeltaReadLimitError(error)` to read `resource`,
+`actual`, `limit` and `unit` when a count exceeds a ceiling. The optional
+`limitName` field identifies a key in `deltaParquetReadLimits`, such as
+`rowGroupRows`. Use `deltaParquetReadLimits[error.limitName]` when the key is
+present. Older Parquet readers can supply a measurement with `limitName` set
+to `undefined`. These errors retain the `CORRUPT_DATA` code and preserve the
+original Parquet error as `cause` when the reader supplies the measurements.
 
 ### Use a measured layout for integer-heavy transfers
 

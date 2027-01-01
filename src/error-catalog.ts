@@ -4,11 +4,14 @@ export {
   DeltaCommitConflictError,
   DeltaCommitOutcomeUnknownError,
   DeltaError,
+  DeltaReadLimitError,
   DeltaVersionError,
+  isDeltaReadLimitError,
   UnsupportedDeltaFeatureError,
   getDeltaErrorCode,
 } from './errors.js';
 export type { DeltaErrorCode } from './errors.js';
+export type { DeltaReadLimitName } from './parquet-limits.js';
 
 /** Match DeltaError and optionally narrow its code. */
 export function isDeltaError<Code extends DeltaError['deltaCode']>(

@@ -3,8 +3,9 @@ export type {
   AppendOptions, AppendRetry, ChangeRow, ChangeType, ConflictRetryOptions, CreateOptions, DeleteOptions, ExpressionMergeOptions, FilterOptions, HistoryOptions,
   KeyMergeOptions, MergeAssignments, MergeBySourceClause, MergeInsertClause, MergeMatchedClause, MergeOptions, OpenOptions, OptimizeOptions, OverwriteOptions,
   ReadOptions, ReplaceSchemaOptions, RowPredicate, RowTrackingMetadata, RowWithTracking, SnapshotOptions, SnapshotSchemaOptions, StreamingAppendOptions, StreamingOverwriteOptions,
-  TableLocation, UpdateOptions, WriteOptions,
+  StorageCreateOptions, StorageOpenOptions, TableLocation, UpdateOptions, WriteOptions,
 } from './table.js';
+export type { ReadColumnName } from './read-options.js';
 export type { ColumnarReadResult, ColumnarScanOptions } from './table-read.js';
 export type { ArrowBatch } from './arrow-exchange.js';
 export type { CheckpointOptions } from './checkpoint-write.js';
@@ -31,7 +32,7 @@ export type { DeltaArray, DeltaField, DeltaMap, DeltaSchema, DeltaType, Row } fr
 export { variantScalarValue } from './variant.js';
 export type { VariantScalar, VariantScalarInput } from './variant.js';
 export { inferSchema, s } from './schema-builder.js';
-export type { DeltaRow, DeltaWriteRow, TypedDeltaSchema, VariantInput, VariantValue } from './schema-builder.js';
+export type { DeltaRow, DeltaWriteRow, SchemaNode, StructBuilder, TypedDeltaSchema, VariantInput, VariantValue } from './schema-builder.js';
 export type { ColumnPath } from './schema-evolution.js';
 export type { ProgressCallback, ProgressOperation, ProgressUpdate } from './progress.js';
 export type { OperationMetrics } from './operation-metrics.js';
@@ -47,4 +48,5 @@ import { DeltaTable } from './table.js';
 export const openTable = DeltaTable.open;
 export const createTable = DeltaTable.create;
 export type { BatchSource, BufferOptions, StreamingBatch } from './streaming-batches.js';
-export { isDeltaError } from './error-catalog.js';
+export { deltaParquetReadLimits, type DeltaReadLimitName } from './parquet-limits.js';
+export { DeltaReadLimitError, isDeltaReadLimitError, isDeltaError } from './error-catalog.js';

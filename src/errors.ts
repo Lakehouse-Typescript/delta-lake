@@ -1,3 +1,5 @@
+import type { DeltaReadLimitName } from './parquet-limits.js';
+
 const codes = {
   COMMIT_CONFLICT: true,
   COMMIT_STATE_UNKNOWN: true,
@@ -52,6 +54,33 @@ export function requireSynchronous(value: unknown, context: string): void {
 
 export function hasErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
+}
+
+/** An otherwise valid Parquet size exceeds a Delta reader ceiling. */
+export class DeltaReadLimitError extends DeltaError<'CORRUPT_DATA'> {
+  /** The fixed Delta reader ceiling, when the source reports a known key. */
+  readonly limitName: DeltaReadLimitName | undefined;
+
+  constructor(
+    readonly resource: string,
+    readonly actual: number | bigint,
+    readonly limit: number,
+    readonly unit: string,
+    options?: ErrorOptions & { readonly limitName?: DeltaReadLimitName },
+  ) {
+    super('CORRUPT_DATA', `${resource} limit exceeded (${actual} ${unit}, limit ${limit} ${unit})`, options);
+    this.limitName = options?.limitName;
+    this.name = 'DeltaReadLimitError';
+  }
+}
+
+/** Match a Delta read limit and optionally narrow the measured resource. */
+export function isDeltaReadLimitError<Resource extends string>(
+  error: unknown, resource: Resource, ...others: Resource[]
+): error is DeltaReadLimitError & { readonly resource: Resource };
+export function isDeltaReadLimitError(error: unknown, ...resources: string[]): error is DeltaReadLimitError;
+export function isDeltaReadLimitError(error: unknown, ...resources: string[]): error is DeltaReadLimitError {
+  return error instanceof DeltaReadLimitError && (resources.length === 0 || resources.includes(error.resource));
 }
 
 export class DeltaVersionError extends DeltaError<'VERSION_ERROR'> {

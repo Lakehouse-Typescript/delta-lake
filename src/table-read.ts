@@ -8,7 +8,8 @@ import type { RowFilterBinding, RowScanFilter } from './row-filter.js';
 import { columnMapping, versionNumber, type AddFile, type CommitInfo, type Metadata, type Protocol } from './protocol.js';
 import { containsType, own, setRowValue, type DeltaField, type DeltaSchema, type Row } from './schema.js';
 import { rowTrackingProperties, rowTrackingFields, materializedTrackingFields, rowTrackingDefaults, materializeTrackedRow, validateRowIdHighWaterMark, type RowTrackingDefaults } from './table-support.js';
-import type { HistoryOptions, ReadOptions, RowWithTracking } from './table.js';
+import type { HistoryOptions, ReadOptions, RowTrackingMetadata } from './table.js';
+import type { ProjectedFields, ReadColumnName, ReadSelection } from './read-options.js';
 import type { RowPredicate } from './predicate.js';
 import { schemaBackedReadRow } from './read-row.js';
 import { DeltaTableOperations } from './table-operations.js';
@@ -24,7 +25,24 @@ export interface ColumnarReadResult<RowType extends object = Row, Columns extend
   readonly columns: { readonly [Key in Columns]: ArrayLike<RowType[Key]> };
 }
 
-export type ColumnarScanOptions<RowType extends object = Row> = ReadOptions<RowType> & {
+type WithTracking<Fields, Metadata, Tracking extends boolean> = boolean extends Tracking
+  ? Fields & { readonly _metadata?: Metadata }
+  : Tracking extends true ? Fields & { readonly _metadata: Metadata } : Fields;
+
+type ReadRow<RowType extends object, Columns, Tracking extends boolean> =
+  WithTracking<ProjectedFields<RowType, Columns>, RowTrackingMetadata, Tracking>;
+
+type ReadBatch<RowType extends object, Columns, Tracking extends boolean> = {
+  readonly rowCount: number;
+  readonly columns: WithTracking<
+    ProjectedFields<ColumnarReadResult<RowType>['columns'], Columns>, ArrayLike<RowTrackingMetadata>, Tracking
+  >;
+};
+
+export type ColumnarScanOptions<
+  RowType extends object = Row,
+  Columns extends ReadSelection<RowType> = readonly ReadColumnName<RowType>[],
+> = ReadOptions<RowType, Columns> & {
   /** Maximum number of rows per batch, defaulting to 4,096. */
   readonly batchSize?: number;
 };
@@ -300,19 +318,19 @@ export abstract class DeltaTableRead<Self extends DeltaTableRead<Self, RowType>,
     yield* this._scanSequentially(files, context, collect ? Infinity : 1);
   }
 
-scan<const Columns extends readonly Extract<keyof RowType, string>[]>(
-  options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true },
-): AsyncGenerator<RowWithTracking<Pick<RowType, Columns[number]>>, void, unknown>;
+  scan<const Columns extends ReadSelection<RowType> = undefined>(
+    options: ReadOptions<RowType, Columns> & { readonly includeRowTracking: true },
+  ): AsyncGenerator<ReadRow<RowType, Columns, true>, void, unknown>;
 
-scan<const Columns extends readonly Extract<keyof RowType, string>[]>(
-  options: ReadOptions<RowType, Columns> & { readonly columns: Columns },
-): AsyncGenerator<Pick<RowType, Columns[number]>, void, unknown>;
+  scan<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ReadOptions<RowType, Columns> & { readonly includeRowTracking?: false },
+  ): AsyncGenerator<ReadRow<RowType, Columns, false>, void, unknown>;
 
-scan(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): AsyncGenerator<RowWithTracking<RowType>, void, unknown>;
+  scan<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ReadOptions<RowType, Columns>,
+  ): AsyncGenerator<ReadRow<RowType, Columns, boolean>, void, unknown>;
 
-scan(options?: ReadOptions<RowType>): AsyncGenerator<RowType, void, unknown>;
-
-async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknown> {
+  async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknown> {
     const hasVariant = containsType(this._state.schema, 'variant');
     for await (const batch of this._scanBatches(options)) {
       for (const row of batch) {
@@ -322,18 +340,21 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
     }
   }
 
-  scanColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
-    options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true; readonly batchSize?: number },
-  ): AsyncGenerator<ColumnarReadResult<RowWithTracking<Pick<RowType, Columns[number]>>>, void, unknown>;
+  scanColumnar<const Columns extends ReadSelection<RowType> = undefined>(
+    options: ColumnarScanOptions<RowType, Columns> & { readonly includeRowTracking: true },
+  ): AsyncGenerator<ReadBatch<RowType, Columns, true>, void, unknown>;
 
-  scanColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
-    options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly batchSize?: number },
-  ): AsyncGenerator<ColumnarReadResult<Pick<RowType, Columns[number]>>, void, unknown>;
+  scanColumnar<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ColumnarScanOptions<RowType, Columns> & { readonly includeRowTracking?: false },
+  ): AsyncGenerator<ReadBatch<RowType, Columns, false>, void, unknown>;
 
-  scanColumnar(options: ColumnarScanOptions<RowType> & { readonly includeRowTracking: true }): AsyncGenerator<ColumnarReadResult<RowWithTracking<RowType>>, void, unknown>;
-  scanColumnar(options?: ColumnarScanOptions<RowType>): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown>;
+  scanColumnar<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ColumnarScanOptions<RowType, Columns>,
+  ): AsyncGenerator<ReadBatch<RowType, Columns, boolean>, void, unknown>;
 
-  async *scanColumnar(options: ColumnarScanOptions<RowType> = {}): AsyncGenerator<ColumnarReadResult<RowType>, void, unknown> {
+  async *scanColumnar(options: ColumnarScanOptions<RowType> = {}): AsyncGenerator<{
+    readonly rowCount: number; readonly columns: object;
+  }, void, unknown> {
     for await (const batch of this._scanColumnar(options)) {
       yield schemaBackedColumnarResult<RowType>(batch.columns, batch.rowCount);
     }
@@ -444,19 +465,19 @@ async *scan(options?: ReadOptions<RowType>): AsyncGenerator<object, void, unknow
     }
   }
 
-read<const Columns extends readonly Extract<keyof RowType, string>[]>(
-  options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true },
-): Promise<Array<RowWithTracking<Pick<RowType, Columns[number]>>>>;
+  read<const Columns extends ReadSelection<RowType> = undefined>(
+    options: ReadOptions<RowType, Columns> & { readonly includeRowTracking: true },
+  ): Promise<Array<ReadRow<RowType, Columns, true>>>;
 
-read<const Columns extends readonly Extract<keyof RowType, string>[]>(
-  options: ReadOptions<RowType, Columns> & { readonly columns: Columns },
-): Promise<Array<Pick<RowType, Columns[number]>>>;
+  read<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ReadOptions<RowType, Columns> & { readonly includeRowTracking?: false },
+  ): Promise<Array<ReadRow<RowType, Columns, false>>>;
 
-read(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): Promise<Array<RowWithTracking<RowType>>>;
+  read<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ReadOptions<RowType, Columns>,
+  ): Promise<Array<ReadRow<RowType, Columns, boolean>>>;
 
-read(options?: ReadOptions<RowType>): Promise<RowType[]>;
-
-async read(options?: ReadOptions<RowType>): Promise<object[]> {
+  async read(options?: ReadOptions<RowType>): Promise<object[]> {
     const hasVariant = containsType(this._state.schema, 'variant');
     const rows: RowType[] = [];
     for await (const batch of this._scanBatches(options, true)) {
@@ -465,17 +486,17 @@ async read(options?: ReadOptions<RowType>): Promise<object[]> {
     return rows;
   }
 
-  readColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
-    options: ReadOptions<RowType, Columns> & { readonly columns: Columns; readonly includeRowTracking: true },
-  ): Promise<ColumnarReadResult<RowWithTracking<Pick<RowType, Columns[number]>>>>;
+  readColumnar<const Columns extends ReadSelection<RowType> = undefined>(
+    options: ReadOptions<RowType, Columns> & { readonly includeRowTracking: true },
+  ): Promise<ReadBatch<RowType, Columns, true>>;
 
-  readColumnar<const Columns extends readonly Extract<keyof RowType, string>[]>(
-    options: ReadOptions<RowType, Columns> & { readonly columns: Columns },
-  ): Promise<ColumnarReadResult<Pick<RowType, Columns[number]>>>;
+  readColumnar<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ReadOptions<RowType, Columns> & { readonly includeRowTracking?: false },
+  ): Promise<ReadBatch<RowType, Columns, false>>;
 
-  readColumnar(options: ReadOptions<RowType> & { readonly includeRowTracking: true }): Promise<ColumnarReadResult<RowWithTracking<RowType>>>;
-
-  readColumnar(options?: ReadOptions<RowType>): Promise<ColumnarReadResult<RowType>>;
+  readColumnar<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: ReadOptions<RowType, Columns>,
+  ): Promise<ReadBatch<RowType, Columns, boolean>>;
 
   async readColumnar(options: ReadOptions<RowType> = {}): Promise<{ readonly rowCount: number; readonly columns: object }> {
     const names = this._columnNames(options);

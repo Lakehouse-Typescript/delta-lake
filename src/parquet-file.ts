@@ -12,7 +12,7 @@ import {
   projectedFooter,
 } from './parquet-engine.js';
 import type { AsyncBuffer, DataFooter, SchemaTree } from './parquet-engine.js';
-import { assertParquetRowGroup, maxParquetFooterBytes, maxParquetPageBytes, maxParquetPageValues, normalizeParquetError, parquetRowCount } from './parquet-limits.js';
+import { assertParquetRowGroup, maxParquetFooterBytes, parquetPageLimits, normalizeParquetError, parquetRowCount } from './parquet-limits.js';
 
 export { projectedFooter };
 export type { DataFooter };
@@ -159,8 +159,7 @@ export async function readParquetRecords(
     const rowCount = parquetRowCount(metadata);
     for (const group of metadata.row_groups) {assertParquetRowGroup(group);}
     const rows = await readParquet(parquetFileForRead(file), { readLimits: {
-      parquetFooterBytes: maxParquetFooterBytes, parquetStoredPageBytes: maxParquetPageBytes,
-      parquetDecodedPageBytes: maxParquetPageBytes, parquetPageValues: maxParquetPageValues,
+      parquetFooterBytes: maxParquetFooterBytes, ...parquetPageLimits,
     } });
     if (rows.length !== rowCount) {
       throw new DeltaError('CORRUPT_DATA', 'Unexpected Parquet row count');

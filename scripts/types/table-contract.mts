@@ -1,5 +1,11 @@
-import { createTable, DEFAULT, inferSchema, openTable, s, VARIANT_NULL, variantScalarValue } from '../../src/index.js';
-import type { AppendRetry, DeltaField, DeltaSchema, DeltaStorage, VariantValue } from '../../src/index.js';
+import {
+  createTable, DEFAULT, deltaParquetReadLimits, inferSchema, isDeltaReadLimitError,
+  openTable, s, VARIANT_NULL, variantScalarValue,
+} from '../../src/index.js';
+import type {
+  AppendRetry, DeltaField, DeltaSchema, DeltaStorage, DeltaWriteRow, ReadColumnName,
+  StorageCreateOptions, StorageOpenOptions, VariantValue,
+} from '../../src/index.js';
 import { openTable as openBrowserTable } from '../../src/browser.js';
 import { deltaSource, writableDeltaSource } from '../../src/sql.js';
 import { SqlSession } from 'iceberg-sql';
@@ -13,6 +19,17 @@ function first<Value>(rows: readonly Value[]): Value {
 }
 
 function expectType<Value>(_value: Value): void {}
+
+export function checkReadLimit(error: unknown): void {
+  if (isDeltaReadLimitError(error, 'Parquet footer', 'Parquet row group')) {
+    expectType<'Parquet footer' | 'Parquet row group'>(error.resource);
+    expectType<number | bigint>(error.actual);
+    expectType<keyof typeof deltaParquetReadLimits | undefined>(error.limitName);
+    expectType<'CORRUPT_DATA'>(error.deltaCode);
+  }
+  // @ts-expect-error All readers share these fixed ceilings.
+  deltaParquetReadLimits.rowGroupRows = 1;
+}
 
 export async function checkVariantContract(storage: DeltaStorage): Promise<void> {
   const schema = s.struct({ payload: s.variant(), extra: s.variant().nullable() });
@@ -31,7 +48,13 @@ export async function checkVariantContract(storage: DeltaStorage): Promise<void>
 
 export async function checkTableContract(storage: DeltaStorage, dynamicColumn: string, dynamicFields: readonly DeltaField[]): Promise<void> {
   const layout = s.struct({ id: s.integer(), label: s.string().nullable(), at: s.timestamp() });
-  const table = await createTable(storage, layout, { rows: [{ id: 1, at: new Date() }] });
+  const create: StorageCreateOptions<DeltaWriteRow<typeof layout>> = { rows: [{ id: 1, at: new Date() }] };
+  const table = await createTable(storage, layout, create);
+  const open: StorageOpenOptions<typeof layout> = { schema: layout };
+  await openTable(storage, open);
+  expectType<ReadColumnName<DeltaWriteRow<typeof layout>>>('id');
+  // @ts-expect-error Local sync settings belong to a filesystem path.
+  expectType<StorageOpenOptions>({ syncWrites: true });
   deltaSource(table);
   writableDeltaSource(table);
   expectType<SqlSession>(new SqlSession().register('events', deltaSource(table)));

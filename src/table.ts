@@ -11,7 +11,7 @@ import type { DeltaRow, DeltaWriteRow } from './schema-builder.js';
 import { assertSnapshotSchema } from './schema-compatibility.js';
 import type { ColumnMappingMode } from './protocol.js';
 import type { ColumnarBatch } from './writer.js';
-import type { ReadColumnName, ReadOptionsBase } from './read-options.js';
+import type { ReadColumnName, ReadOptionsBase, ReadSelection } from './read-options.js';
 import type { RowFilter } from './predicate.js';
 import type { ProgressCallback } from './progress.js';
 export type { Predicate, RowFilter, RowPredicate } from './predicate.js';
@@ -29,12 +29,12 @@ export interface SnapshotSchemaOptions<Schema extends DeltaSchema = DeltaSchema>
 export interface OpenOptions<Schema extends DeltaSchema = DeltaSchema>
   extends FileStorageOptions, SnapshotOptions, SnapshotSchemaOptions<Schema> {}
 
-type StorageOpenOptions<Schema extends DeltaSchema = DeltaSchema> = SnapshotOptions & SnapshotSchemaOptions<Schema>;
+export type StorageOpenOptions<Schema extends DeltaSchema = DeltaSchema> = SnapshotOptions & SnapshotSchemaOptions<Schema>;
 type SchemaSelection<Schema extends DeltaSchema> = { readonly schema: Schema };
 
 export interface ReadOptions<
   RowType extends object = Row,
-  Columns extends readonly ReadColumnName<RowType>[] = readonly ReadColumnName<RowType>[],
+  Columns extends ReadSelection<RowType> = readonly ReadColumnName<RowType>[],
 > extends ReadOptionsBase<RowType, Columns> {
   readonly includeRowTracking?: boolean;
 }
@@ -86,7 +86,7 @@ type CreateData<RowType extends object> =
 
 export type CreateOptions<RowType extends object = Row> = CreateSettings & CreateData<RowType>;
 
-type StorageCreateOptions<RowType extends object> = Omit<CreateSettings, keyof FileStorageOptions> & CreateData<RowType>;
+export type StorageCreateOptions<RowType extends object = Row> = Omit<CreateSettings, keyof FileStorageOptions> & CreateData<RowType>;
 
 export interface FilterOptions extends WriteOptions, ConflictRetryOptions {
   /** Allow pure row callbacks to run again on fresh rows when retries are enabled. */

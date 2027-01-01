@@ -92,6 +92,34 @@ test('preserves mapped column names when a filter needs extra fields', async t =
   }
 });
 
+test('runtime projections select the same fields in rows and column vectors', async t => {
+  const storage = new FileStorage(await tempDirectory(t, 'delta-projections-'));
+  const schema = s.struct({ id: s.integer(), label: s.string().nullable(), at: s.long() });
+  const source = { id: 1, label: null, at: 5n };
+  const table = await createTable(storage, schema, { rows: [source], rowTracking: true });
+  const browser = await openTable(storage, { schema });
+  for (const columns of [['id'], ['label'], ['at', 'id'], []]) {
+    const expected = Object.fromEntries(columns.map(name => [name, source[name]]));
+    const options = { columns, where: row => row.id === 1 };
+    for (const reader of [table, browser]) {
+      assert.deepEqual(await reader.read(options), [expected]);
+      assert.deepEqual(await Array.fromAsync(reader.scan(options)), [expected]);
+    }
+    for (const includeRowTracking of [false, true]) {
+      const read = { ...options, includeRowTracking };
+      const names = includeRowTracking ? [...columns, '_metadata'] : columns;
+      const batches = await Array.fromAsync(table.scanColumnar(read));
+      assert.equal(batches.length, 1);
+      for (const batch of [await table.readColumnar(read), ...batches]) {
+        assert.equal(batch.rowCount, 1);
+        assert.deepEqual(Object.keys(batch.columns), names);
+        for (const name of columns) {assert.equal(batch.columns[name][0], source[name]);}
+        if (includeRowTracking) {assert.equal(typeof batch.columns._metadata[0].row_id, 'bigint');}
+      }
+    }
+  }
+});
+
 test('validates filters and projections even for zero-row reads', async t => {
   const { table, browser } = await readers(t);
   for (const reader of [table, browser]) {

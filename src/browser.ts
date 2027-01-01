@@ -14,7 +14,7 @@ import type { DeltaRow } from './schema-builder.js';
 import { assertSnapshotSchema } from './schema-compatibility.js';
 import { throwIfAborted } from './progress.js';
 import { schemaBackedReadRow } from './read-row.js';
-import type { ReadColumnName, ReadOptionsBase } from './read-options.js';
+import type { ProjectedFields, ReadColumnName, ReadOptionsBase, ReadSelection } from './read-options.js';
 
 export interface BrowserOpenOptions<Schema extends DeltaSchema = DeltaSchema> extends SnapshotOptions {
   readonly schema?: Schema;
@@ -24,7 +24,7 @@ export type BrowserRowPredicate<RowType extends object = Row> = RowPredicate<Row
 
 export interface BrowserReadOptions<
   RowType extends object = Row,
-  Columns extends readonly ReadColumnName<RowType>[] = readonly ReadColumnName<RowType>[],
+  Columns extends ReadSelection<RowType> = readonly ReadColumnName<RowType>[],
 > extends ReadOptionsBase<RowType, Columns> {}
 
 interface ScanFile {
@@ -152,11 +152,9 @@ export class BrowserDeltaTable<RowType extends object = Row> {
     return new BrowserDeltaTable(this.#storage, state);
   }
 
-  scan<const Columns extends readonly ReadColumnName<RowType>[]>(
-    options: BrowserReadOptions<RowType, Columns> & { readonly columns: Columns },
-  ): AsyncGenerator<Pick<RowType, Columns[number]>, void, unknown>;
-
-  scan(options?: BrowserReadOptions<RowType>): AsyncGenerator<RowType, void, unknown>;
+  scan<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: BrowserReadOptions<RowType, Columns>,
+  ): AsyncGenerator<ProjectedFields<RowType, Columns>, void, unknown>;
 
   async *scan(options: BrowserReadOptions<RowType> = {}): AsyncGenerator<object, void, unknown> {
     const context = prepareScan(this.#state, options);
@@ -166,14 +164,12 @@ export class BrowserDeltaTable<RowType extends object = Row> {
     }
   }
 
-  read<const Columns extends readonly ReadColumnName<RowType>[]>(
-    options: BrowserReadOptions<RowType, Columns> & { readonly columns: Columns },
-  ): Promise<Array<Pick<RowType, Columns[number]>>>;
-
-  read(options?: BrowserReadOptions<RowType>): Promise<RowType[]>;
+  read<const Columns extends ReadSelection<RowType> = undefined>(
+    options?: BrowserReadOptions<RowType, Columns>,
+  ): Promise<Array<ProjectedFields<RowType, Columns>>>;
 
   async read(options: BrowserReadOptions<RowType> = {}): Promise<object[]> {
-    const rows: RowType[] = [];
+    const rows: object[] = [];
     if (options.signal || options.onProgress) {
       for await (const row of this.scan(options)) {rows.push(row);}
       return rows;

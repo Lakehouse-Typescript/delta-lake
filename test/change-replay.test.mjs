@@ -116,6 +116,21 @@ test('a pinned change feed rejects a replacement table before and during replay'
   assert.deepEqual(await Array.fromAsync(replacement.changesSince(0), (row) => row.id), [102]);
 });
 
+test('a change feed uses the column names from each commit', async t => {
+  const storage = await storageFor(t);
+  const table = await createTable(storage, schema, {
+    changeDataFeed: true, columnMapping: 'name', rows: [{ id: 1 }],
+  });
+  const renamed = await table.renameColumn('id', 'eventId');
+  const current = await renamed.append([{ eventId: 2 }]);
+  const events = await Array.fromAsync(current.changes(0), row => {
+    const { _change_type, _commit_version, _commit_timestamp, ...fields } = row;
+    assert.ok(_commit_timestamp instanceof Date);
+    return [_change_type, _commit_version, fields];
+  });
+  assert.deepEqual(events, [['insert', 0n, { id: 1 }], ['insert', current.version, { eventId: 2 }]]);
+});
+
 test('a change feed visits each commit once as its range grows', async (t) => {
   const storage = await storageFor(t);
   let table = await createTable(storage, schema, { changeDataFeed: true, rows: [{ id: 0 }] });

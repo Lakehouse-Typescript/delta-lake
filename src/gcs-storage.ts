@@ -1,5 +1,5 @@
 import { Storage } from '@google-cloud/storage';
-import type { GetFilesOptions, GetFilesResponse } from '@google-cloud/storage';
+import type { Readable } from 'node:stream';
 import { DeltaError } from './errors.js';
 import {
   cloudObjectStat, createCloudObjectIfAbsent, directEntries, directoryKeyPrefix,
@@ -8,10 +8,49 @@ import {
 import { throwIfAborted } from './progress.js';
 import type { ByteRange, DeltaStorage, StorageEntry, StorageFile } from './storage.js';
 
+export interface GcsFileMetadata {
+  readonly size?: number | string;
+  readonly updated?: string | number | Date;
+}
+
+export interface GcsFile {
+  readonly name: string;
+  readonly metadata: GcsFileMetadata;
+  getMetadata(): Promise<readonly [GcsFileMetadata, ...unknown[]]>;
+  createReadStream(options: { start?: number; end?: number }): Readable;
+  save(data: Buffer, options: { resumable: false; preconditionOpts?: { ifGenerationMatch: 0 } }): Promise<unknown>;
+  delete(options: { ignoreNotFound: true }): Promise<unknown>;
+}
+
+export interface GcsListOptions {
+  prefix: string;
+  delimiter?: string;
+  startOffset?: string;
+  autoPaginate?: boolean;
+  maxResults?: number;
+  pageToken?: string;
+}
+
+export type GcsFilePage = readonly [
+  files: readonly Pick<GcsFile, 'name' | 'metadata' | 'getMetadata'>[],
+  next?: { pageToken?: string } | null,
+  ...rest: unknown[],
+];
+
+export interface GcsBucket {
+  file(name: string): GcsFile;
+  getFiles(options: GcsListOptions): Promise<GcsFilePage>;
+}
+
+/** The subset of the Google Cloud Storage client used by the Delta adapter. */
+export interface GcsClient {
+  bucket(name: string): GcsBucket;
+}
+
 export interface GcsStorageOptions {
   readonly bucket: string;
   readonly prefix?: string;
-  readonly client?: Storage;
+  readonly client?: GcsClient;
   readonly allowExternalFiles?: boolean;
 }
 
@@ -27,7 +66,7 @@ function abortError(signal: AbortSignal): Error {
 export class GcsStorage implements DeltaStorage {
   readonly verifyLogIdentity = true;
   readonly bucket: string;
-  readonly client: Storage;
+  readonly client: GcsClient;
   readonly #prefix: string;
   readonly #allowExternalFiles: boolean;
 
@@ -126,9 +165,9 @@ export class GcsStorage implements DeltaStorage {
   async *walk(directory: string, include?: (key: string, directory: boolean) => boolean): AsyncGenerator<StorageFile, void, unknown> {
     const prefix = this.#directoryPrefix(directory);
     const bucket = this.client.bucket(this.bucket);
-    let query: GetFilesOptions | undefined = { prefix, autoPaginate: false, maxResults: 1_000 };
+    let query: GcsListOptions | undefined = { prefix, autoPaginate: false, maxResults: 1_000 };
     while (query) {
-      const [files, next]: GetFilesResponse = await bucket.getFiles(query);
+      const [files, next]: GcsFilePage = await bucket.getFiles(query);
       for (const file of files) {
         if (!file.name.startsWith(prefix) || file.name === prefix) {continue;}
         const key = relativeObjectKey(this.#prefix, file.name);
