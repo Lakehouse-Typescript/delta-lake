@@ -139,7 +139,7 @@ The benchmark reads IDs from 500,000 rows across 100 local Parquet files.
 The same prefix selects 1% of rows in either one file or all 100 files.
 Two more filters match every row. Each sample records elapsed time, CPU time,
 files and bytes read, then verifies every ID. A separate case times equality
-filter planning over 20,000 uncached file statistics without Parquet I/O.
+filter planning over 20,000 uncached file statistics using metadata alone.
 The final case projects one column from an in-memory Parquet file with
 65,536 rows and a 1 KiB row group target.
 

@@ -228,8 +228,8 @@ const savedBatch = await updatedTable.appendWithTransactions(
 );
 ```
 
-If the snapshot already covers every marker, the call returns that snapshot
-without writing. A partially covered batch or a concurrent commit raises
+If the snapshot already covers every marker, the call reuses that snapshot
+and skips the write. A partially covered batch or a concurrent commit raises
 `COMMIT_CONFLICT`. Refresh the table and rebuild the rows and markers for
 the remaining offsets. This method makes one commit attempt.
 
@@ -483,7 +483,7 @@ const merged = await updated.merge(
 
 For conditional merges, provide a SQL join expression and ordered clauses.
 Conditions and assignments use the `source` and `target` aliases. The first
-matching clause in each group applies. Clauses without a condition come last.
+matching clause in each group applies. Place unconditional clauses last.
 
 ```ts
 import { s } from 'delta-typescript';
