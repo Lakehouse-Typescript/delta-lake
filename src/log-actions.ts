@@ -223,17 +223,25 @@ function normalizeAction(input: unknown): Action {
 
 export function decodeActions(bytes: Uint8Array, filename: string): Action[] {
   const actions: Action[] = [];
-  const lines = utf8.decode(bytes).split('\n');
-  for (let offset = 0; offset < lines.length; offset++) {
-    const line = requireDefined(lines[offset]);
-    if (line.trim() === '') {continue;}
+  let text: string;
+  try {
+    text = utf8.decode(bytes);
+  } catch (error) {
+    throw new DeltaError('INVALID_METADATA', `Invalid UTF-8 in ${filename}`, { cause: error });
+  }
+  let start = 0;
+  for (let lineNumber = 1; start < text.length; lineNumber++) {
+    const newline = text.indexOf('\n', start);
+    const end = newline === -1 ? text.length : newline;
+    const line = text.slice(start, end);
+    start = end + 1;
+    if (/^[ \t\r]*$/.test(line)) {continue;}
     try {
       const value = parseJson(line);
-      if (!isRecord(value) || Object.keys(value).length !== 1) {throw new DeltaError('INVALID_METADATA', 'Expected one Delta action');}
       actions.push(normalizeAction(value));
     } catch (error) {
       const detail = error instanceof Error ? `: ${error.message}` : '';
-      throw new DeltaError('INVALID_METADATA', `Invalid Delta action in ${filename} at line ${offset + 1}${detail}`, { cause: error });
+      throw new DeltaError('INVALID_METADATA', `Invalid Delta action in ${filename} at line ${lineNumber}${detail}`, { cause: error });
     }
   }
   return actions;
