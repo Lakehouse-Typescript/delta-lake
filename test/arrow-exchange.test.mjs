@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decimal, field as arrowField, recordBatchFromArrays, struct, vectorFromArray } from 'arrow-typescript';
+import { decimal, field as arrowField, list, mapType, recordBatchFromArrays, struct, timestamp, vectorFromArray } from 'arrow-typescript';
 import { createTable, s, VARIANT_NULL, variantScalarValue } from 'delta-typescript';
 import { variantDecode, variantEncode } from 'parquet-typescript/internal';
 import { arrowBatchToColumnar } from '../dist/arrow-exchange-read.js';
@@ -217,4 +217,55 @@ test('Arrow imports retain the original Variant integer widths', async (t) => {
     const [output] = await Array.fromAsync(table.scanArrow());
     assert.deepEqual(values.map((_, i) => output.getChild('payload').get(i).value), values);
   }
+});
+
+test('Arrow timestamp units convert exactly across Delta row and streaming writes', async (t) => {
+  const root = await tempDirectory(t, 'delta-arrow-times-');
+  const schema = { type: 'struct', fields: [
+    field('instant', 'timestamp'), field('wall', 'timestamp_ntz'),
+  ] };
+  const batch = recordBatchFromArrays({
+    instant: vectorFromArray([-1234n, null, 0n], timestamp('ms', 'America/New_York')),
+    wall: vectorFromArray([123000n, -1000n, null], timestamp('ns')),
+  });
+  const expected = [
+    { instant: -1234000n, wall: 123n },
+    { instant: null, wall: -1n },
+    { instant: 0n, wall: null },
+  ];
+  const table = await createTable(root + '/events', schema, { rows: [] });
+  const first = await table.appendArrow(batch);
+  assert.deepEqual(await first.read(), expected);
+  const second = await createTable(root + '/stream', schema, { rows: [] });
+  assert.deepEqual(await (await second.appendArrowBatches([batch])).read(), expected);
+});
+
+test('Arrow timestamps keep independent units in structs, lists and maps', () => {
+  const nested = struct([
+    arrowField('times', list(timestamp('s'))),
+    arrowField('log', mapType('utf8', timestamp('ns', '+05:30'))),
+  ]);
+  const batch = recordBatchFromArrays({
+    info: vectorFromArray([{ times: [-2n, null], log: [['a', 1000n]] }, null], nested),
+  });
+  const schema = { type: 'struct', fields: [field('info', { type: 'struct', fields: [
+    field('log', { type: 'map', keyType: 'string', valueType: 'timestamp', valueContainsNull: true }),
+    field('times', { type: 'array', elementType: 'timestamp_ntz', containsNull: true }),
+  ] })] };
+  assert.deepEqual(arrowBatchToColumnar(batch, schema).columns.info, [
+    { times: [-2000000n, null], log: new Map([['a', 1n]]) }, null,
+  ]);
+});
+
+test('Arrow timestamp conversion rejects precision loss, overflow and timezone mismatches', () => {
+  const convert = (value, arrow, type = 'timestamp') => arrowBatchToColumnar(
+    recordBatchFromArrays({ ts: vectorFromArray([value], arrow) }),
+    { type: 'struct', fields: [field('ts', type)] },
+  );
+  for (const n of [-1001n, 1n]) {
+    assert.throws(() => convert(n, timestamp('ns', 'UTC')), /microsecond/);
+  }
+  assert.throws(() => convert(1n << 62n, timestamp('s', 'UTC')), /64-bit/);
+  assert.throws(() => convert(0n, timestamp('us')), /does not match/);
+  assert.throws(() => convert(0n, timestamp('ms', 'UTC'), 'timestamp_ntz'), /does not match/);
 });

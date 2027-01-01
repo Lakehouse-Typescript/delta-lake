@@ -11,7 +11,7 @@ Node.js 22.15+ · [`delta-typescript` on npm](https://www.npmjs.com/package/delt
 
 ## Quick start
 
-Start in a fresh directory so the table has its own path, `./scratch-sales`.
+Compare two snapshots of the same sales table. Start in a fresh directory so the example can create `./scratch-sales`.
 
 ```sh
 npm install delta-typescript
@@ -60,7 +60,7 @@ to filter Delta rows and read the same Parquet files through an Iceberg mirror.
 
 ## Command line
 
-Use `npx delta --help` for options and `npx delta --version` to check the installed version.
+Run `npx delta --help` to see available options. Run `npx delta --version` to check the installed version.
 
 After running `example.mjs`, use `npx delta inspect ./scratch-sales --vacuum-preview` to review cleanup candidates. The [publication replay](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/publication-replay.md) shows how readers reopen a specific version after a column rename.
 
@@ -68,7 +68,18 @@ After running `example.mjs`, use `npx delta inspect ./scratch-sales --vacuum-pre
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `delta` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `delta`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `delta` from that project.
 
 ```sh
 npm install

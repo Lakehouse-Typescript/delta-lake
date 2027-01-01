@@ -84,6 +84,7 @@
     "delta-typescript": "dist/cli.js"
   },
   "scripts": {
+    "cli": "node dist/cli.js",
     "prebuild": "node scripts/clean-dist.mjs",
     "build": "tsc",
     "prepack": "npm run build",

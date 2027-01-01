@@ -1,5 +1,9 @@
 # Usage guide
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Create, open, and read a table](#create-open-and-read-a-table) · [Cloud and browser storage](#cloud-and-browser-storage) · [Unity Catalog and CLI](#unity-catalog-and-cli) · [Change table data](#change-table-data) · [Write columns and compact files](#write-columns-and-compact-files) · [Use Variant and identity columns](#use-variant-and-identity-columns) · [Delta table features](#delta-table-features) · [Write durability](#write-durability) · [Run with Bun or Deno](#run-with-bun-or-deno) · [Read more](#read-more)
+
 Use this guide to create, read, and change Delta Lake tables with
 `delta-typescript`. Start with the [README](../README.md) for installation and a
 short example.

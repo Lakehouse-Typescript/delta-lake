@@ -1,6 +1,8 @@
 # Delta Lake file scans and development
 
-[Quick start](README.md) · [Selected files](#read-selected-active-files) · [API documentation](#documentation) · [Development](#development)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
+
+[Selected files](#read-selected-active-files) · [API documentation](#documentation) · [Development](#development)
 
 ## CLI
 

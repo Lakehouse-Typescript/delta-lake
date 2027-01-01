@@ -31,9 +31,9 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 Inspect a Delta table and print a JSON report.
 
 Options:
-  --vacuum-preview  List files eligible for cleanup without deleting them
+  --vacuum-preview  Preview eligible files and keep them intact
   -h, --help        Show this help
-  --version         Print the version
+  --version         Print the installed version
 
 Example:
   ${cliName} inspect ./warehouse/events --vacuum-preview

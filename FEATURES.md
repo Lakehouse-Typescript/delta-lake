@@ -1,6 +1,6 @@
 # Delta TypeScript features
 
-[Quick start](README.md#quick-start) · [delta-typescript](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Guide](GUIDE.md)
 
 ## Read and write tables
 

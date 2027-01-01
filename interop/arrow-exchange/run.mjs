@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalTable } from 'iceberg-typescript/table';
 import { scanArrow } from 'iceberg-typescript/arrow';
-import { createTable } from 'delta-typescript';
+import { createTable, openTable } from 'delta-typescript';
 
 const root = await mkdtemp(join(tmpdir(), 'delta-iceberg-arrow-'));
 try {
@@ -95,6 +95,47 @@ try {
     },
   ]);
   console.log('Iceberg Arrow exchange preserves values through schema evolution in Delta.');
+
+  const preciseSchema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [
+      { id: 1, name: 'instant', type: 'timestamptz_ns', required: false },
+      { id: 2, name: 'wall', type: 'timestamp_ns', required: false },
+      { id: 3, name: 'amount', type: 'decimal(38,9)', required: false },
+    ],
+  };
+  const precise = await LocalTable.create(
+    join(root, 'iceberg-v3'), preciseSchema, { formatVersion: 3 },
+  );
+  const amount = '-12345678901234567890123456789.123456789';
+  const events = await precise.append([
+    { instant: '1969-12-31T23:59:59.999999000Z', wall: '1970-01-01T00:00:00.000123000', amount },
+    { instant: null, wall: null, amount: null },
+  ], { format: 'parquet' });
+  const sink = await createTable(join(root, 'delta-times'), {
+    type: 'struct',
+    fields: [
+      { name: 'instant', type: 'timestamp', nullable: true, metadata: {} },
+      { name: 'wall', type: 'timestamp_ntz', nullable: true, metadata: {} },
+      { name: 'amount', type: 'decimal(38,9)', nullable: true, metadata: {} },
+    ],
+  }, { rows: [] });
+  const exact = await sink.appendArrowBatches(scanArrow(events, { batchSize: 1 }));
+  assert.deepEqual(await exact.read(), [
+    { instant: -1n, wall: 123n, amount },
+    { instant: null, wall: null, amount: null },
+  ]);
+  console.log('Iceberg v3 timestamps and decimal(38,9) values round-trip through Delta.');
+
+  const finer = await events.append([
+    { instant: '1970-01-01T00:00:00.000000001Z', wall: null, amount: null },
+  ], { format: 'parquet' });
+  await assert.rejects(
+    exact.appendArrowBatches(scanArrow(finer, { batchSize: 1 })),
+    /instant exceeds microsecond precision/,
+  );
+  assert.equal((await openTable(join(root, 'delta-times'))).version, exact.version);
 } finally {
   await rm(root, { recursive: true, force: true });
 }
