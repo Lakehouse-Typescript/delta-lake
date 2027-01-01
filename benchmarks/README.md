@@ -169,3 +169,12 @@ The benchmark times only the merge, skips one warmup per build, and reports
 wall time, CPU time, Parquet reads, bytes read and file writes reported by
 the writer, including discarded writes. Each run reopens the table to check
 row IDs, states and operation metrics. Local writes use buffered storage.
+
+## Sequential local commits
+
+After building, run `node benchmarks/sequential-commits.mjs > commits.jsonl`.
+Each checkpoint interval (10, 50 and 100) gets a fresh table and 1,000
+single-row appends. Each JSON line records elapsed milliseconds, bytes read
+and checkpoint reads. Every 100 versions the script also measures a fresh
+table open, log listing and checkpoint decoding separately. Fresh opens
+share the operating system file cache.

@@ -113,6 +113,19 @@ async function restoredFileAction(
   return { add: { ...restoredFile, ...(stats === undefined ? {} : { stats }), dataChange: true } };
 }
 
+// These application IDs store the next Kafka offset, with the writer epoch in the key.
+// Keep later keys at zero so a restore cannot re-enable a superseded writer.
+function restoredKafkaOffsets(current: SnapshotState, target: SnapshotState): Action[] {
+  const actions: Action[] = [];
+  const keys = new Set([...current.transactions.keys(), ...target.transactions.keys()]);
+  for (const appId of keys) {
+    if (!/^kafka-lakehouse-ts-v1\|[^|]+\|[^|]+\|e\|(?:0|[1-9]\d*)\|p\|(?:0|[1-9]\d*)$/u.test(appId)) {continue;}
+    const restored = target.transactions.get(appId) ?? { appId, version: 0n };
+    if (current.transactions.get(appId)?.version !== restored.version) {actions.push({ txn: restored });}
+  }
+  return actions;
+}
+
 async function restoredFileActions(
   storage: DeltaStorage, previous: SnapshotState, active: SnapshotState['active'], schema: DeltaSchema,
   metadata: Metadata, protocol: Protocol, clusteringColumns: readonly ClusteringColumn[] | undefined,
@@ -200,6 +213,7 @@ protected async _restore(version: number | bigint, expectedSchema?: DeltaSchema)
     checkWriter(protocol, this._state.metadata, this._state.schema, remove.length > 0);
     const actions: Action[] = [
       { metaData: metadata },
+      ...restoredKafkaOffsets(this._state, previous),
       ...await restoredFileActions(this._storage, previous, active, schema, metadata, protocol, clusteringColumns),
     ];
     return this._write('RESTORE', [], { version: targetVersion.toString() }, {}, {

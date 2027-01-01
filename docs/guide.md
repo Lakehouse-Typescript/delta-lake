@@ -320,6 +320,13 @@ after writes made through another handle:
 const latestTable = await table.latest();
 ```
 
+For tables populated by `lakehouse-kafka`, `restore(version)` restores the
+partition offsets together with the data files. It keeps writer epochs added
+since that version, with their offsets reset to zero, so older writers stay
+fenced. This applies to the reserved `kafka-lakehouse-ts-v1|` partition IDs.
+Other applications keep their current transaction versions. Restart the
+Kafka sink from the restored checkpoint and replay the removed events.
+
 Use `atVersion(version)` or `atTimestamp(timestamp)` to open an earlier
 snapshot. These calls return generic rows by default. Pass `{ schema }` to validate the
 selected snapshot and infer its row type. `restore(version, { schema })` uses

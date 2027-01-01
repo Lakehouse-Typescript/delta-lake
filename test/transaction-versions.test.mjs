@@ -13,6 +13,36 @@ const versionName = (version) => String(version).padStart(20, '0');
 
 const directory = (t) => tempDirectory(t, 'delta-transaction-versions-');
 
+test('RESTORE rewinds Kafka partitions in the file commit and retains the writer fence', async t => {
+  const path = await directory(t);
+  const prefix = 'kafka-lakehouse-ts-v1|orders|sale|';
+  const old = prefix + 'e|7|p|0';
+  const current = prefix + 'e|8|p|0';
+  const added = prefix + 'e|8|p|1';
+  const app = { appId: 'independent-loader', version: 42n };
+  let table = await createTable(path, schema, { rows: [{ id: 1 }], transaction: { appId: old, version: 1n } });
+  table = await table.appendWithTransactions([{ id: 2 }], [
+    { appId: old, version: 2n }, app,
+  ]);
+  table = await table.appendWithTransactions([{ id: 3 }, { id: 4 }], [
+    { appId: current, version: 3n }, { appId: added, version: 1n },
+  ]);
+  const restored = await table.restore(0);
+  assert.equal(restored.version, table.version + 1n);
+  assert.deepEqual(await restored.read(), [{ id: 1 }]);
+  const expected = new Map([[old, 1n], [current, 0n], [added, 0n]]);
+  assert.deepEqual(restored.transactionVersions(prefix), expected);
+  assert.equal(restored.transactionVersion(app.appId), 42n);
+  await restored.checkpoint();
+  const reopened = await openTable(path);
+  assert.deepEqual(reopened.transactionVersions(prefix), expected);
+  const replay = await reopened.appendWithTransactions([{ id: 2 }, { id: 3 }, { id: 4 }], [
+    { appId: current, version: 3n }, { appId: added, version: 1n },
+  ]);
+  assert.deepEqual((await replay.read()).map(row => row.id).sort(), [1, 2, 3, 4]);
+  assert.deepEqual((await replay.restore(restored.version)).transactionVersions(prefix), expected);
+});
+
 test('pins transaction identity before creation and streaming refresh can yield to the producer', async t => {
   const path = await directory(t);
   const transaction = { appId: 'orders', version: 1n };
@@ -226,4 +256,20 @@ test('large integer batches keep exact statistics, change records and both trans
   const fresh = await openTable(path);
   assert.equal(fresh.version, 2n);
   assert.equal(fresh.transactionVersion('b'), 18n);
+});
+
+test('empty commits fail replay and history with or without a checkpoint', async t => {
+  for (const content of ['', ' \n\t\r\n']) {
+    const path = await directory(t);
+    const base = await createTable(path, schema, { rows: [{ id: 1 }] });
+    if (content) {await base.checkpoint();}
+    const latest = await base.append([{ id: 2 }]);
+    const filename = versionName(1) + '.json';
+    await writeFile(join(path, '_delta_log', filename), content);
+    const invalid = { deltaCode: 'INVALID_METADATA', message: /version 1 in _delta_log\/00000000000000000001\.json/ };
+    await assert.rejects(openTable(path), invalid);
+    await assert.rejects(latest.history(), invalid);
+    await assert.rejects(latest.append([{ id: 3 }]), invalid);
+    assert.deepEqual(await (await openTable(path, { version: 0 })).read(), [{ id: 1 }]);
+  }
 });

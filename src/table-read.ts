@@ -522,10 +522,10 @@ async history(options: HistoryOptions = {}): Promise<(CommitInfo & { version: bi
       .sort((a, b) => a > b ? -1 : 1).slice(0, limit);
     const { recentCommits } = this._state;
     const loaded = new Map<bigint, CommitInfo>();
-    for await (const batch of readCommitBatches(this._storage, versions.filter((version) => !recentCommits.has(version)))) {
+    for await (const batch of readCommitBatches(this._storage, versions)) {
       for (const { version, actions } of batch) {loaded.set(version, actions.find((action) => action.commitInfo)?.commitInfo ?? {});}
     }
-    const history = versions.map((version) => ({ ...structuredClone(recentCommits.get(version) ?? loaded.get(version)), version }));
+    const history = versions.map((version) => ({ ...structuredClone(loaded.get(version)), version }));
     const commitInfo = new Map(recentCommits);
     for (const [version, info] of loaded) {commitInfo.set(version, info);}
     // Only legacy modification times depend on earlier entries in the log.

@@ -4,7 +4,7 @@ import { checkpointIfDue } from './checkpoint-write.js';
 import { prepareDeletionVector } from './deletion-vector-write.js';
 import { hasIdentityMetadata } from './expressions.js';
 import type { WriteExpressions } from './expressions.js';
-import { assertSnapshotIdentity, nextInCommitTimestamp, snapshotAfterCommit } from './log.js';
+import { assertSnapshotIdentity, nextInCommitTimestamp, readCommit, snapshotAfterCommit } from './log.js';
 import { readDataBatches } from './parquet.js';
 import type { bindPredicate, RowFilter, RowPredicate } from './predicate.js';
 import { bindRowFilter } from './row-filter.js';
@@ -324,9 +324,10 @@ protected async _write(
       rowTrackingDomainMetadataPresent: base.domainMetadata.has('delta.rowTracking'),
       ...(clusteringColumns === undefined ? {} : { clusteringColumns }),
       ...(extra.clusteringProvider === undefined ? {} : { clusteringProvider: extra.clusteringProvider }),
-      beforeStage: () => {
+      beforeStage: async () => {
         throwIfAborted(options.signal);
-        return assertSnapshotIdentity(this._storage, base);
+        await assertSnapshotIdentity(this._storage, base);
+        if (base.recentCommits.has(base.version)) {await readCommit(this._storage, base.version);}
       },
     });
     if (!actions.length) {return this._sameSnapshot();}

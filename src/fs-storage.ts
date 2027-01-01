@@ -230,18 +230,22 @@ export class FileStorage implements DeltaStorage {
   }
 
   async list(directory: string): Promise<readonly StorageEntry[]> {
+    return this.listFrom(directory, '');
+  }
+
+  async listFrom(directory: string, firstName: string): Promise<readonly StorageEntry[]> {
     const path = await this.#containedPath(directory);
     try {
       const entries = await readdir(path, { withFileTypes: true });
-      return entries.flatMap((entry) => entry.isFile() ? [{ name: entry.name }] : []);
+      const result: StorageEntry[] = [];
+      for (const entry of entries) {
+        if (entry.name >= firstName && entry.isFile()) {result.push({ name: entry.name });}
+      }
+      return result;
     } catch (error) {
       if (hasErrorCode(error, 'ENOENT')) {return [];}
       throw error;
     }
-  }
-
-  async listFrom(directory: string, firstName: string): Promise<readonly StorageEntry[]> {
-    return (await this.list(directory)).filter(({ name }) => name >= firstName);
   }
 
   async listWithModificationTimes(directory: string): Promise<readonly StorageEntry[]> {

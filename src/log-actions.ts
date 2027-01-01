@@ -242,5 +242,9 @@ export function decodeActions(bytes: Uint8Array, filename: string): Action[] {
 
 export async function readCommit(storage: DeltaStorage, version: bigint): Promise<Action[]> {
   const filename = `_delta_log/${versionName(version)}.json`;
-  return decodeActions(await readStorage(storage, filename), filename);
+  const actions = decodeActions(await readStorage(storage, filename), filename);
+  if (actions.length === 0) {
+    throw new DeltaError('INVALID_METADATA', `Empty Delta commit at version ${version} in ${filename}`);
+  }
+  return actions;
 }
