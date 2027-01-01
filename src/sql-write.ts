@@ -1,6 +1,7 @@
 import { variantDecode } from 'parquet-typescript/internal';
-import { DeltaError, requireDefined } from './errors.js';
+import { DeltaCommitConflictError, DeltaError, requireDefined } from './errors.js';
 import { dateFromEpochDays, decimalString, integerKeyConverter, isNumberOrBigint, isRecord, own, VARIANT_NULL, type DeltaSchema, type Row } from './schema.js';
+import { canAssignType } from './schema-compatibility.js';
 import { mapFromPairs } from './map-entries.js';
 import { membership } from './merge-join.js';
 import { deltaSource, type DeltaSqlSourceOptions, type SqlScanPredicate } from './sql.js';
@@ -195,6 +196,45 @@ async function mergeRows<Source extends Values>(table: DeltaTable, request: Merg
   }, signal ? {signal} : {});
 }
 
+// SQL binds columns synchronously, before the selected Delta log can be loaded.
+async function* historicalScan(
+  table: DeltaTable, historical: DeltaTable, options: DeltaSqlSourceOptions,
+  request: Parameters<ReturnType<typeof deltaSource>['scan']>[0],
+) {
+  const source = deltaSource(historical, options);
+  const expected = table.metadata;
+  const selected = historical.metadata;
+  if (expected.id !== selected.id) {invalid('Delta table identity changed during time travel');}
+  if (expected.schemaString === selected.schemaString) {
+    yield* source.scan(request);
+    return;
+  }
+  const current = new Map(table.schema.fields.map(field => [field.name, field]));
+  const fields = historical.schema.fields;
+  const byId = new Map(fields.map(field => [field.metadata['delta.columnMapping.id'], field]));
+  const byName = new Map(fields.map(field => [field.name, field]));
+  const columns: { name: string }[] = [];
+  const indices = request.columns.map(({ name }) => {
+    const field = current.get(name);
+    if (!field) {invalid(`Unknown Delta SQL column ${name}`);}
+    const id = field.metadata['delta.columnMapping.id'];
+    const previous = id === undefined ? byName.get(name) : byId.get(id);
+    if (!previous && field.nullable) {return -1;}
+    if (!previous || !canAssignType(field.type, previous.type) || (!field.nullable && previous.nullable)) {
+      invalid(`Incompatible historical Delta column ${name}`);
+    }
+    return columns.push({ name: previous.name }) - 1;
+  });
+  // SQL retains the final filter. A renamed or reused name cannot safely be pushed down.
+  for await (const batch of source.scan({ columns, signal: request.signal })) {
+    const missing = { get(index: number) {
+      if (!Number.isInteger(index) || index < 0 || index >= batch.rowCount) {invalid('SQL batch row index is out of range');}
+      return null;
+    } };
+    yield { rowCount: batch.rowCount, vectors: indices.map(i => i < 0 ? missing : requireDefined(batch.vectors[i])) };
+  }
+}
+
 /** Register an evolving Delta table while each SQL statement reads one immutable snapshot. */
 export function writableDeltaSource<Read extends object, Write extends object>(
   table: DeltaTable<Read, Write>, options: DeltaSqlSourceOptions = {},
@@ -211,16 +251,34 @@ export function writableDeltaSource<Read extends object, Write extends object>(
         request.signal?.throwIfAborted();
         const historical = snapshotId !== undefined ? await table.atVersion(snapshotId)
           : await table.atTimestamp(typeof asOf === 'bigint' ? Number(asOf) : requireDefined(asOf));
-        yield* deltaSource(historical, options).scan(request);
+        yield* historicalScan(table, historical, options, request);
       }};
     },
   });
   let tail = Promise.resolve();
   function enqueue<T>(request: Controls, write: (table: DeltaTable) => Promise<T>) {
-    const pending = tail.then(() => {
+    const pending = tail.then(async () => {
       request.signal?.throwIfAborted();
       if (request.branch !== undefined) {invalid('Delta writes require the main table');}
-      return write(current);
+      try {
+        return await write(current);
+      } catch (error) {
+        if (error instanceof DeltaCommitConflictError) {
+          // Refresh before releasing the queue, but never replay a consumed input.
+          try {
+            const next = await current.latest();
+            const before = current.metadata;
+            const after = next.metadata;
+            // A dropped and re-added column can have the same name but a new physical ID.
+            if (before.id === after.id && before.schemaString === after.schemaString) {
+              current = next._sqlSnapshot();
+            }
+          } catch {
+            // Preserve the original conflict if the snapshot cannot be refreshed.
+          }
+        }
+        throw error;
+      }
     });
     tail = pending.then(() => undefined, () => undefined);
     return pending;

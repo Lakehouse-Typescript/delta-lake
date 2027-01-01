@@ -132,3 +132,38 @@ test('validates empty SQL sources and advertises generated columns', async t => 
   await source.append({columns, rows: rows([2]), sourceColumns: [{type: 'integer'}]});
   assert.deepEqual(await read(source), [[2, 20]]);
 });
+
+test('SQL refreshes after a conflict without replaying the failed mutation', async t => {
+  const path = await tempDirectory(t, 'delta-sql-conflict-');
+  const table = await createTable(path, schema, {rows: [{id: 1, amount: 10}]});
+  const source = writableDeltaSource(table);
+  const pinned = source.snapshotForStatement();
+  await table.append([{id: 2, amount: 20}]);
+  const update = () => source.mutate({type: 'update', where: {op: 'eq', column: ['id'], value: 1},
+    update: ([, amount]) => ({amount: amount + 1})});
+  await assert.rejects(update(), {deltaCode: 'COMMIT_CONFLICT'});
+  assert.deepEqual(await read(source), [[1, 10], [2, 20]]);
+  assert.equal((await update()).rowsAffected, 1n);
+  assert.deepEqual(await read(source), [[1, 11], [2, 20]]);
+  assert.deepEqual(await read(pinned), [[1, 10]]);
+});
+
+test('SQL time travel projects added columns as null and follows mapped renames', async t => {
+  const path = await tempDirectory(t, 'delta-sql-evolution-');
+  const original = await createTable(path, schema, {columnMapping: 'name', rows: [{id: 1, amount: 10}]});
+  const renamed = await original.renameColumn('amount', 'price');
+  const evolved = await renamed.addColumns([{name: 'amount', type: 'integer', nullable: true, metadata: {}}]);
+  const source = writableDeltaSource(evolved).snapshotForStatement().atSnapshot({snapshotId: 0n});
+  assert.deepEqual(await read(source), [[1, 10, null]]);
+  const batches = await Array.fromAsync(source.scan({columns: [{name: 'amount'}]}));
+  assert.equal(batches[0].vectors[0].get(0), null);
+  assert.throws(() => batches[0].vectors[0].get(1), /out of range/);
+});
+
+test('SQL time travel keeps nullable projections across an unmapped schema addition', async t => {
+  const path = await tempDirectory(t, 'delta-sql-added-');
+  const original = await createTable(path, schema, {rows: [{id: 1, amount: 10}]});
+  const evolved = await original.addColumns([{name: 'note', type: 'string', nullable: true, metadata: {}}]);
+  const source = writableDeltaSource(evolved).atSnapshot({snapshotId: 0n});
+  assert.deepEqual(await read(source), [[1, 10, null]]);
+});

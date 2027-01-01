@@ -113,7 +113,7 @@ function collectInvariant(field: DeltaField, name: string, context: WriteMetadat
   const expression = field.metadata['delta.invariants'];
   if (expression === undefined) {return;}
   if (!supports(context.protocol, 'invariants', 2)) {throw new DeltaError('INVALID_METADATA', `Delta protocol does not enable column invariant ${name}`);}
-  context.checks.push(checkConstraint(invariantSql(expression), context.schema, name));
+  context.checks.push(checkConstraint(invariantSql(expression), context.schema, name, context.timeZone));
 }
 
 function collectDefault(field: DeltaField, path: readonly string[], name: string, context: WriteMetadataContext): void {
@@ -166,7 +166,7 @@ function collectWriteMetadata(protocol: Protocol, metadata: Metadata, schema: De
   for (const [name, sql] of Object.entries(metadata.configuration)) {
     if (!name.startsWith('delta.constraints.')) {continue;}
     if (!supports(protocol, 'checkConstraints', 3)) {throw new DeltaError('INVALID_METADATA', `Delta protocol does not enable CHECK constraint ${name}`);}
-    context.checks.push(checkConstraint(sql, schema, name.slice('delta.constraints.'.length)));
+    context.checks.push(checkConstraint(sql, schema, name.slice('delta.constraints.'.length), timeZone));
   }
   visitMetadataType(schema, [], context);
   return context;

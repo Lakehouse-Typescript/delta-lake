@@ -130,3 +130,29 @@ test('rejects a catalog response that omits its latest ratified version', async 
   await assert.rejects(openCatalogTable(catalog, 'catalog.schema.table'), /Latest ratified Delta version 2 is unavailable/);
   await assert.rejects(table.latest(), /Latest ratified Delta version 2 is unavailable/);
 });
+
+test('overlapping catalog listings retain commits published mid-list', async () => {
+  const { CatalogStorage } = await import('../dist/catalog-storage.js');
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const name = logName(0).split('/')[1];
+  let published = false;
+  const catalog = new TestCatalog({
+    async list() {
+      if (published) {return [{ name }];}
+      started.resolve();
+      await release.promise;
+      return [];
+    },
+  });
+  catalog.commits.set(0n, { version: 0n, contents: new TextEncoder().encode('{}\n') });
+  const storage = await CatalogStorage.open(catalog, 'catalog.schema.table');
+  const first = storage.list('_delta_log');
+  await started.promise;
+  published = true;
+  catalog.commits.clear();
+  const second = await storage.list('_delta_log');
+  release.resolve();
+  assert.deepEqual(second, [{ name }]);
+  assert.deepEqual(await first, second);
+});

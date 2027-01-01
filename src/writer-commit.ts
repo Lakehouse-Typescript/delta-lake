@@ -93,7 +93,7 @@ class CommitPlanWriter {
 
   async commit(): Promise<Action[]> {
     throwIfAborted(this.plan.signal);
-    await this.initializeActions();
+    this.actions = await this.initializeActions(this.actions);
     await assertCurrentVersion(this.storage, this.plan);
     let staged = false;
     try {
@@ -126,12 +126,12 @@ class CommitPlanWriter {
     }
   }
 
-  private async initializeActions(): Promise<void> {
+  private async initializeActions(actions: readonly Action[]): Promise<Action[]> {
     const initialized = await initializeCommitActions(
-      this.storage, this.actions, this.plan, this.settings, this.rowIdHighWaterMark,
+      this.storage, actions, this.plan, this.settings, this.rowIdHighWaterMark,
     );
-    this.actions = initialized.actions;
     this.rowIdHighWaterMark = initialized.rowIdHighWaterMark;
+    return initialized.actions;
   }
 
   private finishActions(): void {
@@ -519,7 +519,8 @@ class CommitPlanWriter {
         this.actions.push(...removeActions(
           [event.file], this.settings.dataChange, this.now,
           this.settings.rowTrackingSupported, this.settings.rowTrackingSuspended,
-        ), ...(event.actions ?? []));
+        ));
+        if (event.actions) {this.actions.push(...await this.initializeActions(event.actions));}
         for (const { key, bytes } of event.sidecars ?? []) {await this.stageSidecar(key, bytes);}
         this.rewriteMutation = true;
       },

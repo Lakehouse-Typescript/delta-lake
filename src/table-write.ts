@@ -438,7 +438,7 @@ protected _prepareMerge(source: readonly Row[], options: KeyMergeOptions<RowType
           singletonPaths.add(file.path);
         } else if (file.clusteringProvider === clusteringProvider) {
           eligible.push(file);
-          if (!await clusteringFileIsSorted(this._storage, file, schema, metadata, protocol, clusterColumns)) {
+          if (!await clusteringFileIsSorted(this._storage, file, schema, metadata, protocol, clusterColumns, options.signal)) {
             singletonPaths.add(file.path);
           }
         }

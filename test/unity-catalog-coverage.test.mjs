@@ -227,3 +227,18 @@ test('reports a storage factory that loses walk support after credential refresh
   });
   await assert.rejects(Array.fromAsync(table._storage.walk('_delta_log')), { deltaCode: 'UNSUPPORTED_FEATURE' });
 });
+
+test('origin-only Unity endpoints use one slash before the API path', async () => {
+  for (const suffix of ['', '/', '/api/2.1/unity-catalog/']) {
+    const paths = [];
+    const client = new UnityCatalogClient({
+      endpoint: 'https://catalog.example.test' + suffix,
+      fetch: async input => {
+        paths.push(new URL(input).pathname);
+        return Response.json(tablePayload({ full_name: 'main.default.items' }));
+      },
+    });
+    await client.getTable('main.default.items');
+    assert.deepEqual(paths, ['/api/2.1/unity-catalog/tables/main.default.items']);
+  }
+});

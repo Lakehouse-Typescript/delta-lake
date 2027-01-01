@@ -186,3 +186,28 @@ test('rejects a row tracking protocol upgrade when the table identity changes du
   race.release();
   await assert.rejects(enabling, /identity changed during row-tracking backfill/);
 });
+
+test('deletion vector recommits follow suspended and resumed row tracking', async t => {
+  for (const suspended of [true, false]) {
+    const root = await directory(t);
+    const table = await createTable(root, schema, {
+      deletionVectors: true, rowTracking: true, rows: [{ id: 1 }, { id: 2 }],
+    });
+    await editCommit(root, 0, actions => {
+      const config = actions.find(a => a.metaData).metaData.configuration;
+      config['delta.enableRowTracking'] = 'false';
+      config['delta.rowTrackingSuspended'] = String(suspended);
+      if (!suspended) {
+        const { add } = actions.find(a => a.add);
+        delete add.baseRowId;
+        delete add.defaultRowCommitVersion;
+      }
+    });
+    const updated = await (await table.atVersion(0)).delete({ where: 'id = 1' });
+    const [file] = updated.files();
+    assert.ok(file.deletionVector);
+    assert.equal(file.baseRowId, suspended ? undefined : 2n);
+    assert.equal(file.defaultRowCommitVersion, suspended ? undefined : 1n);
+    assert.deepEqual(await updated.read(), [{ id: 2 }]);
+  }
+});

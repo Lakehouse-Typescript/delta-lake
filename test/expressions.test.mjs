@@ -82,3 +82,18 @@ test('reads external unsupported expressions and fails closed before appending',
   const dropped = await table.dropConstraint('other');
   assert.equal((await dropped.append([{ id: 2 }])).version, 2n);
 });
+
+test('CHECK and invariant timestamp casts use the write time zone', async t => {
+  const expression = 'CAST(ts AS DATE) = d';
+  const timeZone = 'America/Los_Angeles';
+  const ts = '2024-01-02T01:00:00Z';
+  for (const invariant of [false, true]) {
+    const metadata = invariant ? { 'delta.invariants': JSON.stringify({ expression: { expression } }) } : {};
+    const schema = struct(field('ts', 'timestamp'), field('d', 'date', true, metadata));
+    const table = await createTable(await directory(t), schema, {
+      timeZone, rows: [{ ts, d: '2024-01-01' }], ...(!invariant && { constraints: { day: expression } }),
+    });
+    await assert.rejects(table.append([{ ts, d: '2024-01-02' }], { timeZone }), /CHECK constraint failed/);
+    assert.equal((await table.latest()).version, 0n);
+  }
+});

@@ -137,10 +137,9 @@ export class UnityCatalogClient {
   constructor({ endpoint, token, headers, fetch: fetcher = fetch }: UnityCatalogClientOptions) {
     this.#endpoint = new URL(endpoint);
     if (!['http:', 'https:'].includes(this.#endpoint.protocol)) {throw new DeltaError('INVALID_ARGUMENT', 'Unity Catalog endpoint must use HTTP or HTTPS');}
-    this.#endpoint.pathname = this.#endpoint.pathname.replace(/\/+$/, '');
-    if (!this.#endpoint.pathname.endsWith('/api/2.1/unity-catalog')) {
-      this.#endpoint.pathname += '/api/2.1/unity-catalog';
-    }
+    const path = this.#endpoint.pathname.replace(/\/+$/, '');
+    const root = '/api/2.1/unity-catalog';
+    this.#endpoint.pathname = path.endsWith(root) ? path : path + root;
     this.#token = token;
     this.#headers = headers;
     this.#fetch = fetcher;

@@ -160,3 +160,18 @@ test('restores physical row count from a stats-free checkpoint and infers restor
   assert.deepEqual(await table.read(), [{ id: 1 }, { id: 3 }]);
   assert.deepEqual((await Array.fromAsync(table.changes(4n))).map(({ id, _change_type }) => [id, _change_type]), [[3, 'insert']]);
 });
+
+test('feature upgrades keep legacy column mapping paired across protocol lists', async t => {
+  for (const writer of [5, 6]) {
+    const root = await directory(t);
+    await createTable(root, layout);
+    const actions = await log(root, 0);
+    actions.find(a => a.protocol).protocol = { minReaderVersion: 1, minWriterVersion: writer };
+    await writeLog(root, 0, actions);
+    const table = await openTable(root);
+    const upgraded = await table.setProperties({ 'delta.enableDeletionVectors': 'true' });
+    assert.ok(upgraded.protocol.readerFeatures.includes('columnMapping'));
+    assert.ok(upgraded.protocol.writerFeatures.includes('columnMapping'));
+    assert.deepEqual((await openTable(root)).protocol, upgraded.protocol);
+  }
+});

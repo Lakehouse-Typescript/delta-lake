@@ -171,7 +171,9 @@ export function protocolWithFeatures(
   const nextReaderVersion = requestedReaders.length ? 3 : protocol.minReaderVersion;
   const previousWriters = protocol.minWriterVersion === 7
     ? protocol.writerFeatures ?? [] : legacyWriterFeatures.slice(0, protocol.minWriterVersion + 1).flat();
-  const nextReaders = [...new Set([...existingReaders, ...requestedReaders])];
+  // Legacy writer versions can carry column mapping through a writer-only upgrade.
+  const inheritedMapping = previousWriters.includes('columnMapping') ? ['columnMapping'] : [];
+  const nextReaders = [...new Set([...existingReaders, ...inheritedMapping, ...requestedReaders])];
   return {
     minReaderVersion: nextReaderVersion,
     minWriterVersion: 7,

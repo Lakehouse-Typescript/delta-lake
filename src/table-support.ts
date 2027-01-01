@@ -321,11 +321,11 @@ export async function clusterStatisticsForFile(
 
 export async function clusteringFileIsSorted(
   storage: DeltaStorage, file: AddFile, schema: DeltaSchema, metadata: Metadata, protocol: Protocol,
-  columns: readonly ClusteringColumn[],
+  columns: readonly ClusteringColumn[], signal?: AbortSignal,
 ): Promise<boolean> {
   const fields = clusteringRootFields(schema, columns);
   let previous: Row | undefined;
-  for await (const rows of readDataBatches(storage, file, fields, metadata.partitionColumns, columnMapping(protocol, metadata))) {
+  for await (const rows of readDataBatches(storage, file, fields, metadata.partitionColumns, columnMapping(protocol, metadata), undefined, { signal })) {
     for (const row of rows) {
       if (previous && compareRowsByClusteringColumns(previous, row, columns) > 0) {return false;}
       previous = row;

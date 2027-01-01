@@ -130,12 +130,15 @@ export class CatalogStorage implements DeltaStorage {
 
   async listFrom(directory: string, first: string): Promise<readonly StorageEntry[]> {
     if (directory === '_delta_log') {await this.#refresh();}
-    const storage = this.#table.storage;
+    // Match the physical listing with the catalog view captured before it started.
+    const { storage, latestVersion } = this.#table;
+    const commits = this.#commits;
     const entries = storage.listFrom ? await storage.listFrom(directory, first)
       : (await storage.list(directory)).filter(({ name }) => name >= first);
     if (directory !== '_delta_log') {return entries;}
-    const visible = new Map(entries.filter((entry) => visibleEntry(entry, this.#table.latestVersion)).map((entry) => [entry.name, entry]));
-    for (const version of this.#commits.keys()) {
+    const visible = new Map(entries.filter((entry) => visibleEntry(entry, latestVersion)).map((entry) => [entry.name, entry]));
+    for (const version of commits.keys()) {
+      if (version > latestVersion) {continue;}
       const name = `${versionName(version)}.json`;
       if (name >= first) {visible.set(name, { name });}
     }

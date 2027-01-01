@@ -175,6 +175,9 @@ test('collects, merges, and validates clustering statistics', async (t) => {
   const [file] = table.files();
   const columnsForFile = [simpleColumn];
   assert.equal(await clusteringFileIsSorted(table._storage, file, simpleSchema, table.metadata, table.protocol, columnsForFile), false);
+  const cancelled = AbortSignal.abort(new Error("cancelled sortedness scan"));
+  await assert.rejects(clusteringFileIsSorted(table._storage, file, simpleSchema, table.metadata, table.protocol,
+    columnsForFile, cancelled), /cancelled sortedness scan/);
   assert.match((await clusterStatisticsForFile(table._storage, { ...file, stats: 'bad stats' },
     simpleSchema, table.metadata, table.protocol, columnsForFile)).stats, /"numRecords":2/);
 });

@@ -301,8 +301,8 @@ export function compile(
   }
 }
 
-export function checkConstraint(sql: unknown, schema: DeltaSchema, name: string): (row: Row) => void {
-  const { expression } = compile(sql, schema, `CHECK constraint ${name}`);
+export function checkConstraint(sql: unknown, schema: DeltaSchema, name: string, timeZone?: string): (row: Row) => void {
+  const { expression } = compile(sql, schema, `CHECK constraint ${name}`, timeZone);
   requireBoolean(expression);
   return (row) => {
     if (expression.read(row) !== true) {throw new DeltaError('INVALID_ARGUMENT', `Delta CHECK constraint failed: ${name}`);}
