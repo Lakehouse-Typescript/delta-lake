@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decimal, field as arrowField, list, mapType, recordBatchFromArrays, struct, timestamp, vectorFromArray } from 'arrow-typescript';
 import { createTable, s, VARIANT_NULL, variantScalarValue } from 'delta-typescript';
-import { variantDecode, variantEncode } from 'parquet-typescript/internal';
+import { decodeVariant, encodeVariant } from 'parquet-typescript/variant';
 import { arrowBatchToColumnar } from '../dist/arrow-exchange-read.js';
 import { tempDirectory } from './temp-directory.mjs';
 
@@ -184,9 +184,9 @@ test('Arrow scans preserve Variant scalar types while JavaScript reads expose th
     for (const batch of batches) {
       for (let i = 0; i < batch.numRows; i++) {
         const payload = batch.getChild('payload').get(i);
-        assert.deepEqual(variantDecode.decodeVariant(batch.getChild('profile').get(i)), profile);
-        decoded.push(payload === null ? null : variantDecode.decodeVariant(payload) ?? VARIANT_NULL);
-        assert.deepEqual(batch.getChild('nested').get(i).map((v) => variantDecode.decodeVariant(v)), [uuid, float, time]);
+        assert.deepEqual(decodeVariant(batch.getChild('profile').get(i)), profile);
+        decoded.push(payload === null ? null : decodeVariant(payload) ?? VARIANT_NULL);
+        assert.deepEqual(batch.getChild('nested').get(i).map((v) => decodeVariant(v)), [uuid, float, time]);
       }
     }
     assert.deepEqual(decoded, payloads);
@@ -204,7 +204,7 @@ test('Arrow scans preserve Variant scalar types while JavaScript reads expose th
 test('Arrow imports retain the original Variant integer widths', async (t) => {
   const root = await tempDirectory(t, 'delta-arrow-variant-widths-');
   const type = struct([arrowField('metadata', 'binary', false), arrowField('value', 'binary', false)]);
-  const { metadata } = variantEncode.encodeVariant(null);
+  const { metadata } = encodeVariant(null);
   // The same value encoded as INT8, INT16 and INT32.
   const values = [Uint8Array.of(12, 42), Uint8Array.of(16, 42, 0), Uint8Array.of(20, 42, 0, 0, 0)];
   const payload = vectorFromArray(values.map((value) => ({ metadata, value })), type);

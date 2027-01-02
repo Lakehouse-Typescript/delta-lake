@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { variantEncode, variantScalar } from 'parquet-typescript/internal';
+import { encodeVariant, variantScalar } from 'parquet-typescript/variant';
 import { bindReadValue, physicalMatches, resolveField } from '../dist/parquet-read-schema.js';
 import { VARIANT_NULL } from '../dist/schema.js';
 import { unwrapPreservedVariantValue } from '../dist/variant.js';
@@ -15,8 +15,8 @@ const mapNode = (key, value) => node({ name: 'items', logical_type: { type: 'MAP
   node({ name: 'key_value', repetition_type: 'REPEATED' }, [key, value]),
 ]);
 const variantNode = (children, marker = { logical_type: { type: 'VARIANT' } }) => node({ name: 'variant', ...marker }, children);
-const encoded = (input) => variantEncode.encodeVariant(input);
-const scalar = (input) => variantScalar.variantScalar(input);
+const encoded = (input) => encodeVariant(input);
+const scalar = (input) => variantScalar(input);
 
 test('resolves Parquet fields by physical name or field ID', () => {
   const physical = leaf('physical-name', 'INT32');

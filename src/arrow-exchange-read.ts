@@ -7,7 +7,7 @@ import {
 } from './schema.js';
 import type { DeltaSchema, DeltaType, Row } from './schema.js';
 import type { ArrowBatch } from './arrow-types.js';
-import { variantDecode } from 'parquet-typescript/internal';
+import { decodeVariant as parquetDecodeVariant } from 'parquet-typescript/variant';
 import type { StreamingBatch } from './streaming-batches.js';
 import type { ColumnarBatch } from './writer.js';
 
@@ -45,7 +45,7 @@ function decodeVariant(value: unknown): unknown {
     throw new DeltaError('INVALID_ARGUMENT', 'Arrow Variant requires binary metadata and value fields');
   }
   const encoded = { metadata, value: bytes };
-  const decoded = variantDecode.decodeVariant(encoded);
+  const decoded = parquetDecodeVariant(encoded);
   return preserveParquetVariant(decoded === null ? VARIANT_NULL : decoded, encoded);
 }
 

@@ -1,6 +1,8 @@
 import { DeltaError, requireDefined, UnsupportedDeltaFeatureError } from './errors.js';
 import { compareBytes, compareUtf8 } from './byte-order.js';
-import { parquetSchema, parquetWrite, parquetWriteByte, parquetWriteFile, variantScalar, variantShredding } from 'parquet-typescript/internal';
+import { parquetSchema } from 'parquet-typescript/format';
+import { isVariantScalar, planVariantShredding, type variantScalar } from 'parquet-typescript/variant';
+import { ByteWriter, encodeParquetColumns, ParquetWriter } from 'parquet-typescript/write';
 import type { SchemaElement } from './parquet-engine.js';
 import type { EncodedParquet, ParquetColumnBounds, WriteColumn } from './parquet-write-types.js';
 import { parquetWriterProperties, type ParquetWriteOptions } from './parquet-write-options.js';
@@ -15,7 +17,7 @@ import type { ColumnMappingMode } from './protocol.js';
 import { dateToEpochDays, decimalType, decimalUnscaled, isRecord, own, setRowValue, VARIANT_NULL } from './schema.js';
 import type { DeltaField, DeltaType, Row } from './schema.js';
 
-type VariantScalarValue = ReturnType<typeof variantScalar.variantScalar>;
+type VariantScalarValue = ReturnType<typeof variantScalar>;
 type VariantStatisticValue =
   | string
   | number
@@ -25,12 +27,12 @@ type VariantStatisticValue =
   | Uint8Array
   | VariantScalarValue;
 type BoundValue = string | number | bigint | boolean;
-type VariantShredding = NonNullable<ReturnType<typeof variantShredding.planVariantShredding>>;
+type VariantShredding = NonNullable<ReturnType<typeof planVariantShredding>>;
 
 function variantStatisticValue(value: unknown): VariantStatisticValue | undefined {
   value = unwrapPreservedVariantValue(value);
   if (
-    variantScalar.isVariantScalar(value) &&
+    isVariantScalar(value) &&
     value.type === 'timestamp'
   ) {
     return value;
@@ -43,7 +45,7 @@ function variantStatisticValue(value: unknown): VariantStatisticValue | undefine
 
 function variantStatisticType(value: VariantStatisticValue): string {
   if (
-    variantScalar.isVariantScalar(value) &&
+    isVariantScalar(value) &&
     value.type === 'timestamp'
   ) {return 'timestampNtz';}
   if (typeof value === 'string') {return 'string';}
@@ -95,7 +97,7 @@ function variantTimestampMicros(value: VariantStatisticValue): bigint | undefine
   if (value instanceof Date) {
     return BigInt(value.getTime()) * 1_000n;
   }
-  if (variantScalar.isVariantScalar(value) && value.type === 'timestamp') {
+  if (isVariantScalar(value) && value.type === 'timestamp') {
     return value.value;
   }
 }
@@ -307,7 +309,7 @@ function columnBounds(
   } | undefined } | undefined }[]; num_rows: bigint }[], physical: readonly DeltaField[], names: readonly string[],
 ): Map<string, ParquetColumnBounds> {
   const bounds = new Map<string, ParquetColumnBounds>();
-  const tree = parquetSchema.parquetSchema({ schema });
+  const tree = parquetSchema({ schema });
   let leafIndex = 0;
   for (const [fieldIndex, node] of tree.children.entries()) {
     const leafCount = (root: typeof node): number => root.children.length
@@ -354,7 +356,7 @@ function writableBound(value: string | number | bigint | boolean | Uint8Array): 
   return typeof value === 'string' ? new TextEncoder().encode(value) : value;
 }
 
-function omitNanBounds(encoded: ReturnType<typeof parquetWrite.encodeParquetColumns>): Uint8Array {
+function omitNanBounds(encoded: ReturnType<typeof encodeParquetColumns>): Uint8Array {
   let changed = false;
   for (const group of encoded.metadata.row_groups) {
     for (const column of group.columns) {
@@ -374,8 +376,8 @@ function omitNanBounds(encoded: ReturnType<typeof parquetWrite.encodeParquetColu
   const { bytes, metadata } = encoded;
   const trailer = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const footerStart = bytes.byteLength - 8 - trailer.getUint32(bytes.byteLength - 8, true);
-  const output = new parquetWriteByte.ByteWriter(bytes.byteLength);
-  const writer = new parquetWriteFile.ParquetWriter({
+  const output = new ByteWriter(bytes.byteLength);
+  const writer = new ParquetWriter({
     writer: output, schema: metadata.schema, codec: 'UNCOMPRESSED', createdBy: 'delta-lake',
   });
   output.appendBytes(bytes.subarray(4, footerStart));
@@ -437,7 +439,7 @@ export function prepareDataWriter(
       const variants = Array.from(column.data, (value) => value === undefined ? null
         : encodeVariantValue(value));
       encodedVariants.set(index, variants);
-      const plan = options.variantShredding ? variantShredding.planVariantShredding(variants, 100) : undefined;
+      const plan = options.variantShredding ? planVariantShredding(variants, 100) : undefined;
       if (plan) {variantPlans.set(index, plan);}
     });
     const fileSchema = [{ name: 'schema', num_children: physical.length }, ...physical.flatMap((field, index) => fieldShape(
@@ -451,7 +453,7 @@ export function prepareDataWriter(
     });
     const shreddedVariants = new Set(physical.flatMap((field, index) =>
       variantPlans.has(index) && isUnmapped(field) === false && mode !== 'none' ? [fieldId(field)] : []));
-    const encoded = parquetWrite.encodeParquetColumns({
+    const encoded = encodeParquetColumns({
       schema: fileSchema,
       columns: data,
       properties: parquetWriterProperties(options),

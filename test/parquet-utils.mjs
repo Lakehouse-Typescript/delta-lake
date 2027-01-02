@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import {
-  parquetFooter,
-  parquetSchema as parquetSchemaApi,
-  parquetWrite,
-  parquetWriteByte,
-  parquetWriteFile,
-  parquetThrift,
-  parquetThriftFields,
-} from 'parquet-typescript/internal';
+  ColumnChunkField,
+  ColumnMetaDataField,
+  compactStruct,
+  FileMetaDataField,
+  KeyValueField,
+  parquetSchema as buildParquetSchema,
+  RowGroupField,
+} from 'parquet-typescript/format';
+import { parseParquetFooter } from 'parquet-typescript/read';
+import { ByteWriter, encodeParquetColumns, ParquetWriter } from 'parquet-typescript/write';
 
 export async function saveParquetFile(storage, key, bytes) {
   assert.equal(await storage.create(key, bytes), true);
@@ -21,11 +23,11 @@ export function parquetMetadata(input) {
   const footerLength = view.getUint32(bytes.byteLength - 8, true);
   const footerStart = bytes.byteLength - footerLength - 8;
   if (footerStart < 4) {throw new RangeError('Invalid Parquet footer length');}
-  return parquetFooter.parseParquetFooter(bytes.subarray(footerStart, bytes.byteLength - 8)).metadata;
+  return parseParquetFooter(bytes.subarray(footerStart, bytes.byteLength - 8)).metadata;
 }
 
 export function parquetSchema(metadata) {
-  return parquetSchemaApi.parquetSchema(metadata);
+  return buildParquetSchema(metadata);
 }
 
 export function parquetWriteBuffer({
@@ -40,7 +42,7 @@ export function parquetWriteBuffer({
     'write.parquet.page-index-enabled': 'false',
     ...(pageSize === undefined ? {} : { 'write.parquet.page-size-bytes': String(pageSize) }),
   };
-  return parquetWrite.encodeParquetColumns({
+  return encodeParquetColumns({
     schema,
     columns: columnData,
     properties,
@@ -82,8 +84,8 @@ export function rewriteParquetMetadata(input, edit = () => {}) {
     }
   }
   const dataEnd = bytes.length - metadata.metadata_length - 8;
-  const writer = new parquetWriteByte.ByteWriter();
-  const parquet = new parquetWriteFile.ParquetWriter({
+  const writer = new ByteWriter();
+  const parquet = new ParquetWriter({
     writer,
     schema: metadata.schema,
     codec: 'UNCOMPRESSED',
@@ -99,24 +101,24 @@ export function rewriteParquetMetadata(input, edit = () => {}) {
   if (!footerPatches.length) {return output;}
   const outputMetadata = parquetMetadata(output);
   const footerStart = output.length - outputMetadata.metadata_length - 8;
-  const parsed = parquetFooter.parseParquetFooter(output.subarray(footerStart, output.length - 8));
-  const rowGroups = parsed.wire[parquetThriftFields.FileMetaDataField.rowGroups];
+  const parsed = parseParquetFooter(output.subarray(footerStart, output.length - 8));
+  const rowGroups = parsed.wire[FileMetaDataField.rowGroups];
   for (const patch of footerPatches) {
     const group = rowGroups[patch.groupIndex];
-    const columns = group[parquetThriftFields.RowGroupField.columns];
+    const columns = group[RowGroupField.columns];
     const column = columns[patch.columnIndex];
     if (patch.filePath !== undefined) {
-      column[parquetThriftFields.ColumnChunkField.filePath] = patch.filePath;
+      column[ColumnChunkField.filePath] = patch.filePath;
     }
     if (patch.keyValueMetadata !== undefined) {
-      const meta = column[parquetThriftFields.ColumnChunkField.metaData];
-      meta[parquetThriftFields.ColumnMetaDataField.keyValueMetadata] = patch.keyValueMetadata.map(({ key, value }) => ({
-        [parquetThriftFields.KeyValueField.key]: key,
-        [parquetThriftFields.KeyValueField.value]: value,
+      const meta = column[ColumnChunkField.metaData];
+      meta[ColumnMetaDataField.keyValueMetadata] = patch.keyValueMetadata.map(({ key, value }) => ({
+        [KeyValueField.key]: key,
+        [KeyValueField.value]: value,
       }));
     }
   }
-  const footer = Buffer.from(parquetThrift.compactStruct(parsed.wire));
+  const footer = Buffer.from(compactStruct(parsed.wire));
   const trailer = Buffer.alloc(8);
   trailer.writeUInt32LE(footer.length, 0);
   trailer.writeUInt32LE(0x31524150, 4);

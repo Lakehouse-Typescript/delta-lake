@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { variantScalar } from 'parquet-typescript/internal';
+import { variantScalar } from 'parquet-typescript/variant';
 import { prepareDataWriter, writeDataRows } from '../dist/parquet-output.js';
 import { readDataRows } from '../dist/parquet.js';
 import { VARIANT_NULL } from '../dist/schema.js';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
 const variantField = field('payload', 'variant');
-const scalar = (type, value) => variantScalar.variantScalar(type === 'decimal'
+const scalar = (type, value) => variantScalar(type === 'decimal'
   ? { type, unscaled: 123n, scale: 2 }
   : { type, value });
 

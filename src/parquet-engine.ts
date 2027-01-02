@@ -1,20 +1,19 @@
 import { Buffer } from 'buffer';
-import * as parquet from 'parquet-typescript';
+import { readParquetLayout } from 'parquet-typescript';
 import {
-  parquetFooter,
-  parquetReadChunks,
-  parquetSchema as parquetSchemaApi,
-} from 'parquet-typescript/internal';
-import type { parquetTypes } from 'parquet-typescript/internal';
+  parquetSchema,
+  type AsyncBuffer,
+  type ColumnData,
+  type FileMetaData,
+  type SchemaElement,
+  type SchemaTree,
+} from 'parquet-typescript/format';
+import { parseParquetFooter, readParquetChunks, readParquetFooter } from 'parquet-typescript/read';
 import { assertParquetRowGroup, maxParquetFooterBytes, parquetPageLimits } from './parquet-limits.js';
 
-export type AsyncBuffer = parquetTypes.AsyncBuffer;
-export type ColumnChunk = parquetTypes.ColumnChunk;
-export type ColumnData = parquetTypes.ColumnData;
-export type FileMetaData = parquetTypes.FileMetaData;
-export type RowGroup = parquetTypes.RowGroup;
-export type SchemaElement = parquetTypes.SchemaElement;
-export type SchemaTree = parquetTypes.SchemaTree;
+export type {
+  AsyncBuffer, ColumnChunk, ColumnData, FileMetaData, RowGroup, SchemaElement, SchemaTree,
+} from 'parquet-typescript/format';
 
 export interface DataFooter {
   metadata: FileMetaData;
@@ -34,27 +33,21 @@ export async function dataFooter(file: AsyncBuffer, includeColumnStatistics = fa
       return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     },
   };
-  // Older providers expose only the footer primitives. Predicate pruning also needs statistics.
-  const provider: typeof parquet & {
-    readParquetLayout?: (file: typeof ranges, options: { readLimits: { parquetFooterBytes: number } }) => Promise<DataFooter>;
-  } = parquet;
-  if (!includeColumnStatistics && provider.readParquetLayout) {
-    return provider.readParquetLayout(ranges, { readLimits: { parquetFooterBytes: maxParquetFooterBytes } });
+  if (!includeColumnStatistics) {
+    return readParquetLayout(ranges, { readLimits: { parquetFooterBytes: maxParquetFooterBytes } });
   }
-  const footer = await parquetFooter.readParquetFooter(ranges, undefined, undefined, true, includeColumnStatistics, maxParquetFooterBytes);
-  const metadata = includeColumnStatistics
-    ? parquetFooter.parseParquetFooter(footer.start >= footer.suffixOffset
+  const footer = await readParquetFooter(ranges, undefined, undefined, true, true, maxParquetFooterBytes);
+  const metadata = parseParquetFooter(footer.start >= footer.suffixOffset
       ? footer.suffix.subarray(footer.start - footer.suffixOffset, -8)
-      : new Uint8Array(await file.slice(footer.start, file.byteLength - 8)), false, maxParquetFooterBytes).metadata
-    : footer.metadata;
+      : new Uint8Array(await file.slice(footer.start, file.byteLength - 8)), false, maxParquetFooterBytes).metadata;
   const orders = footer.statistics.typeOrders;
-  const orderedFields = includeColumnStatistics ? new Set(
+  const orderedFields = new Set(
     metadata.schema.filter(({ type }) => type !== undefined).filter((_, index) => orders?.[index] === true),
-  ) : undefined;
+  );
   return {
     metadata,
-    tree: parquetSchemaApi.parquetSchema({ schema: metadata.schema }),
-    ...(orderedFields ? { orderedFields } : {}),
+    tree: parquetSchema({ schema: metadata.schema }),
+    orderedFields,
   };
 }
 
@@ -63,7 +56,7 @@ export function projectedFooter(footer: DataFooter): NonNullable<DataFooter['pro
     const metadata = metadataForRead(footer.metadata);
     footer.projected = {
       metadata,
-      tree: parquetSchemaApi.parquetSchema({ schema: metadata.schema }),
+      tree: parquetSchema({ schema: metadata.schema }),
     };
   }
   return footer.projected;
@@ -145,7 +138,7 @@ export async function readGroupColumnChunks(
     row_groups: [group],
     num_rows: group.num_rows,
   }, columns);
-  const decoded = await parquetReadChunks.readParquetChunks({
+  const decoded = await readParquetChunks({
     file,
     metadata: groupMetadata,
     columns: [...columns],

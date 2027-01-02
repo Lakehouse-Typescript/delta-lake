@@ -1,10 +1,9 @@
-import { variantScalar as parquetVariantScalar } from 'parquet-typescript/internal';
-import type { variantEncode } from 'parquet-typescript/internal';
+import { isVariantScalar, variantScalar, type encodeVariant } from 'parquet-typescript/variant';
 import { isPlainRecord } from './plain-record.js';
 
-export type VariantScalar = ReturnType<typeof parquetVariantScalar.variantScalar>;
-export type VariantScalarInput = Parameters<typeof parquetVariantScalar.variantScalar>[0];
-export type EncodedParquetVariant = ReturnType<typeof variantEncode.encodeVariant>;
+export type VariantScalar = ReturnType<typeof variantScalar>;
+export type VariantScalarInput = Parameters<typeof variantScalar>[0];
+export type EncodedParquetVariant = ReturnType<typeof encodeVariant>;
 
 const preservedVariantTag: unique symbol = Symbol('Delta Parquet Variant');
 
@@ -15,11 +14,11 @@ export interface PreservedVariantValue {
 }
 
 export function variantScalarValue(value: VariantScalarInput): VariantScalar {
-  return parquetVariantScalar.variantScalar(value);
+  return variantScalar(value);
 }
 
 export function isVariantScalarValue(value: unknown): value is VariantScalar {
-  return parquetVariantScalar.isVariantScalar(value);
+  return isVariantScalar(value);
 }
 
 export function preserveParquetVariant(value: unknown, encoded: EncodedParquetVariant): PreservedVariantValue {

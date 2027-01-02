@@ -1,5 +1,5 @@
 import { readParquet } from 'parquet-typescript';
-import { parquetSchema } from 'parquet-typescript/internal';
+import { parquetListElement } from 'parquet-typescript/format';
 import { DeltaError } from './errors.js';
 import type { AddFile } from './protocol.js';
 import { dataLocation, readData } from './storage.js';
@@ -44,7 +44,7 @@ function normalizeRawParquetDates(value: unknown, node: SchemaTree): unknown {
     return dateFromEpochDays(value);
   }
   if (Array.isArray(value)) {
-    const item = parquetSchema.parquetListElement(node) ?? node;
+    const item = parquetListElement(node) ?? node;
     return Array.from<unknown, unknown>(value, (entry) => normalizeRawParquetDates(entry, item));
   }
   if (!isRecord(value)) {return value;}

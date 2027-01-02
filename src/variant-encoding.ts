@@ -1,9 +1,9 @@
-import { variantEncode, variantScalar } from 'parquet-typescript/internal';
+import { encodeVariant, isVariantScalar, variantScalar } from 'parquet-typescript/variant';
 import { DeltaError } from './errors.js';
 import { isRecord, VARIANT_NULL } from './schema.js';
 import { preservedVariantBytes } from './variant.js';
 
-type VariantInput = Parameters<typeof variantEncode.encodeVariant>[0];
+type VariantInput = Parameters<typeof encodeVariant>[0];
 
 function variantInput(
   value: unknown,
@@ -13,13 +13,13 @@ function variantInput(
     if (!Number.isFinite(value.getTime())) {
       throw new DeltaError('INVALID_ARGUMENT', 'Invalid date in Delta Variant value');
     }
-    return variantScalar.variantScalar({ type: 'timestamptz', value: BigInt(value.getTime()) * 1_000n });
+    return variantScalar({ type: 'timestamptz', value: BigInt(value.getTime()) * 1_000n });
   }
   if (
     value === null || typeof value === 'boolean' ||
     typeof value === 'number' || typeof value === 'bigint' ||
     typeof value === 'string' || value instanceof Uint8Array ||
-    variantScalar.isVariantScalar(value)
+    isVariantScalar(value)
   ) {
     return value;
   }
@@ -54,7 +54,7 @@ function variantInput(
   }
 }
 
-export function encodeVariantValue(value: unknown): ReturnType<typeof variantEncode.encodeVariant> {
+export function encodeVariantValue(value: unknown): ReturnType<typeof encodeVariant> {
   const input = value === VARIANT_NULL ? null : value;
-  return preservedVariantBytes(input) ?? variantEncode.encodeVariant(variantInput(input));
+  return preservedVariantBytes(input) ?? encodeVariant(variantInput(input));
 }

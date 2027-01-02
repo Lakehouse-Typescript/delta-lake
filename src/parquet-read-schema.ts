@@ -1,11 +1,7 @@
 import { DeltaError, requireDefined } from './errors.js';
-import {
-  parquetReadLayout,
-  parquetSchema,
-  variantDecode,
-  variantScalar,
-  variantShredded,
-} from 'parquet-typescript/internal';
+import { parquetListElement } from 'parquet-typescript/format';
+import { parquetAliases } from 'parquet-typescript/read';
+import { decodeVariant, isVariantScalar, parquetVariant } from 'parquet-typescript/variant';
 import type { SchemaTree } from './parquet-engine.js';
 import { fieldId, physicalName } from './protocol.js';
 import type { ColumnMappingMode } from './protocol.js';
@@ -75,12 +71,12 @@ function physicalStructMatches(type: Extract<DeltaType, { type: 'struct' }>, nod
 function physicalArrayShapeMatches(node: SchemaTree): boolean {
   const { element } = node;
   return (element.logical_type?.type === 'LIST' || element.converted_type === 'LIST')
-    && parquetSchema.parquetListElement(node) !== undefined;
+    && parquetListElement(node) !== undefined;
 }
 
 function physicalArrayMatches(type: Extract<DeltaType, { type: 'array' }>, node: SchemaTree): boolean {
   if (!physicalArrayShapeMatches(node)) {return false;}
-  return physicalMatches(type.elementType, parquetSchema.parquetListElement(node));
+  return physicalMatches(type.elementType, parquetListElement(node));
 }
 
 function physicalMapShapeMatches(node: SchemaTree): boolean {
@@ -113,7 +109,7 @@ function readStruct(type: Extract<DeltaType, { type: 'struct' }>, node: SchemaTr
 }
 
 function readArray(type: Extract<DeltaType, { type: 'array' }>, node: SchemaTree | undefined, mode: ColumnMappingMode) {
-  const element = node && parquetSchema.parquetListElement(node);
+  const element = node && parquetListElement(node);
   const item = bindReadValue(type.elementType, element, mode);
   return (value: unknown) => {
     if (!Array.isArray(value)) {throw new DeltaError('INVALID_ARGUMENT', 'Invalid Parquet array value');}
@@ -145,9 +141,9 @@ function readVariant(node: SchemaTree | undefined) {
       throw new DeltaError('INVALID_ARGUMENT', 'Invalid Parquet Variant value bytes');
     }
     const variant = node
-      ? variantShredded.parquetVariant(node, value, parquetReadLayout.parquetAliases(node))
+      ? parquetVariant(node, value, parquetAliases(node))
       : { metadata: value.metadata, value: requireVariantValueBytes(value.value) };
-    const decoded = variantDecode.decodeVariant(variant);
+    const decoded = decodeVariant(variant);
     const normalized = decoded === null || decoded === undefined ? VARIANT_NULL : normalizeVariantScalars(decoded);
     return preserveParquetVariant(normalized, variant);
   };
@@ -161,7 +157,7 @@ function requireVariantValueBytes(value: unknown): Uint8Array {
 }
 
 function normalizeVariantScalars(value: unknown): unknown {
-  if (variantScalar.isVariantScalar(value)) {
+  if (isVariantScalar(value)) {
     switch (value.type) {
       case 'float': return value.value;
       case 'date': case 'decimal': case 'timestamp': case 'timestamptz':

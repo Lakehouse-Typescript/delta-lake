@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { variantScalar } from 'parquet-typescript/internal';
+import { variantScalar } from 'parquet-typescript/variant';
 import { unwrapPreservedVariantValue } from '../dist/variant.js';
 import { parquetMetadata, parquetSchema, saveParquetFile as save } from './parquet-utils.mjs';
 import { FileStorage } from '../dist/fs-storage.js';
@@ -10,7 +10,7 @@ import { bindReadValue } from '../dist/parquet-read-schema.js';
 import { tempDirectory } from './temp-directory.mjs';
 
 const field = (name, type, nullable = true) => ({ name, type, nullable, metadata: {} });
-const variantTimestamp = (value) => variantScalar.variantScalar({
+const variantTimestamp = (value) => variantScalar({
   type: 'timestamp', value: BigInt(new Date(value).getTime()) * 1_000n,
 });
 

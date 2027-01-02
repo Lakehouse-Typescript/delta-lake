@@ -6,7 +6,7 @@ import {
   PutObjectCommand,
 } from '@aws-sdk/client-s3';
 
-import { variantDecode, variantEncode, variantScalar } from 'parquet-typescript/internal';
+import { decodeVariant, encodeVariant, variantScalar } from 'parquet-typescript/variant';
 import { test } from 'node:test';
 import { createTable, FileStorage, VARIANT_NULL } from '../dist/index.js';
 import { HttpStorage } from '../dist/http-storage.js';
@@ -38,7 +38,7 @@ function rawVariant(type, value, width) {
   for (let index = 0; index < width; index++) {
     bytes[index + 1] = Number((bits >> BigInt(index * 8)) & 0xffn);
   }
-  const metadata = variantEncode.encodeVariant(null).metadata;
+  const metadata = encodeVariant(null).metadata;
   return preserveParquetVariant(BigInt(value), { metadata, value: bytes });
 }
 
@@ -223,8 +223,8 @@ test('rejects external HTTP downgrades and cancels unused HTTP response bodies',
 test('retains Variant encodings across rewrites and keeps nested JSON null values', async (t) => {
   const root = await directory(t);
   const values = [
-    variantScalar.variantScalar({ type: 'float', value: 1.25 }),
-    variantScalar.variantScalar({ type: 'uuid', value: '123e4567-e89b-12d3-a456-426614174000' }),
+    variantScalar({ type: 'float', value: 1.25 }),
+    variantScalar({ type: 'uuid', value: '123e4567-e89b-12d3-a456-426614174000' }),
     rawVariant(3, 42, 1),
     { drop: true },
   ];
@@ -281,13 +281,13 @@ test('writes JavaScript Dates as timezone-aware Variant timestamps', async () =>
   const instant = new Date('2025-01-02T03:04:05.006Z');
   const encoded = writeDataRows([{ value: instant }], [field('value', 'variant')], 'none');
   const [row] = await readParquetRecords({ read: async () => encoded.bytes }, 'date.parquet');
-  const decoded = variantDecode.decodeVariant(row.value);
+  const decoded = decodeVariant(row.value);
   assert.equal(decoded.type, 'timestamptz');
   assert.equal(decoded.value, BigInt(instant.getTime()) * 1_000n);
 });
 
 test('unwraps preserved Variant values recursively through Map keys and values', () => {
-  const value = preserveParquetVariant('value', variantEncode.encodeVariant('value'));
+  const value = preserveParquetVariant('value', encodeVariant('value'));
   const input = new Map([[value, { nested: [value] }]]);
   const output = unwrapPreservedVariantValue(input);
   assert.ok(output instanceof Map);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parquetThrift, parquetThriftFields } from 'parquet-typescript/internal';
+import { compactStruct, DataPageHeaderField, PageHeaderField, readCompactStruct } from 'parquet-typescript/format';
 import { dataFileRowCount, parquetFile, readParquetRecords, unscaled } from '../dist/parquet-file.js';
 import { dataFooter as parquetEngineFooter, metadataForRead, parquetFileForRead, projectedFooter, readGroupColumnChunks } from '../dist/parquet-engine.js';
 import { maxParquetPageBytes, maxParquetPageValues } from '../dist/parquet-limits.js';
@@ -144,15 +144,15 @@ test('reads column chunks from later row groups and validates group offsets', as
 test('enforces stored, decoded, and value Parquet page limits through the Delta reader', async () => {
   const limits = [
     ['stored bytes', (header) => {
-      header[parquetThriftFields.PageHeaderField.compressedPageSize] = maxParquetPageBytes + 1;
+      header[PageHeaderField.compressedPageSize] = maxParquetPageBytes + 1;
     }, /Parquet stored page size limit exceeded/],
     ['decoded bytes', (header) => {
-      header[parquetThriftFields.PageHeaderField.uncompressedPageSize] = maxParquetPageBytes + 1;
+      header[PageHeaderField.uncompressedPageSize] = maxParquetPageBytes + 1;
     }, /Parquet decoded page size limit exceeded/],
     ['value count', (header) => {
-      const page = header[parquetThriftFields.PageHeaderField.dataPageHeaderV2]
-        ?? header[parquetThriftFields.PageHeaderField.dataPageHeader];
-      page[parquetThriftFields.DataPageHeaderField.numValues] = maxParquetPageValues + 1;
+      const page = header[PageHeaderField.dataPageHeaderV2]
+        ?? header[PageHeaderField.dataPageHeader];
+      page[DataPageHeaderField.numValues] = maxParquetPageValues + 1;
     }, /Parquet page value count limit exceeded/],
   ];
 
@@ -161,9 +161,9 @@ test('enforces stored, decoded, and value Parquet page limits through the Delta 
     const column = metadata.row_groups[0].columns[0];
     const dataOffset = Number(column.meta_data.data_page_offset);
     const reader = { view: new DataView(parquet.buffer, parquet.byteOffset, parquet.byteLength), offset: dataOffset };
-    const header = parquetThrift.readCompactStruct(reader);
+    const header = readCompactStruct(reader);
     editHeader(header);
-    const encodedHeader = parquetThrift.compactStruct(header);
+    const encodedHeader = compactStruct(header);
     const headerEnd = reader.offset;
     const headerLength = headerEnd - dataOffset;
     const sizeDelta = encodedHeader.length - headerLength;

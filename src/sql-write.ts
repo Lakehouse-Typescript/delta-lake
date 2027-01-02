@@ -1,10 +1,10 @@
-import { variantDecode } from 'parquet-typescript/internal';
+import { decodeVariant } from 'parquet-typescript/variant';
 import { DeltaCommitConflictError, DeltaError, requireDefined } from './errors.js';
 import { dateFromEpochDays, decimalString, integerKeyConverter, isNumberOrBigint, isRecord, own, VARIANT_NULL, type DeltaSchema, type Row } from './schema.js';
 import { canAssignType } from './schema-compatibility.js';
 import { mapFromPairs } from './map-entries.js';
 import { membership } from './merge-join.js';
-import { deltaSource, type DeltaSqlSourceOptions, type SqlScanPredicate } from './sql.js';
+import { deltaSource, type DeltaSqlSourceOptions, type SqlScanPredicate } from './sql-source.js';
 import { sqlColumn, type SqlValue } from './sql-values.js';
 import type { DeltaTable } from './table.js';
 import type { Predicate } from './predicate.js';
@@ -56,7 +56,7 @@ function native(value: unknown): unknown {
       return epochNanoseconds / 1000n;
     }
     if (kind === 'variant' && value.metadata instanceof Uint8Array && value.value instanceof Uint8Array) {
-      const decoded = variantDecode.decodeVariant({metadata: value.metadata, value: value.value});
+      const decoded = decodeVariant({metadata: value.metadata, value: value.value});
       return decoded === null ? VARIANT_NULL : decoded;
     }
     if (kind === 'struct' && isRecord(fields)) {return patch(fields);}

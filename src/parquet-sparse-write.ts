@@ -1,4 +1,4 @@
-import { parquetWrite } from 'parquet-typescript/internal';
+import { encodeParquetColumns } from 'parquet-typescript/write';
 import type { SchemaElement } from './parquet-engine.js';
 import { parquetWriterProperties, type ParquetWriteOptions } from './parquet-write-options.js';
 
@@ -6,7 +6,7 @@ import { parquetWriterProperties, type ParquetWriteOptions } from './parquet-wri
 export function writeCheckpointParquet(
   schema: SchemaElement[], columns: readonly { name: string; data: unknown[] }[], options: ParquetWriteOptions = {},
 ): Uint8Array {
-  return parquetWrite.encodeParquetColumns({
+  return encodeParquetColumns({
     schema,
     columns: [...columns],
     properties: parquetWriterProperties(options),

@@ -1,7 +1,8 @@
 import { mapInBatches } from './async-batches.js';
 import { DeltaError, requireDefined } from './errors.js';
 import { isDeepStrictEqual } from 'node:util';
-import { parquetFooter, parquetWriteByte, parquetWriteFile } from 'parquet-typescript/internal';
+import { parseParquetFooter } from 'parquet-typescript/read';
+import { ByteWriter, ParquetWriter } from 'parquet-typescript/write';
 import type { ColumnChunk, FileMetaData, RowGroup, SchemaElement } from './parquet-engine.js';
 import type { EncodedParquet, ParquetColumnBounds } from './parquet-write-types.js';
 import type { ParquetWriteOptions } from './parquet-write-options.js';
@@ -15,7 +16,7 @@ const parquetMagic = 0x31524150;
 const maxInputBytes = 8 * 1024 * 1024;
 const statisticsStringLimit = 16;
 type WrittenRowGroup =
-  InstanceType<typeof parquetWriteFile.ParquetWriter>['rowGroups'][number];
+  InstanceType<typeof ParquetWriter>['rowGroups'][number];
 type WrittenColumnChunk = WrittenRowGroup['columns'][number];
 type WrittenColumnMetadata = NonNullable<WrittenColumnChunk['meta_data']>;
 type WrittenStatistics = NonNullable<WrittenColumnMetadata['statistics']>;
@@ -35,7 +36,7 @@ function metadataFor(bytes: Uint8Array): FileMetaData {
   const footerLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(bytes.byteLength - 8, true);
   const footerStart = bytes.byteLength - footerLength - 8;
   if (footerStart < 4) {throw new DeltaError('CORRUPT_DATA', 'Invalid Parquet footer length');}
-  return parquetFooter.parseParquetFooter(bytes.subarray(footerStart, bytes.byteLength - 8)).metadata;
+  return parseParquetFooter(bytes.subarray(footerStart, bytes.byteLength - 8)).metadata;
 }
 
 function isCorruptFooterError(error: unknown): boolean {
@@ -321,8 +322,8 @@ export async function copyRowGroups(
     if (external) {return;}
     keys.push(key);
   }
-  let writer: InstanceType<typeof parquetWriteByte.ByteWriter> | undefined;
-  let parquetWriter: InstanceType<typeof parquetWriteFile.ParquetWriter> | undefined;
+  let writer: InstanceType<typeof ByteWriter> | undefined;
+  let parquetWriter: InstanceType<typeof ParquetWriter> | undefined;
   const rowGroups: WrittenRowGroup[] = [];
   let rowCount = 0n;
   let first: FileMetaData | undefined;
@@ -346,8 +347,8 @@ export async function copyRowGroups(
       } else {
         if (!compatibleSchema(metadata.schema, fields)) {return;}
         first = metadata;
-        writer = new parquetWriteByte.ByteWriter(totalBytes);
-        parquetWriter = new parquetWriteFile.ParquetWriter({
+        writer = new ByteWriter(totalBytes);
+        parquetWriter = new ParquetWriter({
           writer,
           schema: first.schema,
           codec: 'UNCOMPRESSED',

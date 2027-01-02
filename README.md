@@ -1,6 +1,6 @@
-# Delta Lake for TypeScript and JavaScript
+# Delta Lake for TypeScript and JavaScript - Read and write versioned tables
 
-Read and write Delta Lake tables from Node.js, Bun or Deno with `delta-typescript`. Each write creates a new version. The transaction log in `_delta_log` records which Parquet files make up each snapshot.
+Use `delta-typescript` in Node.js, Bun or Deno. Each write creates a new table version. The transaction log in `_delta_log` records which Parquet files make up each snapshot.
 
 Node.js 22.15+ · [`delta-typescript` on npm](https://www.npmjs.com/package/delta-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/delta-lake/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
