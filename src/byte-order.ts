@@ -8,11 +8,9 @@ export function utf8Value(value: string): string {
 
 export function compareBytes(left: Uint8Array, right: Uint8Array): number {
   const length = Math.min(left.byteLength, right.byteLength);
-  const leftView = new DataView(left.buffer, left.byteOffset, left.byteLength);
-  const rightView = new DataView(right.buffer, right.byteOffset, right.byteLength);
   for (let index = 0; index < length; index++) {
-    const a = leftView.getUint8(index);
-    const b = rightView.getUint8(index);
+    const a = left[index] ?? 0;
+    const b = right[index] ?? 0;
     if (a !== b) {return a - b;}
   }
   return left.byteLength - right.byteLength;
