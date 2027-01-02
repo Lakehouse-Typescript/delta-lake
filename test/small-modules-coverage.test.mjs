@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareBytes, compareUtf8 } from '../dist/byte-order.js';
+import { compareBytes, compareUtf8, utf8Value } from '../dist/byte-order.js';
 import { crc32 } from '../dist/crc32.js';
 import { md5 } from '../dist/md5.js';
 import { retentionMillis } from '../dist/retention.js';
 import { getRowTrackingValues, preserveRowTracking, rowTrackingSymbol } from '../dist/writer-row-tracking.js';
 
 test('compares bytes and UTF-8 strings lexicographically', () => {
+  const bytes = Uint8Array.of(255, 1, 2, 1, 3);
+  assert.equal(compareBytes(bytes.subarray(1, 3), bytes.subarray(3)), -1);
   assert.equal(compareBytes(new Uint8Array(), new Uint8Array()), 0);
   assert.equal(compareBytes(Uint8Array.of(1, 2), Uint8Array.of(1, 2)), 0);
   assert.equal(compareBytes(Uint8Array.of(1, 2), Uint8Array.of(1, 3)), -1);
@@ -55,5 +57,11 @@ test('validates preserved row-tracking metadata on data rows', () => {
     const row = {};
     Object.defineProperty(row, rowTrackingSymbol, { value: invalid });
     assert.throws(() => getRowTrackingValues(row), { deltaCode: 'INVALID_ARGUMENT' });
+  }
+});
+
+test('normalizes only unpaired surrogates in UTF-8 keys', () => {
+  for (const value of ['abc', '😀', '\uFEFF😀\uDC00', '\uD800😀\uDFFF', '\uDC00\uD800']) {
+    assert.equal(utf8Value(value), Buffer.from(value).toString('utf8'));
   }
 });

@@ -1,9 +1,8 @@
 const surrogate = /[\uD800-\uDFFF]/;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 export function utf8Value(value: string): string {
-  return surrogate.test(value) ? decoder.decode(encoder.encode(value)) : value;
+  // Unicode mode treats a valid surrogate pair as one supplementary code point.
+  return surrogate.test(value) ? value.replace(/[\uD800-\uDFFF]/gu, '\uFFFD') : value;
 }
 
 export function compareBytes(left: Uint8Array, right: Uint8Array): number {
