@@ -102,10 +102,30 @@ async function logTimestamp(
   }
 }
 
-function firstContiguousCommit(index: LogIndex, head: bigint): bigint {
-  let version = head;
-  while (index.commits.has(version)) {version--;}
-  return version + 1n;
+function commitVersions(index: LogIndex, head: bigint): bigint[] {
+  const versions: bigint[] = [];
+  let previous: bigint | undefined;
+  let sorted = true;
+  for (const version of index.commits.keys()) {
+    if (version > head) {continue;}
+    if (previous !== undefined && version < previous) {sorted = false;}
+    versions.push(version);
+    previous = version;
+  }
+  if (!sorted) {versions.sort((a, b) => a < b ? -1 : 1);}
+  return versions;
+}
+
+function firstContiguousCommit(versions: readonly bigint[], head: bigint): bigint {
+  let low = 0;
+  let high = versions.length;
+  // With unique sorted versions, only the contiguous suffix has the expected distance from head.
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (versions[middle] === head - BigInt(versions.length - 1 - middle)) {high = middle;}
+    else {low = middle + 1;}
+  }
+  return versions[low] ?? head + 1n;
 }
 
 async function recentCommitStart(
@@ -148,9 +168,9 @@ async function protectRecentLogFiles(
   storage: DeltaStorage, state: SnapshotState, cutoff: number, references: ReturnType<typeof protectedPaths>,
 ): Promise<boolean> {
   const index = await listLog(storage);
-  const first = firstContiguousCommit(index, state.version);
-  const versions = [...index.commits.keys()].filter((version) => version <= state.version).sort((a, b) => a < b ? -1 : 1);
+  const versions = commitVersions(index, state.version);
   const recent = await recentCommitStart(storage, state, index, versions, cutoff);
+  const first = firstContiguousCommit(versions, state.version);
   const firstIndex = versions.indexOf(first);
   const coversCutoff = first === 0n || firstIndex >= 0 && (recent === undefined || firstIndex < recent);
   if (recent === undefined) {return coversCutoff;}
@@ -369,14 +389,14 @@ export async function metadataCleanupCandidates(storage: DeltaStorage, state: Sn
   const cutoff = Math.floor((now - retention) / dayMillis) * dayMillis;
   const [index, entries] = await Promise.all([listLog(storage), storage.list('_delta_log')]);
   const candidates = await staleLogTemporaryFiles(storage, entries, cutoff);
-  const versions = [...index.commits.keys()].filter((version) => version <= state.version).sort((a, b) => a < b ? -1 : 1);
+  const versions = commitVersions(index, state.version);
   const recent = await recentCommitStart(storage, state, index, versions, cutoff);
   let cutoffVersion: bigint | undefined;
   if (recent === undefined) {cutoffVersion = versions.at(-1);}
   else if (recent > 0) {cutoffVersion = versions[recent - 1];}
   if (cutoffVersion === undefined) {return candidates.sort();}
 
-  const firstContiguous = firstContiguousCommit(index, state.version);
+  const firstContiguous = firstContiguousCommit(versions, state.version);
   const usable = index.checkpoints.filter(({ version }) => version <= cutoffVersion && version >= firstContiguous);
   let anchor: bigint | undefined;
   for (const checkpoint of usable) {
