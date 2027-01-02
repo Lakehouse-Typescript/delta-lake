@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { crc32 as referenceCrc32 } from 'node:zlib';
 import { compareBytes, compareUtf8, utf8Value } from '../dist/byte-order.js';
 import { crc32 } from '../dist/crc32.js';
 import { md5 } from '../dist/md5.js';
@@ -63,5 +64,15 @@ test('validates preserved row-tracking metadata on data rows', () => {
 test('normalizes only unpaired surrogates in UTF-8 keys', () => {
   for (const value of ['abc', '😀', '\uFEFF😀\uDC00', '\uD800😀\uDFFF', '\uDC00\uD800']) {
     assert.equal(utf8Value(value), Buffer.from(value).toString('utf8'));
+  }
+});
+
+test('CRC-32 matches zlib across unaligned slices and partial blocks', () => {
+  const bytes = Uint8Array.from({ length: 520 }, (_, i) => i * 73 + 19);
+  for (let offset = 0; offset < 8; offset++) {
+    for (let length = 0; length <= 512; length++) {
+      const slice = bytes.subarray(offset, offset + length);
+      assert.equal(crc32(slice), referenceCrc32(slice));
+    }
   }
 });
