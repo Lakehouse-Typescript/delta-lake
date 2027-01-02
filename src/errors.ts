@@ -133,3 +133,19 @@ export function withDeltaErrorCode<
 >(error: E, deltaCode: Code): E & { readonly deltaCode: Code } {
   return Object.assign(error, { deltaCode });
 }
+
+export function isUnsupportedDeltaFeatureError(error: unknown): error is UnsupportedDeltaFeatureError {
+  return error instanceof UnsupportedDeltaFeatureError;
+}
+
+export function isDeltaCommitConflictError(error: unknown): error is DeltaCommitConflictError {
+  return error instanceof DeltaCommitConflictError;
+}
+
+export function isDeltaCommitOutcomeUnknownError(error: unknown): error is DeltaCommitOutcomeUnknownError {
+  return error instanceof DeltaCommitOutcomeUnknownError;
+}
+
+export function isDeltaVersionError(error: unknown): error is DeltaVersionError {
+  return error instanceof DeltaVersionError;
+}

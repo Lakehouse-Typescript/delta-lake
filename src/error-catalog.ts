@@ -9,6 +9,10 @@ export {
   isDeltaReadLimitError,
   UnsupportedDeltaFeatureError,
   getDeltaErrorCode,
+  isUnsupportedDeltaFeatureError,
+  isDeltaCommitConflictError,
+  isDeltaCommitOutcomeUnknownError,
+  isDeltaVersionError,
 } from './errors.js';
 export type { DeltaErrorCode } from './errors.js';
 export type { DeltaReadLimitName } from './parquet-limits.js';

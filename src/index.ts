@@ -41,7 +41,15 @@ export { DEFAULT } from './expressions.js';
 export type { AddFile, ColumnMappingMode, CommitInfo, DomainMetadata, Metadata, Protocol } from './protocol.js';
 export { UnsupportedDeltaFeatureError } from './protocol.js';
 export { DeltaCommitConflictError, DeltaCommitOutcomeUnknownError, DeltaVersionError } from './log.js';
-export { DeltaError, getDeltaErrorCode, withDeltaErrorCode } from './errors.js';
+export {
+  DeltaError,
+  getDeltaErrorCode,
+  withDeltaErrorCode,
+  isUnsupportedDeltaFeatureError,
+  isDeltaCommitConflictError,
+  isDeltaCommitOutcomeUnknownError,
+  isDeltaVersionError,
+} from './errors.js';
 export type { DeltaErrorCode } from './errors.js';
 
 import { DeltaTable } from './table.js';
